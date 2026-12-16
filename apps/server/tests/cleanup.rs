@@ -54,6 +54,85 @@ const CUE: &[u8] =
     b"FILE \"disc.wav\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"Gone\"\n    INDEX 01 00:00:00\n";
 
 #[tokio::test]
+async fn exhausted_cleanup_finalization_can_continue_from_its_confirmed_targets() -> Result<()> {
+    let fixture = Fixture::with_timeouts(Duration::from_secs(2), 0).await?;
+    let orphan = "Inbox/orphan.lrc";
+    fixture.write(orphan, ACTUAL_LYRIC.as_bytes())?;
+    let database = fixture
+        .root
+        .parent()
+        .context("test database directory")?
+        .join("jobs.db");
+    let sql = sqlx::SqlitePool::connect(&format!("sqlite://{}", database.display())).await?;
+    sqlx::query(
+        "CREATE TRIGGER reject_cleanup_finalization BEFORE UPDATE ON cleanup_operations
+         WHEN NEW.id = OLD.job_id AND OLD.status = 'running' AND NEW.status = 'completed'
+         BEGIN SELECT RAISE(ABORT, 'injected cleanup finalization rollback'); END",
+    )
+    .execute(&sql)
+    .await?;
+    let (status, body) = fixture
+        .request(
+            Method::POST,
+            "/api/jobs",
+            Some(json!({
+                "kind": "cleanup_scan",
+                "directory": "Inbox",
+                "cleanup_scan": {"categories": ["orphan_lyrics"], "auto_clean": ["orphan_lyrics"]}
+            })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let job: Job = serde_json::from_value(body)?;
+    let path = format!("/api/jobs/{}", job.id);
+    let failed: Job = tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
+            let (status, body) = fixture.get(&path).await?;
+            assert_eq!(status, StatusCode::OK);
+            let observed: Job = serde_json::from_value(body)?;
+            if observed.status.is_terminal() {
+                return anyhow::Ok(observed);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
+    assert_eq!(failed.status, JobStatus::Failed);
+    assert_eq!(failed.reason.as_deref(), Some("retry_exhausted"));
+    assert!(failed.can_resume);
+    assert!(!fixture.root.join(orphan).exists());
+    let before = fixture
+        .page(&job.id, "")
+        .await?
+        .summary
+        .automatic
+        .context("automatic operation")?;
+    assert_eq!((before.processed, before.total, before.cleaned), (1, 1, 1));
+    assert!(before.error.is_none());
+    sqlx::query("DROP TRIGGER reject_cleanup_finalization")
+        .execute(&sql)
+        .await?;
+
+    // Reuse the prior receipt without applying the cleanup to a replacement.
+    let replacement = b"[00:01.00]New lyrics";
+    fixture.write(orphan, replacement)?;
+    let (status, _) = fixture
+        .request(Method::POST, &format!("{path}/resume"), Some(json!({})))
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    fixture.finish(&job.id).await?;
+    let after = fixture
+        .page(&job.id, "")
+        .await?
+        .summary
+        .automatic
+        .context("resumed operation")?;
+    assert_eq!((after.processed, after.total, after.cleaned), (1, 1, 1));
+    assert_eq!(fs::read(fixture.root.join(orphan))?, replacement);
+    Ok(())
+}
+
+#[tokio::test]
 async fn cleanup_removes_proven_empty_embedded_lyrics_with_an_unreadable_sibling() -> Result<()> {
     let fixture = Fixture::with_timeouts(Duration::from_secs(2), 0).await?;
     let path = "Inbox/Mixed.wav";

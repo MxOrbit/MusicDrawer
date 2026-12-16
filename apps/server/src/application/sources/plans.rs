@@ -43,21 +43,18 @@ impl Application {
             .origin
             .as_ref()
             .is_some_and(|origin| origin.trigger.is_listener());
-        loop {
-            crate::application::queue::check_cancelled()?;
-            let publication = if internal {
-                ScanPublication::default()
-            } else {
-                match self.prepare_scan_publication().await {
-                    Err(error) if error.is::<SourceChanged>() => continue,
-                    result => result?,
-                }
-            };
-            if self.store.finish_scan(job, &publication).await? {
-                self.wake.notify_one();
-                return Ok(());
-            }
-        }
+        crate::application::queue::check_cancelled()?;
+        let publication = if internal {
+            ScanPublication::default()
+        } else {
+            self.prepare_scan_publication().await?
+        };
+        ensure!(
+            self.store.finish_scan(job, &publication).await?,
+            SourceChanged
+        );
+        self.wake.notify_one();
+        Ok(())
     }
 
     async fn prepare_scan_publication(&self) -> Result<ScanPublication> {

@@ -9,8 +9,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CancelScope, Dependency, Dispatch, Readiness, Report, Status, Storage, Timestamp, Work, WorkId,
-    WorkSpec,
+    CancelScope, CancellationStorage, Dependency, Dispatch, Readiness, Report, Status, Storage,
+    Timestamp, Work, WorkId, WorkSpec,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -173,7 +173,9 @@ impl Storage for MemoryStore {
         };
         Ok(state.snapshot.work[index].complete(report, now, jitter_sample))
     }
+}
 
+impl CancellationStorage for MemoryStore {
     async fn cancel(&self, scope: &CancelScope) -> Result<Vec<WorkId>, Self::Error> {
         let mut state = self.state.lock().unwrap();
         match scope {

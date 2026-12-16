@@ -413,6 +413,9 @@
   "reasons": {
     "cleanup_scan_failed": "Pemindaian pembersihan tidak dapat diselesaikan",
     "workflow_step_interrupted": "Sebuah langkah terputus.",
+    "retry_exhausted": "Batas percobaan ulang telah tercapai.",
+    "task_failed": "Kesalahan permanen menghentikan tugas.",
+    "task_interrupted": "Tugas terputus.",
     "recovery_unavailable": "Tugas ini tidak dapat dipulihkan dengan aman.",
     "archive_mapping_ambiguous": "Ada beberapa kemungkinan kecocokan arsip",
     "archive_mapping_unverified": "Kecocokan arsip tidak dapat diverifikasi",

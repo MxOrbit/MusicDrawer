@@ -62,6 +62,59 @@ async fn summary(fixture: &Fixture, run: &Job) -> Result<Workflow> {
 }
 
 #[tokio::test]
+async fn workflow_completion_reuses_the_committed_scan_after_a_dispatch_rollback() -> Result<()> {
+    let f = Fixture::new(Search::Reply).await?;
+    f.wav("Inbox/first.wav", TITLE, None, None)?;
+    f.wav("Later/second.wav", TITLE, None, None)?;
+    let first = step("first", "scan", "Inbox", Value::Null)?;
+    let first_id = first.job.id.clone();
+    sqlx::query(
+        "CREATE TRIGGER reject_inbox_result BEFORE UPDATE ON task_work
+         WHEN OLD.state = 'running' AND NEW.state = 'finished'
+           AND EXISTS (SELECT 1 FROM jobs WHERE id = NEW.job_id AND directory = 'Inbox')
+         BEGIN SELECT RAISE(ABORT, 'injected dispatch completion rollback'); END",
+    )
+    .execute(&f.sql)
+    .await?;
+    let run = f
+        .submit_steps(
+            "",
+            vec![first, step("second", "scan", "Later", Value::Null)?],
+        )
+        .await?;
+    eventually(
+        "the scan receipt commits while its dispatch completion rolls back",
+        || async {
+            let current = summary(&f, &run).await?;
+            if current.steps[0].job.status != JobStatus::Completed {
+                return Ok(None);
+            }
+            assert_eq!(current.steps[1].job.status, JobStatus::Queued);
+            let state: String = sqlx::query_scalar("SELECT state FROM task_work WHERE job_id = $1")
+                .bind(&first_id)
+                .fetch_one(&f.sql)
+                .await?;
+            assert_eq!(state, "running");
+            Ok(Some(()))
+        },
+    )
+    .await?;
+    assert_eq!(f.status(&run).await?.status, JobStatus::Running);
+    // This file would be counted if the scan executed again after its receipt.
+    f.wav("Inbox/too-late.wav", TITLE, None, None)?;
+    sqlx::query("DROP TRIGGER reject_inbox_result")
+        .execute(&f.sql)
+        .await?;
+    f.finished(&run, JobStatus::Completed).await?;
+    let current = summary(&f, &run).await?;
+    assert_eq!(current.steps[0].job.processed(), 1);
+    assert_eq!(current.steps[0].attempts.len(), 1);
+    assert_eq!(current.steps[1].job.status, JobStatus::Completed);
+    assert_eq!(current.steps[1].attempts.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn freezes_and_releases_workflow_reservations_and_deduplicates_actual_step_results()
 -> Result<()> {
     let f = Fixture::new(Search::Pause).await?;

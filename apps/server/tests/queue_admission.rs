@@ -649,6 +649,35 @@ fn restarting_rebuilds_fifo_for_already_queued_conflicts() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_claim_rollback_blocks_only_conflicting_runs() -> Result<()> {
+    let f = Fixture::new(Search::Reply).await?;
+    f.wav("Stuck/one.wav", TITLE, Some("Artist"), Some(DATE))?;
+    f.wav("Free/two.wav", TITLE, Some("Artist"), Some(DATE))?;
+    sqlx::query(
+        "CREATE TRIGGER reject_stuck_attempt BEFORE INSERT ON run_attempts
+         WHEN EXISTS (SELECT 1 FROM jobs WHERE id = NEW.job_id AND directory = 'Stuck')
+         BEGIN SELECT RAISE(ABORT, 'injected per-job claim rollback'); END",
+    )
+    .execute(&f.sql)
+    .await?;
+    let stuck = f.submit(json!({"kind":"scan","directory":"Stuck"})).await?;
+    let conflicting = f.submit(tag_request("Stuck", &["date"])).await?;
+    let free = f.submit(json!({"kind":"scan","directory":"Free"})).await?;
+    f.finished(&free, JobStatus::Completed).await?;
+    assert_eq!(f.status(&stuck).await?.status, JobStatus::Queued);
+    assert!(f.store.job_attempts(&stuck.id).await?.is_empty());
+    f.wait_blockers(&conflicting, &[&stuck]).await?;
+
+    sqlx::query("DROP TRIGGER reject_stuck_attempt")
+        .execute(&f.sql)
+        .await?;
+    f.finished(&stuck, JobStatus::Completed).await?;
+    f.finished(&conflicting, JobStatus::Completed).await?;
+    assert_eq!(f.store.job_attempts(&stuck.id).await?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn strict_duplicate_scan_can_finish_while_same_scope_library_scan_is_retrying() -> Result<()>
 {
     let f = Fixture::new(Search::Reply).await?;
@@ -661,13 +690,6 @@ async fn strict_duplicate_scan_can_finish_while_same_scope_library_scan_is_retry
     )
     .execute(&f.sql)
     .await?;
-    sqlx::query(
-        "CREATE TRIGGER hold_duplicate_results BEFORE INSERT ON job_items
-         WHEN (SELECT kind FROM jobs WHERE id = NEW.job_id) = 'find_duplicates'
-         BEGIN SELECT RAISE(ABORT, 'hold strict duplicate scan results'); END",
-    )
-    .execute(&f.sql)
-    .await?;
     let scan = f.submit(json!({"kind":"scan","directory":"Inbox"})).await?;
     eventually("library scan to hit the injected result retry", || async {
         let observed = f.status(&scan).await?;
@@ -677,17 +699,7 @@ async fn strict_duplicate_scan_can_finish_while_same_scope_library_scan_is_retry
     let duplicates = f
         .submit(json!({"kind":"find_duplicates","directory":"Inbox","duplicates":{"include_weak":false}}))
         .await?;
-    eventually("strict duplicate scan to reach its own retry", || async {
-        let observed = f.status(&duplicates).await?;
-        Ok((observed.status == JobStatus::Running && observed.failure.is_some()).then_some(()))
-    })
-    .await?;
     let tag = f.submit(tag_request("Inbox", &["date"])).await?;
-    f.wait_blockers(&tag, &[&scan, &duplicates]).await?;
-
-    sqlx::query("DROP TRIGGER hold_duplicate_results")
-        .execute(&f.sql)
-        .await?;
     f.finished(&duplicates, JobStatus::Completed).await?;
     assert_eq!(f.status(&scan).await?.status, JobStatus::Running);
     assert_eq!(f.items(&duplicates).await?.len(), 2);

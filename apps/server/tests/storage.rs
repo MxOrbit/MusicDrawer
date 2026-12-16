@@ -1,6 +1,6 @@
 //! The PostgreSQL CI cells supply a fresh, dedicated database through the URL
 //! under test. Fixture DDL also goes through that URL, including in pooler cells.
-use std::{env, sync::Arc};
+use std::{env, num::NonZeroUsize, sync::Arc};
 
 use anyhow::{Context, Result};
 use musicdrawer::{
@@ -32,6 +32,7 @@ use musicdrawer::{
     },
 };
 use sqlx::{Connection, PgConnection, SqliteConnection, postgres::PgConnectOptions};
+use task_engine::Dispatch;
 use tokio::{sync::Barrier, task::JoinSet};
 
 #[path = "storage_statistics/contract.rs"]
@@ -234,7 +235,14 @@ async fn admission_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
         admitted_job_ids(&reopened).await?,
         [first.id.as_str(), &second.id]
     );
-    assert!(!store.claim_dispatch(&first.id, entries[1].position).await?);
+    let now = jiff::Timestamp::now().as_millisecond();
+    let slots = NonZeroUsize::MIN;
+    assert!(matches!(
+        store
+            .claim_task(&first.id, entries[1].position, root, now, slots)
+            .await?,
+        Dispatch::Idle { next_wake_at: None }
+    ));
     let telemetry = Telemetry::new(store.clone());
     assert!(
         telemetry
@@ -244,10 +252,20 @@ async fn admission_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
             .started_at
             .is_none()
     );
-    assert!(store.claim_dispatch(&first.id, position).await?);
+    assert!(matches!(
+        store
+            .claim_task(&first.id, position, root, now, slots)
+            .await?,
+        Dispatch::Claimed(_)
+    ));
     let started = telemetry.snapshot(&first.id).await?.unwrap().started_at;
     assert!(started.is_some());
-    assert!(reopened.claim_dispatch(&first.id, position).await?);
+    assert!(matches!(
+        reopened
+            .claim_task(&first.id, position, root, now, slots)
+            .await?,
+        Dispatch::Idle { next_wake_at: None }
+    ));
     assert_eq!(
         telemetry.snapshot(&first.id).await?.unwrap().started_at,
         started
@@ -258,16 +276,22 @@ async fn admission_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
             .await?
             .is_some()
     );
-    assert!(
-        !reopened
-            .claim_dispatch(&second.id, entries[1].position)
-            .await?
-    );
+    assert!(matches!(
+        reopened
+            .claim_task(&second.id, entries[1].position, root, now, slots)
+            .await?,
+        Dispatch::Idle { next_wake_at: None }
+    ));
     assert_eq!(store.admission_queue().await?.len(), 1);
     store
         .set_status(&first.id, JobStatus::Completed, None)
         .await?;
-    assert!(!store.claim_dispatch(&first.id, position).await?);
+    assert!(matches!(
+        store
+            .claim_task(&first.id, position, root, now, slots)
+            .await?,
+        Dispatch::Idle { next_wake_at: None }
+    ));
     assert!(store.admission_queue().await?.is_empty());
 
     fixture
@@ -2540,7 +2564,19 @@ async fn queue_contract(url: &str, store: &Store) -> Result<()> {
         .find(|entry| entry.job.id == planned)
         .unwrap();
     assert!(store.cancel_confirmed(planned, &cancel).await?.is_some());
-    assert!(!store.claim_dispatch(planned, waiting.position).await?);
+    let now = jiff::Timestamp::now().as_millisecond();
+    assert!(matches!(
+        store
+            .claim_task(
+                planned,
+                waiting.position,
+                "queue-root",
+                now,
+                NonZeroUsize::MIN
+            )
+            .await?,
+        Dispatch::Idle { next_wake_at: None }
+    ));
     assert_eq!(
         store.snapshot(planned).await?.unwrap().status,
         JobStatus::Cancelled
@@ -2574,7 +2610,18 @@ async fn queue_contract(url: &str, store: &Store) -> Result<()> {
         .iter()
         .find(|entry| entry.job.id == running)
         .unwrap();
-    assert!(store.claim_dispatch(running, saved.position).await?);
+    assert!(matches!(
+        store
+            .claim_task(
+                running,
+                saved.position,
+                "queue-root",
+                now,
+                NonZeroUsize::MIN
+            )
+            .await?,
+        Dispatch::Claimed(_)
+    ));
     assert!(
         store
             .inventory_path_pending("queue-root", "out.flac")
@@ -3127,6 +3174,407 @@ async fn move_receipt_contract(url: &str, store: &Store, fixture: &mut Fixture) 
     Ok(())
 }
 
+struct ReportOutcome(task_engine::Attempt);
+
+impl task_engine::Executor for ReportOutcome {
+    async fn execute(&self, _: &task_engine::Claim) -> task_engine::Attempt {
+        self.0.clone()
+    }
+
+    async fn verify(
+        &self,
+        _: &task_engine::Claim,
+        _: &task_engine::Failure,
+    ) -> task_engine::Verification {
+        unreachable!("the fixture already provides the attempt's effect classification")
+    }
+}
+
+async fn dispatch_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result<()> {
+    use task_engine::{
+        Attempt, Effects, Engine, Failure, FailureKind, MemoryStore, RetryClass, Status,
+        SystemClock, Terminal, Work, WorkId,
+    };
+
+    let root = "dispatch-contract";
+    let id = "dispatch-retry";
+    let other = "dispatch-independent";
+    let slots = NonZeroUsize::MIN;
+    store.create_scoped(&job(id, 0), root).await?;
+    store.create_scoped(&job(other, 0), root).await?;
+    let entries = store.admission_queue().await?;
+    let position = |id| {
+        entries
+            .iter()
+            .find(|entry| entry.job.id == id)
+            .unwrap()
+            .position
+    };
+    let reopened = Store::connect(url).await?;
+    let (one, two) = tokio::try_join!(
+        Box::pin(store.claim_task(id, position(id), root, 100, slots)),
+        Box::pin(reopened.claim_task(id, position(id), root, 100, slots)),
+    )?;
+    let claim = match (one, two) {
+        (Dispatch::Claimed(claim), Dispatch::Idle { next_wake_at: None })
+        | (Dispatch::Idle { next_wake_at: None }, Dispatch::Claimed(claim)) => claim,
+        result => anyhow::bail!("expected exactly one durable claim, got {result:?}"),
+    };
+    assert_eq!(
+        claim.id(),
+        &WorkId {
+            run: id.into(),
+            step: id.into(),
+            stage: "run".into(),
+            item: id.into()
+        }
+    );
+    assert_eq!(claim.input_version(), id);
+    assert_eq!(claim.generation(), 1);
+    assert!(!claim.is_retry());
+    assert!(matches!(
+        reopened
+            .claim_task(other, position(other), root, 100, slots)
+            .await?,
+        Dispatch::Idle { next_wake_at: None }
+    ));
+
+    let engine = Engine::new(MemoryStore::default(), SystemClock, slots);
+    let retry = |class| {
+        ReportOutcome(Attempt::Failed {
+            failure: Failure {
+                kind: FailureKind::Retry(class),
+                detail: "transient fixture error".into(),
+            },
+            effects: Effects::None,
+        })
+    };
+    let db_error = retry(RetryClass::DatabaseConnection);
+    let report = engine.execute(claim, &db_error).await;
+    let (block, unblock) = match fixture {
+        Fixture::Sqlite(_) => (
+            "CREATE TRIGGER dispatch_wait_rollback BEFORE UPDATE ON task_work
+             WHEN NEW.job_id = 'dispatch-retry' AND NEW.state = 'waiting' BEGIN
+                 SELECT RAISE(ABORT, 'dispatch wait rollback');
+             END;",
+            "DROP TRIGGER dispatch_wait_rollback",
+        ),
+        Fixture::Postgres(_) => (
+            "CREATE FUNCTION dispatch_wait_rollback() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'dispatch wait rollback'; END;
+             $$;
+             CREATE TRIGGER dispatch_wait_rollback BEFORE UPDATE ON task_work
+             FOR EACH ROW WHEN (NEW.job_id = 'dispatch-retry' AND NEW.state = 'waiting')
+             EXECUTE FUNCTION dispatch_wait_rollback();",
+            "DROP TRIGGER dispatch_wait_rollback ON task_work;
+             DROP FUNCTION dispatch_wait_rollback()",
+        ),
+    };
+    fixture.execute(block).await?;
+    let failed = store.complete_task(&report, 200, 25).await;
+    fixture.execute(unblock).await?;
+    assert!(format!("{:#}", failed.unwrap_err()).contains("dispatch wait rollback"));
+    assert!(store.snapshot(id).await?.unwrap().failure.is_none());
+    let open: i64 = with_fixture!(fixture, conn, {
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM run_attempts WHERE job_id = $1 AND ended_at IS NULL",
+        )
+        .bind(id)
+        .fetch_one(conn)
+        .await?
+    });
+    assert_eq!(open, 1);
+    assert!(matches!(
+        reopened
+            .claim_task(other, position(other), root, 200, slots)
+            .await?,
+        Dispatch::Idle { next_wake_at: None }
+    ));
+
+    assert!(store.complete_task(&report, 200, 25).await?);
+    // Losing a successful acknowledgement must leave the original deadline and budget.
+    assert!(!reopened.complete_task(&report, 900, 99).await?);
+    reopened.recover_queue(root, 1_000).await?;
+    assert_eq!(
+        reopened.snapshot(id).await?.unwrap().status,
+        JobStatus::Running
+    );
+    let not_before = 2_225;
+    for now in [1_000, not_before - 1] {
+        assert!(matches!(
+            reopened.claim_task(id, position(id), root, now, slots).await?,
+            Dispatch::Idle { next_wake_at: Some(at) } if at == not_before
+        ));
+    }
+
+    let Dispatch::Claimed(independent) = reopened
+        .claim_task(other, position(other), root, 1_000, slots)
+        .await?
+    else {
+        anyhow::bail!("retry backoff did not release its slot");
+    };
+    let independent = engine
+        .execute(independent, &ReportOutcome(Attempt::Succeeded))
+        .await;
+    assert!(store.complete_task(&independent, 1_010, 0).await?);
+    assert_eq!(
+        store.snapshot(other).await?.unwrap().status,
+        JobStatus::Completed
+    );
+
+    let Dispatch::Claimed(claim) = reopened
+        .claim_task(id, position(id), root, not_before, slots)
+        .await?
+    else {
+        anyhow::bail!("retry was not claimable at its deadline");
+    };
+    assert!(claim.is_retry());
+    assert_eq!(claim.generation(), 2);
+    let abandoned = engine.execute(claim, &retry(RetryClass::FileIo)).await;
+    reopened.recover_queue(root, not_before + 1).await?;
+    assert!(!store.complete_task(&abandoned, not_before + 2, 0).await?);
+    let Dispatch::Claimed(reclaimed) = store
+        .claim_task(id, position(id), root, not_before + 2, slots)
+        .await?
+    else {
+        anyhow::bail!("safe abandoned claim was not requeued");
+    };
+    assert_eq!(reclaimed.generation(), 3);
+    assert!(!reclaimed.is_retry());
+    let expected = item("dispatch-receipt.flac");
+    store.put_item(id, &expected).await?;
+    store.set_status(id, JobStatus::Completed, None).await?;
+    let lost = engine.execute(reclaimed, &db_error).await;
+    assert!(reopened.complete_task(&lost, not_before + 3, 0).await?);
+    assert!(!store.complete_task(&lost, not_before + 4, 0).await?);
+    let payload: String = with_fixture!(fixture, conn, {
+        sqlx::query_scalar("SELECT payload FROM task_work WHERE job_id = $1")
+            .bind(id)
+            .fetch_one(conn)
+            .await?
+    });
+    let work: Work = serde_json::from_str(&payload)?;
+    assert_eq!(work.status(), &Status::Finished(Terminal::Succeeded));
+    assert_eq!(work.retry_budget().total(), 1);
+    assert_eq!(work.last_retry().unwrap().not_before, not_before);
+    assert_eq!(store.items(id, 0, 10, None).await?, [expected]);
+    let reasons: Vec<_> = store
+        .job_attempts(id)
+        .await?
+        .into_iter()
+        .map(|a| a.reason)
+        .collect();
+    assert_eq!(reasons, ["initial", "task_retry", "service_restarted"]);
+
+    // A process can be lost between the business commit and its engine report.
+    let compacted = "dispatch-receipt-on-startup";
+    store.create_scoped(&job(compacted, 0), root).await?;
+    let position = store
+        .admission_queue()
+        .await?
+        .into_iter()
+        .find(|entry| entry.job.id == compacted)
+        .unwrap()
+        .position;
+    let Dispatch::Claimed(claim) = store
+        .claim_task(compacted, position, root, 4_000, slots)
+        .await?
+    else {
+        anyhow::bail!("no claim for the job with a committed receipt");
+    };
+    store
+        .set_status(compacted, JobStatus::Completed, None)
+        .await?;
+    let report = engine.execute(claim, &db_error).await;
+    reopened.recover_queue(root, 5_000).await?;
+    assert!(!reopened.complete_task(&report, 5_001, 0).await?);
+    let running: i64 = with_fixture!(fixture, conn, {
+        sqlx::query_scalar("SELECT COUNT(*) FROM task_work WHERE job_id = $1 AND state = 'running'")
+            .bind(compacted)
+            .fetch_one(conn)
+            .await?
+    });
+    assert_eq!(running, 0);
+    assert_eq!(store.job_attempts(compacted).await?.len(), 1);
+    assert_eq!(
+        store.snapshot(compacted).await?.unwrap().status,
+        JobStatus::Completed
+    );
+    fixture
+        .execute("DELETE FROM jobs WHERE root_key = 'dispatch-contract'")
+        .await?;
+    Ok(())
+}
+
+async fn dispatch_reconciliation_contract(
+    url: &str,
+    store: &Store,
+    fixture: &mut Fixture,
+) -> Result<()> {
+    use musicdrawer::domain::jobs::{CancelJob, CancelPreview, CancelScope};
+    use task_engine::{
+        Attempt, Engine, MemoryStore, ResourceReason, ResourceWait, SystemClock, Wake,
+    };
+
+    let root = "dispatch-contract";
+    let slots = NonZeroUsize::MIN;
+    let reopened = Store::connect(url).await?;
+    let engine = Engine::new(MemoryStore::default(), SystemClock, slots);
+    let draining = "dispatch-reconciling-after-cancel";
+    store.create_scoped(&job(draining, 0), root).await?;
+    let position = reopened
+        .admission_queue()
+        .await?
+        .into_iter()
+        .find(|entry| entry.job.id == draining)
+        .unwrap()
+        .position;
+    let Dispatch::Claimed(claim) = store
+        .claim_task(draining, position, root, 5_100, slots)
+        .await?
+    else {
+        anyhow::bail!("no claim for the job with pending publication");
+    };
+    let path = "pending.flac";
+    store
+        .save_intent(draining, path, "saved publication")
+        .await?;
+    store
+        .mark_file_inventory_scope(draining, path, path, "output.flac")
+        .await?;
+    let request = CancelJob {
+        scope: CancelScope::Run,
+        confirmation: Some(CancelPreview {
+            scope: CancelScope::Run,
+            step_id: draining.into(),
+            attempt: Some(1),
+            recovery: store.recovery_capability(draining).await?,
+        }),
+    };
+    assert!(store.cancel_confirmed(draining, &request).await?.is_some());
+    let deadline = 6_000;
+    let outcome = ReportOutcome(Attempt::Reconcile(ResourceWait {
+        reason: ResourceReason::Contention("receipt not yet available".into()),
+        wake: Wake::At(deadline),
+    }));
+    let report = engine.execute(claim, &outcome).await;
+    assert!(store.complete_task(&report, 5_200, 0).await?);
+    assert!(
+        reopened
+            .cancel_confirmed(draining, &request)
+            .await?
+            .is_some()
+    );
+    reopened.recover_queue(root, 5_300).await?;
+    assert!(reopened.cancel_requested(draining).await?);
+    assert_eq!(
+        reopened.snapshot(draining).await?.unwrap().status,
+        JobStatus::Running
+    );
+    assert_eq!(
+        reopened.file_intent(draining, path).await?.as_deref(),
+        Some("saved publication")
+    );
+    assert!(matches!(
+        reopened.claim_task(draining, position, root, deadline - 1, slots).await?,
+        Dispatch::Idle { next_wake_at: Some(at) } if at == deadline
+    ));
+    let Dispatch::Claimed(claim) = reopened
+        .claim_task(draining, position, root, deadline, slots)
+        .await?
+    else {
+        anyhow::bail!("confirmed cancellation did not reclaim its publication");
+    };
+    assert_eq!(claim.generation(), 2);
+    assert!(!claim.is_retry());
+    let receipt = item(path);
+    reopened.complete_intent(draining, &receipt).await?;
+    let report = engine
+        .execute(claim, &ReportOutcome(Attempt::Cancelled))
+        .await;
+    assert!(store.complete_task(&report, deadline + 1, 0).await?);
+    assert_eq!(
+        store.snapshot(draining).await?.unwrap().status,
+        JobStatus::Cancelled
+    );
+    assert_eq!(store.items(draining, 0, 10, None).await?, [receipt]);
+    assert_eq!(store.file_intent(draining, path).await?, None);
+
+    fixture
+        .execute("DELETE FROM jobs WHERE root_key = 'dispatch-contract'")
+        .await?;
+    Ok(())
+}
+
+async fn dispatch_exhaustion_contract(store: &Store, fixture: &mut Fixture) -> Result<()> {
+    use task_engine::{
+        Attempt, Effects, Engine, Failure, FailureKind, MemoryStore, RetryClass, Status,
+        SystemClock, Terminal, Work,
+    };
+
+    let id = "dispatch-exhaustion";
+    let root = "dispatch-contract";
+    let slots = NonZeroUsize::MIN;
+    let engine = Engine::new(MemoryStore::default(), SystemClock, slots);
+    let failure = Failure {
+        kind: FailureKind::Retry(RetryClass::DatabaseDeadlock),
+        detail: "database did not confirm a write".into(),
+    };
+    let attempt = ReportOutcome(Attempt::Failed {
+        failure: failure.clone(),
+        effects: Effects::None,
+    });
+    store.create_scoped(&job(id, 0), root).await?;
+    let position = store
+        .admission_queue()
+        .await?
+        .into_iter()
+        .find(|entry| entry.job.id == id)
+        .unwrap()
+        .position;
+    store
+        .save_intent(id, "pending.flac", "retained checkpoint")
+        .await?;
+    store
+        .mark_file_inventory_scope(id, "pending.flac", "pending.flac", "output.flac")
+        .await?;
+
+    let mut now = 0;
+    for delay in [100, 300, 1_000, 0] {
+        let Dispatch::Claimed(claim) = store.claim_task(id, position, root, now, slots).await?
+        else {
+            anyhow::bail!("expected deadlock attempt at {now}");
+        };
+        let report = engine.execute(claim, &attempt).await;
+        assert!(store.complete_task(&report, now, 0).await?);
+        now += delay;
+    }
+    assert_eq!(
+        store.snapshot(id).await?.unwrap().status,
+        JobStatus::Interrupted
+    );
+    assert_eq!(
+        store.file_intent(id, "pending.flac").await?.as_deref(),
+        Some("retained checkpoint")
+    );
+    let payload: String = with_fixture!(fixture, conn, {
+        sqlx::query_scalar("SELECT payload FROM task_work WHERE job_id = $1")
+            .bind(id)
+            .fetch_one(conn)
+            .await?
+    });
+    let work: Work = serde_json::from_str(&payload)?;
+    assert!(matches!(
+        work.status(),
+        Status::Finished(Terminal::NeedsReview { failure: saved, .. }) if saved == &failure
+    ));
+    assert_eq!(work.retry_budget().total(), 3);
+    fixture
+        .execute("DELETE FROM jobs WHERE root_key = 'dispatch-contract'")
+        .await?;
+    Ok(())
+}
+
 async fn statistics_rollback_contract(store: &Store, fixture: &mut Fixture) -> Result<()> {
     use musicdrawer::application::telemetry::Telemetry;
 
@@ -3515,6 +3963,9 @@ async fn storage_contract() -> Result<()> {
     unrelated.status = JobStatus::Completed;
     store.create_scoped(&unrelated, "unrelated-root").await?;
     admission_contract(url, &store, &mut fixture).await?;
+    Box::pin(dispatch_contract(url, &store, &mut fixture)).await?;
+    Box::pin(dispatch_reconciliation_contract(url, &store, &mut fixture)).await?;
+    Box::pin(dispatch_exhaustion_contract(&store, &mut fixture)).await?;
     tag_contract(url, &store, &mut fixture).await?;
     refinement_contract(url, &store, &mut fixture).await?;
     track_rule_archive_contract(url, &store).await?;

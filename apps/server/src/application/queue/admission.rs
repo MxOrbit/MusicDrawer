@@ -1,4 +1,4 @@
-use super::{Application, Job, JobStatus, Result, WorkWaitReason, WorkWaiting};
+use super::{Application, JobStatus, Result, WorkWaitReason, WorkWaiting};
 use crate::{
     domain::admission::{QueueBlocker, QueueNode, QueueStep, Scope},
     domain::jobs::JobKind,
@@ -74,14 +74,6 @@ impl Application {
             }
         }
         Ok(nodes)
-    }
-
-    pub(super) async fn claim_job(&self, id: &str, position: i64) -> Result<Option<Job>> {
-        // A user can cancel and resume between the snapshot and this transition.
-        if !self.store.claim_dispatch(id, position).await? {
-            return Ok(None);
-        }
-        self.store.get(id).await
     }
 }
 
@@ -167,7 +159,7 @@ mod tests {
         application::queued,
         domain::{
             inventory::{InventoryObservation, ObservationChange},
-            jobs::{JobKind, JobPhase, TagSelection, WorkflowStep},
+            jobs::{Job, JobKind, JobPhase, TagSelection, WorkflowStep},
             media::Media,
             sources::FileScope,
         },

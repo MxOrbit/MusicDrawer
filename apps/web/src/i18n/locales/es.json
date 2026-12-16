@@ -414,6 +414,9 @@
   "reasons": {
     "cleanup_scan_failed": "El análisis de limpieza no pudo terminar",
     "workflow_step_interrupted": "Se interrumpió un paso.",
+    "retry_exhausted": "Se agotaron los reintentos.",
+    "task_failed": "Un error permanente detuvo la tarea.",
+    "task_interrupted": "La tarea se interrumpió.",
     "recovery_unavailable": "No se pudo recuperar esta tarea de forma segura.",
     "archive_mapping_ambiguous": "Hay varias coincidencias de archivado posibles",
     "archive_mapping_unverified": "No se pudo verificar la coincidencia de archivado",

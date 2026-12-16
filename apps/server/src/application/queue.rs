@@ -1,4 +1,5 @@
 mod admission;
+mod dispatch;
 mod timeouts;
 
 use super::albums::music::MusicRun;
@@ -17,7 +18,7 @@ use crate::{
 use anyhow::Result;
 use futures_util::{FutureExt, StreamExt, stream::FuturesUnordered};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     fmt,
     future::Future,
     path::PathBuf,
@@ -26,7 +27,6 @@ use std::{
 };
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
-    task::JoinSet,
     time::{Instant, sleep_until},
 };
 
@@ -62,6 +62,7 @@ pub(super) struct Queue {
     pub(super) active_files: Arc<Semaphore>,
     pub(super) file_busy_timeout: Duration,
     pub(super) delete_replies: Arc<Mutex<DeleteReplies>>,
+    claim_retries: Arc<Mutex<HashMap<String, dispatch::ClaimRetry>>>,
     ready: Arc<watch::Sender<bool>>,
 }
 
@@ -74,6 +75,7 @@ impl Queue {
             active_files: Arc::new(Semaphore::new(ACTIVE_FILES)),
             file_busy_timeout,
             delete_replies: Default::default(),
+            claim_retries: Default::default(),
             ready: Arc::new(watch::Sender::new(false)),
         }
     }
@@ -378,136 +380,6 @@ impl Application {
         Ok(jobs == u64::from(limit) || files == u64::from(limit) || jobs > 0)
     }
 
-    pub(super) async fn work(self) {
-        // Reconcile previously persisted changes before dispatching newly queued runs.
-        // Unavailable files retain their own checkpoint for the normal retry loop.
-        loop {
-            match self.recover_startup().boxed().await {
-                Ok(()) => break,
-                Err(error) => {
-                    tracing::warn!(%error, "could not read startup recovery queue");
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                }
-            }
-        }
-        self.queue.ready.send_replace(true);
-        let mut active = HashSet::new();
-        let mut tasks = HashMap::new();
-        let mut workers = JoinSet::new();
-        let mut repair_due = tokio::time::Instant::now();
-        loop {
-            if tokio::time::Instant::now() >= repair_due {
-                if let Err(err) = self.repair_pending().await {
-                    tracing::warn!(%err, "could not reconcile pending filesystem operations");
-                }
-                repair_due = tokio::time::Instant::now() + Duration::from_secs(30);
-            }
-            match self.admission_plan().boxed().await {
-                Ok(plan) => {
-                    for node in plan {
-                        let id = node.id;
-                        if !node.blockers.is_empty()
-                            || node.status.is_terminal()
-                            || active.contains(&id)
-                        {
-                            continue;
-                        }
-                        let app = self.clone();
-                        if node.deletion {
-                            active.insert(id.clone());
-                            let operation = id.clone();
-                            let handle = workers.spawn(async move {
-                                app.run_duplicate_request(&operation).boxed().await;
-                            });
-                            tasks.insert(handle.id(), id);
-                            continue;
-                        }
-                        if node.cleanup_operation {
-                            let parent = match self.store.claim_cleanup_operation(&id).await {
-                                Ok(Some(parent)) => parent,
-                                Ok(None) => continue,
-                                Err(err) => {
-                                    tracing::warn!(%id, %err, "could not start cleanup operation");
-                                    continue;
-                                }
-                            };
-                            let (stop, signal) = watch::channel(false);
-                            self.queue
-                                .cancellations
-                                .lock()
-                                .unwrap()
-                                .insert(id.clone(), stop);
-                            active.insert(id.clone());
-                            let operation = id.clone();
-                            let handle = workers.spawn(async move {
-                                let result = CANCEL
-                                    .scope(signal, app.run_manual_cleanup(&parent, &operation).boxed())
-                                    .await;
-                                app.activity.forget_job(&operation);
-                                if let Err(error) = result {
-                                    tracing::warn!(%operation, %error, "cleanup operation will retry");
-                                    tokio::time::sleep(Duration::from_secs(2)).await;
-                                }
-                            });
-                            tasks.insert(handle.id(), id);
-                            continue;
-                        }
-                        let job = match app.claim_job(&id, node.position).boxed().await {
-                            Ok(Some(job)) => job,
-                            Ok(None) => continue,
-                            Err(err) => {
-                                tracing::warn!(%id,%err,"could not start queued job");
-                                continue;
-                            }
-                        };
-                        active.insert(id.clone());
-                        let job_id = id.clone();
-                        let handle = workers.spawn(async move {
-                            let result = if job.kind == JobKind::Workflow {
-                                app.run_workflow(&job).boxed().await
-                            } else {
-                                app.execute_step(&job, false).boxed().await
-                            };
-                            if let Err(err) = result {
-                                let diagnostic = FileError {
-                                    stage: FileErrorStage::Run,
-                                    message: super::diagnostics::error_message(&err),
-                                };
-                                match app.store.record_job_retry(&id, &diagnostic).await {
-                                    Ok(true) => tracing::error!(job=%id, kind=?job.kind, detail=%diagnostic.message, "job will retry"),
-                                    Ok(false) => {},
-                                    Err(error) => tracing::error!(job=%id, kind=?job.kind, detail=%diagnostic.message, persistence=%super::diagnostics::error_message(&error), "could not record why the job will retry"),
-                                }
-                                tokio::time::sleep(Duration::from_secs(2)).await;
-                            }
-                        });
-                        tasks.insert(handle.id(), job_id);
-                    }
-                }
-                Err(err) => tracing::error!(%err,"could not poll job queue"),
-            }
-            tokio::select! {
-                _ = self.wake.notified() => {}
-                result = workers.join_next_with_id(), if !workers.is_empty() => {
-                    if let Some(result) = result {
-                        let task_id = match result {
-                            Ok((task_id, ())) => task_id,
-                            Err(err) => {tracing::error!(%err,"queue worker stopped");err.id()}
-                        };
-                        if let Some(job_id) = tasks.remove(&task_id) {
-                            active.remove(&job_id);
-                            self.queue.cancellations.lock().unwrap().remove(&job_id);
-                            for lease in self.queue.scopes.lock().unwrap().held.values_mut() {
-                                lease.other_job_waiters.retain(|(id, _)| id != &job_id);
-                            }
-                        }
-                    }
-                }
-                _ = tokio::time::sleep_until(repair_due) => {}
-            }
-        }
-    }
-
     pub(super) async fn finish_cancelled(&self, job: &Job, workflow: bool) -> Result<()> {
         if matches!(job.kind, JobKind::CleanupScan | JobKind::LibraryDelete) {
             let library_delete = job.kind == JobKind::LibraryDelete;
@@ -535,7 +407,11 @@ impl Application {
                     .await;
             }
             if (workflow || library_delete) && self.store.has_pending_publication(&job.id).await? {
-                anyhow::bail!("The cancelled cleanup step is still reconciling a publication");
+                return Err(Deferred::reconciliation(
+                    FileErrorStage::Verify,
+                    "The cancelled cleanup step is still reconciling a publication".into(),
+                )
+                .into());
             }
             return self
                 .store
@@ -578,7 +454,11 @@ impl Application {
                 .await;
         }
         if workflow && self.store.has_pending_publication(&job.id).await? {
-            anyhow::bail!("The cancelled step is still reconciling an already-started publication");
+            return Err(Deferred::reconciliation(
+                FileErrorStage::Verify,
+                "The cancelled step is still reconciling an already-started publication".into(),
+            )
+            .into());
         }
         self.store
             .set_status(&job.id, JobStatus::Cancelled, None)

@@ -1378,6 +1378,16 @@ describe('queue, resume and history', () => {
     await waitFor(() => expect(created).toEqual([{ kind: 'scan', directory: 'Inbox' }]));
   });
 
+  it('offers to continue a job after it exhausts its retry budget', async () => {
+    const user = userEvent.setup();
+    const { resumed } = renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'tag', status: 'failed', reason: 'retry_exhausted', can_resume: true, recovery: 'resume' })],
+    });
+    expect(await screen.findByText('The retry limit was reached.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Continue unfinished files' }));
+    await waitFor(() => expect(resumed).toEqual(['job-1']));
+  });
+
   it('restarts an eligible cancelled scan using its original run', async () => {
     const user = userEvent.setup();
     const { created, resumed } = renderApp('/jobs/job-1', {

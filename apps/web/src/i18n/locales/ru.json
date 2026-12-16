@@ -415,6 +415,9 @@
   "reasons": {
     "cleanup_scan_failed": "Не удалось завершить сканирование для очистки",
     "workflow_step_interrupted": "Шаг был прерван.",
+    "retry_exhausted": "Лимит повторных попыток исчерпан.",
+    "task_failed": "Постоянная ошибка остановила задачу.",
+    "task_interrupted": "Задача была прервана.",
     "recovery_unavailable": "Не удалось безопасно восстановить это задание.",
     "archive_mapping_ambiguous": "Найдено несколько возможных соответствий в архиве",
     "archive_mapping_unverified": "Не удалось подтвердить соответствие в архиве",

@@ -413,6 +413,9 @@
   "reasons": {
     "cleanup_scan_failed": "清理掃描未能完成",
     "workflow_step_interrupted": "某個步驟已中斷。",
+    "retry_exhausted": "已達重試上限。",
+    "task_failed": "任務遇到無法重試的錯誤。",
+    "task_interrupted": "任務已中斷。",
     "recovery_unavailable": "無法安全復原此任務。",
     "archive_mapping_ambiguous": "有多個可能的歸檔配對",
     "archive_mapping_unverified": "無法驗證歸檔配對",

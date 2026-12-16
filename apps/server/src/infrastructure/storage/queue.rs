@@ -30,6 +30,7 @@ macro_rules! history_fenced {
             SELECT 1 FROM jobs m
             WHERE (m.id = j.id OR m.id IN (SELECT step_id FROM workflow_steps WHERE run_id = j.id))
             AND (m.status = 'running'
+                OR EXISTS (SELECT 1 FROM task_work w WHERE w.job_id = m.id AND w.state = 'running')
                 OR EXISTS (SELECT 1 FROM file_intents f WHERE f.job_id = m.id)
                 OR EXISTS (SELECT 1 FROM archive_disposition_work d WHERE d.job_id = m.id AND d.recovering)
                 OR EXISTS (SELECT 1 FROM duplicate_groups d WHERE d.job_id = m.id AND d.action IS NOT NULL)

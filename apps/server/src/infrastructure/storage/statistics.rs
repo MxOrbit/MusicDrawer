@@ -98,6 +98,22 @@ macro_rules! finalize_job_statistics {
 }
 pub(super) use finalize_job_statistics;
 
+macro_rules! pause_job_statistics {
+    ($conn:expr, $id:expr, $at:expr) => {{
+        sqlx::query(
+            "UPDATE job_statistics SET running_ms = running_ms + CASE
+                WHEN $2 > running_since THEN $2 - running_since ELSE 0 END,
+                running_since = NULL, paused_at = COALESCE(paused_at, $2)
+             WHERE job_id = $1 AND running_since IS NOT NULL",
+        )
+        .bind($id)
+        .bind($at)
+        .execute($conn)
+        .await?;
+    }};
+}
+pub(super) use pause_job_statistics;
+
 macro_rules! resume_job_statistics {
     ($conn:expr, $id:expr, $at:expr) => {{
         sqlx::query(

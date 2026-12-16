@@ -413,6 +413,9 @@
   "reasons": {
     "cleanup_scan_failed": "清理扫描未能完成",
     "workflow_step_interrupted": "某个步骤已中断。",
+    "retry_exhausted": "已达到重试上限。",
+    "task_failed": "任务遇到不可重试的错误。",
+    "task_interrupted": "任务已中断。",
     "recovery_unavailable": "无法安全恢复此任务。",
     "archive_mapping_ambiguous": "有多个可能的归档匹配",
     "archive_mapping_unverified": "无法核验归档匹配",

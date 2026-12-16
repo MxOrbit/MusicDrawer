@@ -414,6 +414,9 @@
   "reasons": {
     "cleanup_scan_failed": "A verificação de limpeza não pôde ser concluída",
     "workflow_step_interrupted": "Uma etapa foi interrompida.",
+    "retry_exhausted": "O limite de novas tentativas foi atingido.",
+    "task_failed": "Um erro permanente interrompeu a tarefa.",
+    "task_interrupted": "A tarefa foi interrompida.",
     "recovery_unavailable": "Não foi possível recuperar esta tarefa com segurança.",
     "archive_mapping_ambiguous": "Há várias correspondências de arquivamento possíveis",
     "archive_mapping_unverified": "Não foi possível verificar a correspondência de arquivamento",

@@ -1,5 +1,20 @@
 use anyhow::Error;
 
+#[derive(Debug)]
+pub(super) struct ConflictingLyrics(pub String);
+
+impl std::fmt::Display for ConflictingLyrics {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            out,
+            "Multiple sidecars claim the same language and format at {:?}",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for ConflictingLyrics {}
+
 const MESSAGE_LIMIT: usize = 600;
 const CAUSE_LIMIT: usize = 200;
 const SEPARATOR: &str = " · ";

@@ -237,6 +237,9 @@ export const en = {
   reasons: {
     cleanup_scan_failed: 'The cleanup scan could not finish',
     workflow_step_interrupted: 'A step was interrupted.',
+    retry_exhausted: 'The retry limit was reached.',
+    task_failed: 'A non-retryable error stopped the job.',
+    task_interrupted: 'The job was interrupted.',
     recovery_unavailable: 'This job could not be safely recovered.',
     archive_mapping_ambiguous: 'Several archive matches are possible',
     archive_mapping_unverified: 'Archive match could not be verified',

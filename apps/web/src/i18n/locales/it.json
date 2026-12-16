@@ -414,6 +414,9 @@
   "reasons": {
     "cleanup_scan_failed": "Impossibile completare la scansione di pulizia",
     "workflow_step_interrupted": "Un passaggio è stato interrotto.",
+    "retry_exhausted": "È stato raggiunto il limite di tentativi.",
+    "task_failed": "Un errore permanente ha interrotto l’attività.",
+    "task_interrupted": "L’attività è stata interrotta.",
     "recovery_unavailable": "Non è stato possibile recuperare questa attività in modo sicuro.",
     "archive_mapping_ambiguous": "Sono possibili più corrispondenze di archiviazione",
     "archive_mapping_unverified": "Impossibile verificare la corrispondenza di archiviazione",

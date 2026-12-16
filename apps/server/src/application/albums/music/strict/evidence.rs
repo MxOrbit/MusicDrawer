@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use super::Input;
 use crate::{
-    application::queue::check_cancelled,
+    application::{diagnostics::ConflictingLyrics, queue::check_cancelled},
     domain::music_unit::{lyric_suffix, stem_key},
     infrastructure::{
         audio::{is_music, tagging::archive::LinkMetadata},
@@ -213,7 +213,7 @@ fn sidecar_paths(
         }
         ensure!(
             result.insert(suffix, relative).is_none(),
-            "Multiple sidecars claim the same language and format at {path:?}"
+            ConflictingLyrics(path.into())
         );
     }
     ensure!(

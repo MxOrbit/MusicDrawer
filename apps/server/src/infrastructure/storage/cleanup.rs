@@ -84,15 +84,16 @@ macro_rules! write_cleanup_records {
 
 // Workers normally finish the operation before the job. An idle cancellation
 // or a fatal worker exit also closes the primary operation when it can be closed safely.
-macro_rules! finish_stopped_library_delete {
+macro_rules! finish_stopped_primary_cleanup {
     ($conn:expr, $id:expr, $status:expr, $now:expr, $error:expr) => {{
         sqlx::query(
             "UPDATE cleanup_operations SET
                 status = CASE WHEN error IS NOT NULL OR $2 = 'interrupted' THEN 'interrupted' ELSE $2 END,
                 cancel_requested = cancel_requested OR $2 = 'cancelled', finished_at = $3,
                 error = COALESCE(error, $4)
-             WHERE id = $1 AND status = 'running'
-               AND EXISTS (SELECT 1 FROM jobs WHERE id = $1 AND kind = 'library_delete')
+             WHERE id = $1 AND position IS NULL AND status = 'running'
+               AND EXISTS (SELECT 1 FROM jobs WHERE id = $1
+                           AND (kind = 'library_delete' OR (kind = 'scan' AND cleanup_scan IS NOT NULL)))
                AND NOT EXISTS (SELECT 1 FROM cleanup_targets WHERE operation_id = $1
                                AND checkpoint IS NOT NULL AND result IS NULL)",
         )
@@ -104,7 +105,7 @@ macro_rules! finish_stopped_library_delete {
         .await?;
     }};
 }
-pub(super) use finish_stopped_library_delete;
+pub(super) use finish_stopped_primary_cleanup;
 
 mod library_delete;
 

@@ -708,7 +708,7 @@ export function createFakeApi(state: FakeApiState) {
         state.resumeFailure = undefined;
         throw failure;
       }
-      if (!job.can_resume || (job.status !== 'cancelled' && job.status !== 'interrupted')) {
+      if (!job.can_resume) {
         throw new ApiError(409, 'job_not_resumable', 'Job cannot be resumed');
       }
       resumed.push(id);

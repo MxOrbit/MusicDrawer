@@ -217,6 +217,129 @@ macro_rules! write_item {
     };
 }
 
+macro_rules! transition_job {
+    ($conn:expr, $id:expr, $status:expr, $reason:expr, $failure:expr, $now:expr) => {{
+        transition_job!($conn, $id, $status, $reason, $failure, $now, false);
+    }};
+    ($conn:expr, $id:expr, $status:expr, $reason:expr, $failure:expr, $now:expr, $confirmed:expr) => {{
+        Box::pin(async {
+            let id: &str = $id;
+            let status: $crate::domain::jobs::JobStatus = $status;
+            let reason: Option<&str> = $reason;
+            let failure: Option<&$crate::domain::diagnostics::FileError> = $failure;
+            let now: i64 = $now;
+            // Decide completion and cancellation under the same row lock used by
+            // cancel_confirmed. Retrying a runner must not revive a terminal job.
+            let effective: Option<(String, String)> = sqlx::query_as(
+                "UPDATE jobs SET
+                    status = CASE
+                        WHEN status NOT IN ('queued', 'running') THEN status
+                        WHEN cancel_requested = 1 AND NOT $6 AND $2 NOT IN ('running', 'interrupted') THEN 'cancelled'
+                        WHEN $2 = 'completed' AND failed > 0 THEN
+                            CASE WHEN updated + unchanged > 0 OR EXISTS (
+                                SELECT 1 FROM job_move_receipts r WHERE r.job_id = jobs.id
+                                  AND r.old_path <> r.actual_path
+                            ) THEN 'partially_failed' ELSE 'failed' END
+                        ELSE $2
+                    END,
+                    reason = CASE
+                        WHEN status NOT IN ('queued', 'running') THEN reason
+                        WHEN cancel_requested = 1 AND NOT $6 AND $2 NOT IN ('running', 'interrupted') THEN NULL
+                        ELSE $3
+                    END,
+                    cancel_requested = CASE
+                        WHEN status IN ('queued', 'running') AND $2 = 'cancelled' THEN 1
+                        ELSE cancel_requested
+                    END,
+                    ended_at = CASE
+                        WHEN status IN ('queued', 'running') AND $2 <> 'running'
+                        THEN COALESCE(ended_at, $4)
+                        ELSE ended_at
+                    END
+                 WHERE id = $1 AND (NOT $5 OR status IN ('queued', 'running')) RETURNING status, kind",
+            )
+            .bind(id)
+            .bind($crate::infrastructure::storage::status_name(status))
+            .bind(reason)
+            .bind(now)
+            .bind(failure.is_some())
+            .bind($confirmed)
+            .fetch_optional($conn)
+            .await?;
+            if let Some((effective, kind)) = effective.as_ref() {
+                let effective = effective.as_str();
+                if matches!(kind.as_str(), "library_delete" | "scan")
+                    && matches!(effective, "cancelled" | "failed" | "interrupted")
+                {
+                    $crate::infrastructure::storage::cleanup::finish_stopped_primary_cleanup!(
+                        $conn,
+                        id,
+                        effective,
+                        now,
+                        failure.filter(|_| reason != Some("retry_exhausted"))
+                            .map(|failure| failure.message.as_str())
+                    );
+                }
+                match effective {
+                    "running" => $crate::infrastructure::storage::statistics::start_job_statistics!($conn, id, now),
+                    "completed"
+                    | "partially_completed"
+                    | "partially_failed"
+                    | "cancelled"
+                    | "failed"
+                    | "interrupted" => {
+                        $crate::infrastructure::storage::statistics::finalize_job_statistics!($conn, id, now);
+                        if let Some(failure) =
+                            failure.filter(|_| matches!(effective, "failed" | "interrupted"))
+                        {
+                            write_job_failure!($conn, id, failure);
+                        } else {
+                            clear_job_failure!($conn, id);
+                        }
+                    }
+                    _ => {}
+                }
+                if effective == "cancelled" {
+                    delete_job_deferrals!($conn, id);
+                }
+                if status == $crate::domain::jobs::JobStatus::Completed
+                    && matches!(effective, "completed" | "partially_failed" | "failed")
+                {
+                    // Only discard an edit once its original path has a durable result
+                    // and no checkpoint still needs reconciliation.
+                    sqlx::query(
+                        "DELETE FROM refinement_inputs WHERE job_id = $1
+                         AND EXISTS (
+                             SELECT 1 FROM job_items i WHERE i.job_id = $1 AND i.path = refinement_inputs.path
+                         ) AND NOT EXISTS (
+                             SELECT 1 FROM file_intents f WHERE f.job_id = $1 AND f.path = refinement_inputs.path
+                         )",
+                    )
+                    .bind(id)
+                    .execute($conn)
+                    .await?;
+                    sqlx::query(
+                        "UPDATE refinement_confirmations SET payload = ''
+                         WHERE job_id = $1 AND NOT EXISTS (SELECT 1 FROM refinement_inputs WHERE job_id = $1)",
+                    )
+                    .bind(id)
+                    .execute($conn)
+                    .await?;
+                }
+            } else {
+                let exists: bool =
+                    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM jobs WHERE id = $1)")
+                        .bind(id)
+                        .fetch_one($conn)
+                        .await?;
+                anyhow::ensure!(exists, "job {id} does not exist");
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await?;
+    }};
+}
+
 macro_rules! lock_queue {
     ($conn:expr) => {{
         sqlx::query("UPDATE queue_clock SET last_position = last_position WHERE singleton = 1")
@@ -267,6 +390,9 @@ macro_rules! insert_queued_job {
             .bind(position)
             .execute($conn)
             .await?;
+        if job.kind != $crate::domain::jobs::JobKind::Workflow {
+            $crate::infrastructure::storage::dispatch::insert_work!($conn, &job.id, &job.id, None);
+        }
     }};
 }
 
@@ -338,6 +464,7 @@ mod archive_disposition;
 mod archive_outputs;
 mod archive_scope;
 mod cleanup;
+mod dispatch;
 mod duplicates;
 pub(crate) mod inventory;
 pub(crate) mod listeners;
@@ -475,29 +602,6 @@ impl Store {
             .await
     }
 
-    pub(crate) async fn record_job_retry(&self, id: &str, failure: &FileError) -> Result<bool> {
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
-            let locked = sqlx::query(
-                "UPDATE jobs SET revision = revision WHERE id = $1
-                 AND status IN ('queued', 'running') AND cancel_requested = 0",
-            )
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-            let changed = locked.rows_affected() != 0
-                && write_job_failure!(&mut *tx, id, failure).rows_affected() != 0;
-            if changed {
-                sqlx::query("UPDATE jobs SET revision = revision + 1 WHERE id = $1")
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-            tx.commit().await?;
-            Ok(changed)
-        })
-    }
-
     async fn transition_job(
         &self,
         id: &str,
@@ -508,111 +612,7 @@ impl Store {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             let now = jiff::Timestamp::now().as_millisecond();
-            // Decide completion and cancellation under the same row lock used by
-            // cancel_confirmed. Retrying a runner must not revive a terminal job.
-            let effective: Option<(String, String)> = sqlx::query_as(
-                "UPDATE jobs SET
-                    status = CASE
-                        WHEN status NOT IN ('queued', 'running') THEN status
-                        WHEN cancel_requested = 1 AND $2 NOT IN ('running', 'interrupted') THEN 'cancelled'
-                        WHEN $2 = 'completed' AND failed > 0 THEN
-                            CASE WHEN updated + unchanged > 0 OR EXISTS (
-                                SELECT 1 FROM job_move_receipts r WHERE r.job_id = jobs.id
-                                  AND r.old_path <> r.actual_path
-                            ) THEN 'partially_failed' ELSE 'failed' END
-                        ELSE $2
-                    END,
-                    reason = CASE
-                        WHEN status NOT IN ('queued', 'running') THEN reason
-                        WHEN cancel_requested = 1 AND $2 NOT IN ('running', 'interrupted') THEN NULL
-                        ELSE $3
-                    END,
-                    cancel_requested = CASE
-                        WHEN status IN ('queued', 'running') AND $2 = 'cancelled' THEN 1
-                        ELSE cancel_requested
-                    END,
-                    ended_at = CASE
-                        WHEN status IN ('queued', 'running') AND $2 <> 'running'
-                        THEN COALESCE(ended_at, $4)
-                        ELSE ended_at
-                    END
-                 WHERE id = $1 AND (NOT $5 OR status IN ('queued', 'running')) RETURNING status, kind",
-            )
-            .bind(id)
-            .bind(status_name(status))
-            .bind(reason)
-            .bind(now)
-            .bind(failure.is_some())
-            .fetch_optional(&mut *tx)
-            .await?;
-            let Some((effective, kind)) = effective.as_ref() else {
-                let exists: bool =
-                    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM jobs WHERE id = $1)")
-                        .bind(id)
-                        .fetch_one(&mut *tx)
-                        .await?;
-                ensure!(exists, "job {id} does not exist");
-                tx.commit().await?;
-                return Ok(());
-            };
-            let effective = effective.as_str();
-            if kind == "library_delete"
-                && matches!(effective, "cancelled" | "failed" | "interrupted")
-            {
-                cleanup::finish_stopped_library_delete!(
-                    &mut *tx,
-                    id,
-                    effective,
-                    now,
-                    failure.map(|failure| failure.message.as_str())
-                );
-            }
-            match effective {
-                "running" => statistics::start_job_statistics!(&mut *tx, id, now),
-                "completed"
-                | "partially_completed"
-                | "partially_failed"
-                | "cancelled"
-                | "failed"
-                | "interrupted" => {
-                    statistics::finalize_job_statistics!(&mut *tx, id, now);
-                    if let Some(failure) =
-                        failure.filter(|_| matches!(effective, "failed" | "interrupted"))
-                    {
-                        write_job_failure!(&mut *tx, id, failure);
-                    } else {
-                        clear_job_failure!(&mut *tx, id);
-                    }
-                }
-                _ => {}
-            }
-            if effective == "cancelled" {
-                delete_job_deferrals!(&mut *tx, id);
-            }
-            if status == JobStatus::Completed
-                && matches!(effective, "completed" | "partially_failed" | "failed")
-            {
-                // Only discard an edit once its original path has a durable result
-                // and no checkpoint still needs reconciliation.
-                sqlx::query(
-                    "DELETE FROM refinement_inputs WHERE job_id = $1
-                     AND EXISTS (
-                         SELECT 1 FROM job_items i WHERE i.job_id = $1 AND i.path = refinement_inputs.path
-                     ) AND NOT EXISTS (
-                         SELECT 1 FROM file_intents f WHERE f.job_id = $1 AND f.path = refinement_inputs.path
-                     )",
-                )
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
-                sqlx::query(
-                    "UPDATE refinement_confirmations SET payload = ''
-                     WHERE job_id = $1 AND NOT EXISTS (SELECT 1 FROM refinement_inputs WHERE job_id = $1)",
-                )
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
-            }
+            transition_job!(&mut *tx, id, status, reason, failure, now);
             tx.commit().await?;
             Ok(())
         })

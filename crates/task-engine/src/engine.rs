@@ -48,7 +48,9 @@ pub trait Storage: Send + Sync {
         now: Timestamp,
         jitter_sample: u64,
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
+}
 
+pub trait CancellationStorage: Storage {
     /// Persist cancellation before returning the IDs of in-flight workers that
     /// need a stop signal. These workers retain their slots until completion.
     fn cancel(
@@ -72,6 +74,8 @@ pub enum Attempt {
     },
     /// Yield the slot at a safe checkpoint while retaining any reservation.
     Wait(ResourceWait),
+    /// Yield while reconciling an already-started operation during cancellation.
+    Reconcile(ResourceWait),
     /// Confirm that the worker has reached a safe point after cancellation.
     Cancelled,
 }
@@ -111,6 +115,7 @@ pub(crate) enum Resolution {
     Finish(Terminal),
     Retry(Failure, RetryClass),
     Wait(ResourceWait),
+    Reconcile(ResourceWait),
     Cancelled,
 }
 
@@ -142,6 +147,7 @@ impl<S: Storage, C: Clock> Engine<S, C> {
         {
             Ok(Attempt::Succeeded) => Resolution::Finish(Terminal::Succeeded),
             Ok(Attempt::Wait(wait)) => Resolution::Wait(wait),
+            Ok(Attempt::Reconcile(wait)) => Resolution::Reconcile(wait),
             Ok(Attempt::Cancelled) => Resolution::Cancelled,
             Ok(Attempt::Failed { failure, effects }) => {
                 resolve_failure(executor, &claim, failure, effects).await
@@ -159,7 +165,9 @@ impl<S: Storage, C: Clock> Engine<S, C> {
             .complete(report, self.clock.now(), rand::random())
             .await
     }
+}
 
+impl<S: CancellationStorage, C: Clock> Engine<S, C> {
     pub async fn cancel(&self, scope: &CancelScope) -> Result<Vec<WorkId>, S::Error> {
         self.store.cancel(scope).await
     }

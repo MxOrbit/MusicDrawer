@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Context, Result};
 use sqlx::{ColumnIndex, Decode, Row, Type};
 
-use super::{Pool, Store, decode_job, queue::cleanup_checkpoint_pending};
+use super::{Pool, Store, decode_job};
 use crate::{
     domain::{
         admission::{Scope, normalized_path},
@@ -330,8 +330,9 @@ fn add_bound_path(
 
 macro_rules! admission_claims {
     () => {
-        "WITH interrupted_steps AS (
-            SELECT s.run_id, s.step_id FROM workflow_steps s JOIN jobs j ON j.id = s.step_id
+        "WITH interrupted_publications AS (
+            SELECT s.run_id, j.id AS job_id FROM jobs j
+            LEFT JOIN workflow_steps s ON s.step_id = j.id
             WHERE j.status = 'interrupted' AND (
                 EXISTS (SELECT 1 FROM file_intents f WHERE f.job_id = j.id
                         AND (f.inventory_source IS NOT NULL OR f.inventory_target IS NOT NULL))
@@ -344,7 +345,9 @@ macro_rules! admission_claims {
                    j.status = 'interrupted' AS fenced
             FROM jobs j JOIN queue_entries q ON q.job_id = j.id
             WHERE j.status IN ('queued', 'running')
-               OR (j.status = 'interrupted' AND EXISTS (SELECT 1 FROM interrupted_steps s WHERE s.run_id = j.id))
+               OR (j.status = 'interrupted' AND EXISTS (
+                   SELECT 1 FROM interrupted_publications p WHERE p.run_id = j.id OR p.job_id = j.id
+               ))
                OR (j.kind = 'library_delete' AND EXISTS (
                    SELECT 1 FROM cleanup_targets t WHERE t.job_id = j.id AND t.checkpoint IS NOT NULL
                ))
@@ -363,7 +366,7 @@ macro_rules! admission_claims {
             SELECT s.step_id, s.position, FALSE, s.run_id, s.ordinal, s.step_total
             FROM workflow_steps_in_queue s JOIN jobs j ON j.id = s.step_id
             WHERE (NOT s.fenced AND j.status IN ('queued', 'running', 'interrupted'))
-               OR (s.fenced AND EXISTS (SELECT 1 FROM interrupted_steps i WHERE i.step_id = s.step_id))
+               OR (s.fenced AND EXISTS (SELECT 1 FROM interrupted_publications p WHERE p.job_id = s.step_id))
          )"
     };
 }
@@ -644,40 +647,22 @@ impl Store {
         })
     }
 
-    pub async fn claim_dispatch(&self, id: &str, position: i64) -> Result<bool> {
-        begin_write!(&self.pool, pool, tx, {
-            lock_queue!(&mut *tx);
-            let claimed = sqlx::query(concat!(
-                "UPDATE jobs SET status = 'running'
-                 WHERE id = $1 AND status IN ('queued', 'running')
-                   AND EXISTS (SELECT 1 FROM queue_entries WHERE job_id = $1 AND position = $2)
-                   AND (kind <> 'library_delete' OR EXISTS (
-                       SELECT 1 FROM library_delete_confirmations c
-                       JOIN cleanup_operations o ON o.id = c.job_id AND o.position IS NULL
-                       WHERE c.job_id = $1
-                   ))
-                   AND (cancel_requested = 0 OR status = 'running' OR ",
-                pending_publication!(),
-                " OR ",
-                cleanup_checkpoint_pending!(),
-                ")"
-            ))
-            .bind(id)
-            .bind(position)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected()
-                == 1;
-            if claimed {
-                super::statistics::start_job_statistics!(
-                    &mut *tx,
-                    id,
-                    jiff::Timestamp::now().as_millisecond()
-                );
-            }
-            tx.commit().await?;
-            Ok(claimed)
-        })
+    #[cfg(test)]
+    pub(crate) async fn claim_dispatch(&self, id: &str, position: i64) -> Result<bool> {
+        let Some(root) = self.root_key(id).await? else {
+            return Ok(false);
+        };
+        Ok(matches!(
+            self.claim_task(
+                id,
+                position,
+                &root,
+                jiff::Timestamp::now().as_millisecond(),
+                std::num::NonZeroUsize::MAX
+            )
+            .await?,
+            task_engine::Dispatch::Claimed(_)
+        ))
     }
 }
 

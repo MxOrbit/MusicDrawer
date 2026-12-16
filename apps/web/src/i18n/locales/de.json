@@ -413,6 +413,9 @@
   "reasons": {
     "cleanup_scan_failed": "Der Bereinigungsscan konnte nicht abgeschlossen werden",
     "workflow_step_interrupted": "Ein Schritt wurde unterbrochen.",
+    "retry_exhausted": "Die Wiederholungsversuche sind ausgeschöpft.",
+    "task_failed": "Ein dauerhafter Fehler hat den Auftrag beendet.",
+    "task_interrupted": "Der Auftrag wurde unterbrochen.",
     "recovery_unavailable": "Dieser Auftrag konnte nicht sicher wiederhergestellt werden.",
     "archive_mapping_ambiguous": "Mehrere Archivzuordnungen sind möglich",
     "archive_mapping_unverified": "Archivzuordnung konnte nicht bestätigt werden",

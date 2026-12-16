@@ -413,6 +413,9 @@
   "reasons": {
     "cleanup_scan_failed": "सफ़ाई का स्कैन पूरा नहीं हो सका",
     "workflow_step_interrupted": "एक चरण बाधित हुआ।",
+    "retry_exhausted": "दोबारा कोशिश करने की सीमा पूरी हो गई।",
+    "task_failed": "स्थायी त्रुटि के कारण कार्य रुक गया।",
+    "task_interrupted": "कार्य बाधित हुआ।",
     "recovery_unavailable": "यह कार्य सुरक्षित रूप से बहाल नहीं किया जा सका।",
     "archive_mapping_ambiguous": "संग्रह में एक से ज़्यादा संभावित मिलान हैं",
     "archive_mapping_unverified": "संग्रह के मिलान की पुष्टि नहीं हो सकी",

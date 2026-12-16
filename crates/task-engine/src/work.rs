@@ -149,6 +149,7 @@ pub struct Claim {
     generation: u64,
     started_at: Timestamp,
     mode: ExecutionMode,
+    is_retry: bool,
 }
 
 impl Claim {
@@ -166,6 +167,11 @@ impl Claim {
 
     pub fn mode(&self) -> ExecutionMode {
         self.mode
+    }
+
+    /// This claim was released from a scheduled retry.
+    pub fn is_retry(&self) -> bool {
+        self.is_retry
     }
 }
 
@@ -336,6 +342,7 @@ impl Work {
             }));
             return None;
         };
+        let is_retry = matches!(self.status, Status::Waiting(Wait::Retry { .. }));
         self.generation = generation;
         self.status = Status::Running {
             started_at: now,
@@ -347,7 +354,33 @@ impl Work {
             generation,
             started_at: now,
             mode: self.mode,
+            is_retry,
         })
+    }
+
+    /// Verify ownership of the in-flight generation in the current storage view.
+    pub fn owns_claim(&self, claim: &Claim) -> bool {
+        matches!(self.status, Status::Running { started_at, .. } if started_at == claim.started_at)
+            && self.spec.id == claim.id
+            && self.generation == claim.generation
+            && self.spec.input_version == claim.input_version
+    }
+
+    /// Release an abandoned claim or reopen work after verifying safe continuation.
+    /// A user continuation can renew the retry allowance. Startup preserves it.
+    /// The next claim always advances the saved generation.
+    pub fn reopen(&mut self, renew_retry_budget: bool) {
+        self.status = Status::Pending;
+        if renew_retry_budget {
+            self.retry_budget = RetryBudget::default();
+            self.last_retry = None;
+        }
+    }
+
+    /// Record a proven outcome from the business journal or resolve an abandoned
+    /// claim as requiring review. The adapter must first verify its generation.
+    pub fn settle(&mut self, outcome: Option<Terminal>) {
+        self.status = outcome.map_or(Status::Cancelled, Status::Finished);
     }
 
     /// Return true if an in-flight worker needs a stop signal.
@@ -368,21 +401,16 @@ impl Work {
     /// Apply one report from the current claim. A duplicate or stale report
     /// leaves the work and budget untouched.
     pub fn complete(&mut self, report: &Report, now: Timestamp, jitter_sample: u64) -> bool {
-        let claim = report.claim();
+        if !self.owns_claim(report.claim()) {
+            return false;
+        }
         let Status::Running {
             started_at,
             cancel_requested,
         } = self.status
         else {
-            return false;
+            unreachable!("a claim must be in flight")
         };
-        if self.spec.id != claim.id
-            || self.generation != claim.generation
-            || self.spec.input_version != claim.input_version
-            || started_at != claim.started_at
-        {
-            return false;
-        }
         self.status = match &report.resolution {
             // Preserve confirmed results and reconciliation evidence if a
             // cancellation races with the worker crossing its safe checkpoint.
@@ -390,7 +418,7 @@ impl Work {
             Resolution::Cancelled => Status::Cancelled,
             Resolution::Retry(..) | Resolution::Wait(_) if cancel_requested => Status::Cancelled,
             Resolution::Retry(failure, class) => self.retry(failure, *class, now, jitter_sample),
-            Resolution::Wait(wait) => self.wait(wait, started_at),
+            Resolution::Wait(wait) | Resolution::Reconcile(wait) => self.wait(wait, started_at),
         };
         true
     }

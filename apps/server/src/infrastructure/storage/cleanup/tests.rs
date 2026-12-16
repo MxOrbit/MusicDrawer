@@ -328,6 +328,11 @@ async fn library_delete_recovery_storage_contract() -> Result<()> {
             .collect::<Vec<_>>(),
         ["initial", "service_restarted", "user_continued"]
     );
+    // The business result can be durable before the scheduler acknowledges
+    // the claim. Reopen through the same receipt compaction as the dispatcher.
+    store
+        .recover_queue(&root, jiff::Timestamp::now().as_millisecond())
+        .await?;
     store.prune_job_history(i64::MAX, 500).await?;
     assert!(store.get(id).await?.is_none());
     assert!(store.get(&unreadable.id).await?.is_some());
@@ -685,7 +690,7 @@ async fn cleanup_storage_contract() -> Result<()> {
         1
     );
 
-    assert_eq!(store.prune_job_history(11, 1).await?, 1);
+    assert_eq!(store.prune_job_history(i64::MAX, 1).await?, 1);
     assert!(store.snapshot(JOB).await?.is_none());
     assert!(store.cleanup_entry(JOB, &group_id, None).await?.is_none());
     assert_eq!(

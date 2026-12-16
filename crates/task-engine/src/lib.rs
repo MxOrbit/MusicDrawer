@@ -8,7 +8,8 @@ mod work;
 
 pub use dependency::{Dependency, DependencyDecision, Predecessor, Requirement};
 pub use engine::{
-    Attempt, Clock, Effects, Engine, Executor, Report, Storage, SystemClock, Verification,
+    Attempt, CancellationStorage, Clock, Effects, Engine, Executor, Report, Storage, SystemClock,
+    Verification,
 };
 pub use memory::{GraphError, MemoryStore, Snapshot};
 pub use retry::{RetryBudget, RetryClass};

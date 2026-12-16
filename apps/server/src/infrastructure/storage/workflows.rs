@@ -4,13 +4,16 @@ use sqlx::Row;
 
 use super::{
     Pool, Store, decode_job,
-    queue::cleanup_checkpoint_pending,
+    dispatch::{pending_task_effects, read_work, save_work},
     recovery::{job_recovery, requeue_job},
 };
 use crate::domain::jobs::{
-    CancelJob, CancelPreview, CancelScope, Job, JobRecovery, JobStatus, WorkflowStepSummary,
+    CancelJob, CancelPreview, CancelScope, JobRecovery, JobStatus, WorkflowStepSummary,
     WorkflowSummary,
 };
+
+#[cfg(test)]
+use crate::domain::jobs::Job;
 
 // The caller holds the root and queue locks until this transaction commits.
 macro_rules! write_workflow {
@@ -43,6 +46,12 @@ macro_rules! write_workflow {
                 .bind(&step.key)
                 .execute($conn)
                 .await?;
+                let prior = index
+                    .checked_sub(1)
+                    .map(|prior| steps[prior].job.id.as_str());
+                $crate::infrastructure::storage::dispatch::insert_work!(
+                    $conn, &run.id, &job.id, prior
+                );
             } else {
                 insert_queued_job!($conn, job.as_ref(), $root);
             }
@@ -92,42 +101,84 @@ macro_rules! cancel_recovery {
     }};
 }
 
-macro_rules! cancel_record {
-    ($conn:expr, $id:expr, $now:expr) => {{
-        let status: Option<String> = sqlx::query_scalar(concat!(
-            "UPDATE jobs SET cancel_requested = 1, status = CASE
-                 WHEN status = 'queued' AND NOT (",
-            pending_publication!(),
-            " OR ",
-            cleanup_checkpoint_pending!(),
-            ")
-                 THEN 'cancelled' ELSE status END
-             WHERE id = $1 AND status IN ('queued', 'running')
-             RETURNING status",
-        ))
-        .bind($id)
-        .fetch_optional($conn)
+macro_rules! workflow_result {
+    ($conn:expr, $run:expr) => {{
+        let (steps, failures, successes, skipped): (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*),
+                    COUNT(CASE WHEN j.failed > 0 OR j.status IN ('failed', 'partially_failed')
+                        THEN 1 END),
+                    COUNT(CASE WHEN j.updated + j.unchanged > 0 OR j.status = 'partially_failed'
+                        OR EXISTS (SELECT 1 FROM cleanup_operations o WHERE o.id = j.id
+                            AND (o.cleaned > 0 OR o.freed_bytes > 0)) THEN 1 END),
+                    COUNT(CASE WHEN j.status = 'cancelled' THEN 1 END)
+             FROM workflow_steps s JOIN jobs j ON j.id = s.step_id WHERE s.run_id = $1",
+        )
+        .bind($run)
+        .fetch_one($conn)
         .await?;
-        if status.as_deref() == Some("cancelled") {
-            $crate::infrastructure::storage::cleanup::finish_stopped_library_delete!(
-                $conn,
-                $id,
-                "cancelled",
-                $now,
-                None::<&str>
-            );
-            sqlx::query("UPDATE jobs SET ended_at = $2 WHERE id = $1 AND ended_at IS NULL")
-                .bind($id)
-                .bind($now)
-                .execute($conn)
-                .await?;
-            super::statistics::finalize_job_statistics!($conn, $id, $now);
-            clear_job_failure!($conn, $id);
-            delete_job_deferrals!($conn, $id);
+        anyhow::ensure!(steps > 0, "workflow has no steps");
+        match (failures > 0, successes > 0, skipped > 0) {
+            (true, true, _) => $crate::domain::jobs::JobStatus::PartiallyFailed,
+            (true, false, _) => $crate::domain::jobs::JobStatus::Failed,
+            (false, _, true) => $crate::domain::jobs::JobStatus::PartiallyCompleted,
+            (false, _, false) => $crate::domain::jobs::JobStatus::Completed,
         }
-        status
     }};
 }
+
+// Close the run only when its first unfinished step cannot proceed or all steps settled.
+macro_rules! finish_task_run {
+    ($conn:expr, $run:expr, $now:expr) => {{
+        Box::pin(async {
+            use $crate::domain::{diagnostics::{FileError, FileErrorStage}, jobs::JobStatus};
+            let run: &str = $run;
+            let now: i64 = $now;
+            let cancelled: Option<bool> = sqlx::query_scalar(
+                "SELECT cancel_requested = 1 FROM jobs WHERE id = $1 AND status IN ('queued', 'running')",
+            )
+            .bind(run)
+            .fetch_optional($conn)
+            .await?;
+            if let Some(cancelled) = cancelled {
+                // A step with a committed normal outcome stays completed when the
+                // user continues a run whose whole-run cancellation raced with it.
+                sqlx::query(
+                    "UPDATE workflow_steps SET cancelled_with_run = FALSE WHERE run_id = $1
+                       AND cancelled_with_run AND EXISTS (SELECT 1 FROM jobs j WHERE j.id = step_id
+                           AND j.status IN ('completed', 'partially_completed', 'partially_failed', 'failed'))",
+                )
+                .bind(run)
+                .execute($conn)
+                .await?;
+                let active: Option<(String, String, Option<String>)> = sqlx::query_as(
+                    "SELECT s.step_key, j.status, f.failure FROM workflow_steps s
+                     JOIN jobs j ON j.id = s.step_id LEFT JOIN job_failures f ON f.job_id = j.id
+                     WHERE s.run_id = $1 AND j.status IN ('queued', 'running', 'interrupted')
+                     ORDER BY s.ordinal LIMIT 1",
+                )
+                .bind(run)
+                .fetch_optional($conn)
+                .await?;
+                if let Some((step, "interrupted", failure)) = active.as_ref().map(|(step, status, failure)| (step, status.as_str(), failure)) {
+                    let failure = failure.as_deref().map(serde_json::from_str::<FileError>).transpose()?
+                        .unwrap_or_else(|| FileError {
+                            stage: FileErrorStage::Verify,
+                            message: format!("Step {step} has no safe, committed result"),
+                        });
+                    transition_job!($conn, run, JobStatus::Interrupted, Some("workflow_step_interrupted"), Some(&failure), now);
+                } else if cancelled {
+                    transition_job!($conn, run, JobStatus::Cancelled, None, None, now);
+                } else if active.is_none() {
+                    let status = $crate::infrastructure::storage::workflows::workflow_result!($conn, run);
+                    transition_job!($conn, run, status, None, None, now);
+                }
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await?;
+    }};
+}
+pub(super) use {finish_task_run, workflow_result};
 
 fn can_cancel(request: &CancelJob, preview: &CancelPreview) -> bool {
     match request.confirmation.as_ref() {
@@ -206,23 +257,57 @@ impl Store {
                 return Ok(None);
             }
             let now = Timestamp::now().as_millisecond();
-            let child = cancel_record!(&mut *tx, &step_id, now);
-            if workflow && request.scope == CancelScope::Run && step_id != id {
-                if child.is_some() {
-                    sqlx::query("UPDATE workflow_steps SET cancelled_with_run = TRUE WHERE run_id = $1 AND step_id = $2")
-                        .bind(id).bind(&step_id).execute(&mut *tx).await?;
+            let mut draining = false;
+            if matches!(status.as_str(), "queued" | "running") {
+                if let Some(mut work) = read_work!(&mut *tx, &step_id) {
+                    if matches!(work.status(), task_engine::Status::Running { .. }) {
+                        draining = true;
+                        work.request_cancel();
+                    } else if pending_task_effects!(&mut *tx, &step_id) {
+                        draining = true;
+                        let cancelling: bool = sqlx::query_scalar(
+                            "SELECT cancel_requested = 1 FROM jobs WHERE id = $1",
+                        )
+                        .bind(&step_id)
+                        .fetch_one(&mut *tx)
+                        .await?;
+                        // Start reconciliation promptly on the first request.
+                        // Subsequent requests preserve its committed backoff.
+                        if !cancelling {
+                            work.reopen(false);
+                        }
+                    } else {
+                        work.request_cancel();
+                    }
+                    save_work!(&mut *tx, &work, None);
                 }
-                if matches!(child.as_deref(), Some("queued" | "running")) {
-                    // The parent remains dispatchable until the stopped child
-                    // has reconciled any completed publications.
+                if draining {
+                    sqlx::query("UPDATE jobs SET cancel_requested = 1 WHERE id = $1")
+                        .bind(&step_id)
+                        .execute(&mut *tx)
+                        .await?;
+                } else {
+                    transition_job!(&mut *tx, &step_id, JobStatus::Cancelled, None, None, now);
+                }
+            }
+            if workflow && step_id != id {
+                if request.scope == CancelScope::Run {
+                    sqlx::query("UPDATE workflow_steps SET cancelled_with_run = TRUE WHERE run_id = $1 AND step_id = $2")
+                        .bind(id)
+                        .bind(&step_id)
+                        .execute(&mut *tx)
+                        .await?;
                     sqlx::query(
-                        "UPDATE jobs SET status = 'running', cancel_requested = 1 WHERE id = $1",
+                        "UPDATE jobs SET cancel_requested = 1,
+                            status = CASE WHEN $2 THEN 'running' ELSE status END WHERE id = $1",
                     )
                     .bind(id)
+                    .bind(draining)
                     .execute(&mut *tx)
                     .await?;
-                } else {
-                    cancel_record!(&mut *tx, id, now);
+                }
+                if !draining {
+                    finish_task_run!(&mut *tx, id, now);
                 }
             }
             tx.commit().await?;
@@ -360,66 +445,45 @@ impl Store {
     pub(crate) async fn has_pending_publication(&self, id: &str) -> Result<bool> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
-            let pending = sqlx::query_scalar(concat!(
-                "SELECT ",
-                pending_publication!(),
-                " OR ",
-                cleanup_checkpoint_pending!(),
-            ))
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?;
+            let pending = pending_task_effects!(&mut *tx, id);
             tx.commit().await?;
             Ok(pending)
         })
     }
 
+    #[cfg(test)]
     pub(crate) async fn claim_workflow_step(&self, run: &str) -> Result<Option<Job>> {
-        let id: Option<String> = begin_write!(&self.pool, pool, tx, {
+        let Some((position, root)) = self
+            .admission_queue()
+            .await?
+            .into_iter()
+            .find(|entry| entry.job.id == run)
+            .map(|entry| (entry.position, entry.root_key))
+        else {
+            return Ok(None);
+        };
+        let now = Timestamp::now().as_millisecond();
+        let active: Option<String> = begin_write!(&self.pool, pool, tx, {
             lock_queue!(&mut *tx);
-            // Synchronize the hand-off with a request to cancel this run.
-            let cancelled: Option<i64> = sqlx::query_scalar(
-                "UPDATE jobs SET status = status WHERE id = $1 AND kind = 'workflow'
-                 AND status = 'running' RETURNING cancel_requested",
+            super::dispatch::compact_task_receipts!(&mut *tx, &root, Some(run), now);
+            let active = sqlx::query_scalar(
+                "SELECT job_id FROM task_work WHERE run_id = $1 AND state = 'running'",
             )
             .bind(run)
             .fetch_optional(&mut *tx)
             .await?;
-            let id: Option<String> = if let Some(cancelled) = cancelled {
-                sqlx::query_scalar(
-                    "SELECT j.id FROM workflow_steps s JOIN jobs j ON j.id = s.step_id
-                     WHERE s.run_id = $1 AND j.status IN ('queued', 'running', 'interrupted')
-                        AND ($2 = 0 OR (s.cancelled_with_run AND j.status IN ('queued', 'running')))
-                     ORDER BY s.ordinal LIMIT 1",
-                )
-                .bind(run)
-                .bind(cancelled)
-                .fetch_optional(&mut *tx)
-                .await?
-            } else {
-                None
-            };
-            if let Some(id) = &id {
-                let started = sqlx::query(
-                    "UPDATE jobs SET status = 'running' WHERE id = $1 AND status = 'queued'",
-                )
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
-                if started.rows_affected() == 1 {
-                    super::statistics::start_job_statistics!(
-                        &mut *tx,
-                        id,
-                        Timestamp::now().as_millisecond()
-                    );
-                }
-            }
             tx.commit().await?;
-            Ok::<_, anyhow::Error>(id)
+            Ok::<_, anyhow::Error>(active)
         })?;
-        match id {
-            Some(id) => self.get(&id).await,
-            None => Ok(None),
+        if let Some(active) = active {
+            return self.get(&active).await;
+        }
+        match self
+            .claim_task(run, position, &root, now, std::num::NonZeroUsize::MAX)
+            .await?
+        {
+            task_engine::Dispatch::Claimed(claim) => self.get(&claim.id().step).await,
+            task_engine::Dispatch::Idle { .. } => Ok(None),
         }
     }
 
@@ -467,38 +531,6 @@ impl Store {
         Ok(WorkflowSummary {
             steps,
             involved_files,
-        })
-    }
-
-    pub(crate) async fn workflow_status(&self, id: &str) -> Result<JobStatus> {
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
-            let (steps, failures, successes, skipped): (i64, i64, i64, i64) = sqlx::query_as(
-                "SELECT COUNT(*),
-                        COUNT(CASE WHEN j.failed > 0 OR j.status IN ('failed', 'partially_failed')
-                            THEN 1 END),
-                        COUNT(CASE WHEN j.updated + j.unchanged > 0 OR j.status = 'partially_failed'
-                            OR EXISTS (SELECT 1 FROM cleanup_operations o WHERE o.id = j.id
-                                AND (o.cleaned > 0 OR o.freed_bytes > 0)) THEN 1 END),
-                        COUNT(CASE WHEN j.status = 'cancelled' THEN 1 END)
-                 FROM workflow_steps s JOIN jobs j ON j.id = s.step_id WHERE s.run_id = $1",
-            )
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            ensure!(steps > 0, "workflow has no steps");
-            Ok(if failures > 0 {
-                if successes > 0 {
-                    JobStatus::PartiallyFailed
-                } else {
-                    JobStatus::Failed
-                }
-            } else if skipped > 0 {
-                JobStatus::PartiallyCompleted
-            } else {
-                JobStatus::Completed
-            })
         })
     }
 }

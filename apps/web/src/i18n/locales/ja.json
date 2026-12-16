@@ -413,6 +413,9 @@
   "reasons": {
     "cleanup_scan_failed": "整理スキャンを完了できませんでした",
     "workflow_step_interrupted": "ステップが中断されました。",
+    "retry_exhausted": "再試行回数が上限に達しました。",
+    "task_failed": "永続的なエラーによりジョブが停止しました。",
+    "task_interrupted": "ジョブは中断されました。",
     "recovery_unavailable": "このジョブは安全に復元できませんでした。",
     "archive_mapping_ambiguous": "アーカイブの一致候補が複数あります",
     "archive_mapping_unverified": "アーカイブの一致を確認できません",
