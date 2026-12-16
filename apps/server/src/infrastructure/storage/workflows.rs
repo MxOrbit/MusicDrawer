@@ -102,7 +102,7 @@ macro_rules! cancel_record {
             cleanup_checkpoint_pending!(),
             ")
                  THEN 'cancelled' ELSE status END
-             WHERE id = $1 AND status IN ('queued', 'running', 'cancelled')
+             WHERE id = $1 AND status IN ('queued', 'running')
              RETURNING status",
         ))
         .bind($id)
@@ -128,7 +128,6 @@ macro_rules! cancel_record {
         status
     }};
 }
-pub(super) use cancel_record;
 
 fn can_cancel(request: &CancelJob, preview: &CancelPreview) -> bool {
     match request.confirmation.as_ref() {
@@ -164,11 +163,7 @@ impl Store {
         })
     }
 
-    pub(crate) async fn cancel_confirmed(
-        &self,
-        id: &str,
-        request: &CancelJob,
-    ) -> Result<Option<String>> {
+    pub async fn cancel_confirmed(&self, id: &str, request: &CancelJob) -> Result<Option<String>> {
         begin_write!(&self.pool, pool, tx, {
             lock_queue!(&mut *tx);
             let locked = sqlx::query("UPDATE jobs SET status = status WHERE id = $1")
@@ -436,7 +431,7 @@ impl Store {
                     j.duplicates, CAST(NULL AS TEXT) AS selection, j.selected_count, j.created_at,
                     j.status, j.reason, j.updated, j.unchanged, j.skipped, j.failed, j.missing_tags,
                     j.trigger,
-                    j.revision, j.inputs_sealed, e.failure,
+                    j.revision, e.failure,
                     s.ordinal, s.step_key, s.cancelled_with_run
                  FROM workflow_steps s JOIN jobs j ON j.id = s.step_id
                  LEFT JOIN job_failures e ON e.job_id = j.id WHERE s.run_id = $1 ORDER BY s.ordinal",
@@ -480,7 +475,8 @@ impl Store {
             let mut tx = pool.begin().await?;
             let (steps, failures, successes, skipped): (i64, i64, i64, i64) = sqlx::query_as(
                 "SELECT COUNT(*),
-                        COUNT(CASE WHEN j.status IN ('failed', 'partially_failed') THEN 1 END),
+                        COUNT(CASE WHEN j.failed > 0 OR j.status IN ('failed', 'partially_failed')
+                            THEN 1 END),
                         COUNT(CASE WHEN j.updated + j.unchanged > 0 OR j.status = 'partially_failed'
                             OR EXISTS (SELECT 1 FROM cleanup_operations o WHERE o.id = j.id
                                 AND (o.cleaned > 0 OR o.freed_bytes > 0)) THEN 1 END),

@@ -44,6 +44,8 @@ pub(in crate::application::cleanup) struct ScanProof {
     pub version: EntryVersion,
     pub parents: Vec<DirectoryId>,
     pub link_finding: Option<CleanupFindingKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ancestor_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<CleanupDependency>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -66,6 +68,7 @@ impl ScanProof {
             version: EntryVersion::of(stat),
             parents: parents.to_vec(),
             link_finding: None,
+            ancestor_digest: None,
             dependencies: Vec::new(),
             inventory: None,
             library_lyrics: None,

@@ -8,8 +8,8 @@ use crate::{
     },
     domain::{
         cleanup::{
-            CleanupCandidate, CleanupCategory, CleanupEntry, CleanupMember, CleanupRecord,
-            CleanupStatus, CleanupTarget, entry_id,
+            CleanupCandidate, CleanupCategory, CleanupEntry, CleanupMember, CleanupOptions,
+            CleanupRecord, CleanupRequest, CleanupStatus, CleanupTarget, entry_id,
         },
         jobs::JobStatus,
         media::Media,
@@ -138,6 +138,152 @@ async fn enqueue(
     let position = app.store.admission_queue().await?[0].position;
     assert!(app.store.claim_dispatch(&job.id, position).await?);
     app.store.get(&job.id).await?.context("claimed library job")
+}
+
+fn authorized_unlink(root: &Path, path: &str) -> Result<Box<Stage>> {
+    let (parent, name) = open_parent(root, path)?;
+    let prepared = Stage::prepare(
+        root,
+        path,
+        CleanupEntryKind::File,
+        &read_entry(&parent, name)?.context("original file")?,
+        false,
+        &parent.ancestors,
+    )?;
+    let advance = |stage: &Stage| stage.step(root, false, |_, _| Ok(()), |_, _, _| Ok(()));
+    let Step::Moved(moved) = advance(&prepared)? else {
+        panic!("expected staged file");
+    };
+    let Step::Moved(authorized) = advance(&moved)? else {
+        panic!("expected unlink authorization");
+    };
+    Ok(authorized)
+}
+
+#[tokio::test]
+async fn resumed_confirmed_member_requires_the_same_outer_album() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let app = isolated_app(temp.path()).await?;
+    let scope = "Album/ordinary";
+    let path = "Album/ordinary/stale.lrc";
+    let cover = app.root.join("Album/cover.jpg");
+    disk::create_dir_all(app.root.join(scope))?;
+    disk::write(&cover, b"original")?;
+    let key = app.inventory_root_key()?;
+    for changed in [false, true] {
+        disk::write(app.root.join(path), b"content")?;
+        let mut job = queued(JobKind::CleanupScan, scope.into())?;
+        job.status = JobStatus::Running;
+        job.cleanup_scan = Some(CleanupOptions::default());
+        app.store.create_scoped(&job, key).await?;
+        app.run_cleanup_scan(&job).await?;
+        let request = CleanupRequest {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            items: vec![target(path, Some(scope))],
+        };
+        let operation = app
+            .store
+            .enqueue_cleanup(&job.id, key, &request)
+            .await?
+            .context("confirmed member")?;
+        let id = &operation.id;
+        assert_eq!(
+            app.store.claim_cleanup_operation(id).await?.as_deref(),
+            Some(job.id.as_str())
+        );
+        let journal = Journal {
+            planned: 1,
+            active: Some(authorized_unlink(&app.root, path)?),
+            ..Journal::default()
+        };
+        app.save_cleanup_checkpoint(id, 1, &journal).await?;
+        if changed {
+            disk::write(&cover, b"new cover")?;
+        }
+        app.run_manual_cleanup(&job.id, id).await?;
+        let results = app.store.cleanup_operation_items(&job.id, id, 0, 1).await?;
+        let result = results.items[0]
+            .result
+            .as_ref()
+            .context("replayed member")?;
+        if changed {
+            assert_eq!(result.outcome, CleanupOutcome::Invalidated);
+            assert_eq!(result.reason, Some(CleanupReason::Protected));
+            assert_eq!(result.freed_bytes, Some(0));
+            assert_eq!(disk::read(app.root.join(path))?, b"content");
+        } else {
+            assert_eq!(result.outcome, CleanupOutcome::Cleaned);
+            assert!(!app.root.join(path).exists());
+        }
+        assert!(app.store.pending_cleanup_checkpoints(key).await?.is_empty());
+        assert_eq!(
+            disk::read_dir(app.root.join(scope))?.count(),
+            usize::from(changed)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn resumed_album_rechecks_outer_protection_before_authorized_unlink() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = isolated_app(temp.path()).await?;
+    app.cleanup_grace_ms = 0;
+    let album = "Inbox/Outer/Inner";
+    let path = "Inbox/Outer/Inner/rip.log";
+    let bytes = b"Exact Audio Copy V1.6\n";
+    disk::create_dir_all(app.root.join(album))?;
+    disk::write(app.root.join(path), bytes)?;
+    let (entry, proof) = snapshot(&app.root, album, CleanupEntryKind::Directory)?;
+    let (log, log_proof) = snapshot(&app.root, path, CleanupEntryKind::File)?;
+    let category = CleanupCategory::OrphanAlbumAttachments;
+    let group = record(
+        with_proof(entry, &proof),
+        vec![category],
+        vec![with_proof(log, &log_proof)],
+    );
+    let mut job = queued(JobKind::CleanupScan, "Inbox".into())?;
+    job.status = JobStatus::Running;
+    job.cleanup_scan = Some(CleanupOptions {
+        auto_clean: vec![category],
+        ..Default::default()
+    });
+    app.store
+        .create_scoped(&job, app.inventory_root_key()?)
+        .await?;
+    app.store.save_cleanup_records(&job.id, &[group]).await?;
+    assert!(
+        app.store
+            .begin_cleanup_automatic(&job.id, &[category])
+            .await?
+    );
+
+    let journal = Journal {
+        planned: 2,
+        active: Some(authorized_unlink(&app.root, path)?),
+        ..Default::default()
+    };
+    app.save_cleanup_checkpoint(&job.id, 1, &journal).await?;
+    assert!(!app.root.join(path).exists());
+    disk::write(app.root.join("Inbox/Outer/cover.jpg"), b"cover")?;
+    app.run_cleanup_scan(&job).await?;
+    let results = app
+        .store
+        .cleanup_operation_items(&job.id, &job.id, 0, 1)
+        .await?;
+    let result = results.items[0].result.as_ref().context("replayed group")?;
+    assert_eq!(result.outcome, CleanupOutcome::Invalidated);
+    assert_eq!(result.reason, Some(CleanupReason::Protected));
+    assert_eq!(result.freed_bytes, Some(0));
+    assert_eq!(disk::read(app.root.join(path))?, bytes);
+    assert_eq!(disk::read_dir(app.root.join(album))?.count(), 1);
+    assert!(
+        app.store
+            .pending_cleanup_checkpoints(app.inventory_root_key()?)
+            .await?
+            .is_empty()
+    );
+    Ok(())
 }
 
 #[tokio::test]

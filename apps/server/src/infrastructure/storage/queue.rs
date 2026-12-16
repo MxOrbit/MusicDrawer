@@ -3,7 +3,7 @@ use jiff::Timestamp;
 
 use super::{Pool, Store};
 use crate::domain::diagnostics::FileError;
-use crate::infrastructure::filesystem::{FileIdentity, FileObservation};
+use crate::infrastructure::filesystem::FileObservation;
 
 const MAX_FILE_BUSY_DELAY_MS: i64 = 60_000;
 
@@ -324,15 +324,8 @@ impl Store {
         })
     }
 
-    pub async fn bound_file_identity(&self, job: &str, path: &str) -> Result<Option<FileIdentity>> {
-        Ok(self
-            .bound_file_observation(job, path)
-            .await?
-            .flatten()
-            .map(|saved| saved.identity))
-    }
-
-    pub(crate) async fn bound_file_observation(
+    #[cfg(test)]
+    pub(super) async fn bound_file_observation(
         &self,
         job: &str,
         path: &str,
@@ -350,31 +343,6 @@ impl Store {
             Ok(saved
                 .map(|value| value.as_deref().map(serde_json::from_str).transpose())
                 .transpose()?)
-        })
-    }
-
-    /// Return IDs in dispatch order without reading the persisted job inputs.
-    pub async fn pending_ids(&self) -> Result<Vec<String>> {
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
-            let ids = sqlx::query_scalar(
-                "SELECT j.id FROM jobs j JOIN queue_entries q ON q.job_id = j.id
-                 WHERE j.status IN ('queued', 'running') ORDER BY q.position",
-            )
-            .fetch_all(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            Ok(ids)
-        })
-    }
-
-    /// Cancel idle plans immediately. Preserve the runner for marked publications.
-    pub async fn request_cancel(&self, id: &str) -> Result<bool> {
-        begin_write!(&self.pool, pool, tx, {
-            let now = Timestamp::now().as_millisecond();
-            let status = super::workflows::cancel_record!(&mut *tx, id, now);
-            tx.commit().await?;
-            Ok(status.is_some())
         })
     }
 
@@ -519,17 +487,6 @@ impl Store {
     }
 
     /// Durably reschedule one path. Consecutive busy retries double the delay.
-    pub async fn defer_file(
-        &self,
-        job: &str,
-        path: &str,
-        reason: &str,
-        delay_ms: i64,
-    ) -> Result<()> {
-        self.defer_file_with_fields(job, path, reason, delay_ms, &[])
-            .await
-    }
-
     pub async fn defer_file_with_fields(
         &self,
         job: &str,
@@ -738,7 +695,8 @@ mod tests {
     use super::*;
     use crate::{
         application::queued,
-        domain::jobs::{JobItem, JobKind, JobStatus},
+        domain::jobs::{CancelJob, CancelScope, JobItem, JobKind, JobRecovery, JobStatus},
+        infrastructure::filesystem::FileIdentity,
     };
 
     fn archive_writer(directory: String) -> Result<crate::domain::jobs::Job> {
@@ -774,7 +732,10 @@ mod tests {
         store
             .set_status(&job.id, JobStatus::Cancelled, None)
             .await?;
-        assert!(store.snapshot(&job.id).await?.unwrap().can_resume);
+        assert_eq!(
+            store.recovery_capability(&job.id).await?,
+            JobRecovery::Resume
+        );
         assert!(store.resume(&job.id, root).await?);
         Ok(())
     }
@@ -870,11 +831,8 @@ mod tests {
                 .unwrap()
                 .usage_complete
         );
-        assert_eq!(
-            store.pending_ids().await?,
-            [tag.id.clone(), scan.id.clone(), later.id.clone()]
-        );
         let restarted = store.admission_queue().await?;
+        assert_eq!(restarted.len(), 3);
         assert_eq!(restarted[0].job.id, tag.id);
         assert_eq!(restarted[0].position, original_position);
         assert_eq!(restarted[1].job.id, scan.id);
@@ -885,17 +843,45 @@ mod tests {
         assert_eq!(attempts[1].number, 2);
         assert_eq!(attempts[1].reason, "service_restarted");
         assert_eq!(attempts[1].started_at, None);
-        assert!(store.request_cancel(&scan.id).await?);
-        assert!(store.resume(&scan.id, root).await?);
-        assert!(store.request_cancel(&scan.id).await?);
+        for attempt in [2, 3] {
+            let preview = store
+                .cancel_preview(&scan.id, CancelScope::Run)
+                .await?
+                .unwrap();
+            assert_eq!(preview.attempt, Some(attempt));
+            assert_eq!(preview.recovery, JobRecovery::Restart);
+            let request = CancelJob {
+                scope: CancelScope::Run,
+                confirmation: Some(preview),
+            };
+            assert_eq!(
+                store.cancel_confirmed(&scan.id, &request).await?.as_ref(),
+                Some(&scan.id)
+            );
+            assert_eq!(
+                store.recovery_capability(&scan.id).await?,
+                JobRecovery::Restart
+            );
+            if attempt == 2 {
+                assert!(store.resume(&scan.id, root).await?);
+            }
+        }
 
         let interrupted = store.snapshot(&unfrozen.id).await?.unwrap();
         assert_eq!(interrupted.status, JobStatus::Interrupted);
         assert!(interrupted.failure.is_some());
+        assert_eq!(
+            store.recovery_capability(&unfrozen.id).await?,
+            JobRecovery::Unavailable
+        );
         assert!(!store.resume(&unfrozen.id, root).await?);
 
-        assert!(store.request_cancel(&tag.id).await?);
-        assert!(store.snapshot(&tag.id).await?.unwrap().can_resume);
+        let cancel = CancelJob::default();
+        assert!(store.cancel_confirmed(&tag.id, &cancel).await?.is_some());
+        assert_eq!(
+            store.recovery_capability(&tag.id).await?,
+            JobRecovery::Resume
+        );
         assert!(!store.resume(&tag.id, "another-root").await?);
         assert!(store.resume(&tag.id, root).await?);
         assert!(!store.resume(&tag.id, root).await?);
@@ -903,7 +889,7 @@ mod tests {
         assert_eq!(resumed[0].job.id, later.id);
         assert_eq!(resumed[1].job.id, tag.id);
         assert!(resumed[1].position > resumed[0].position);
-        assert!(store.request_cancel(&later.id).await?);
+        assert!(store.cancel_confirmed(&later.id, &cancel).await?.is_some());
         assert!(!store.claim_dispatch(&tag.id, original_position).await?);
         assert!(store.claim_dispatch(&tag.id, resumed[1].position).await?);
         assert!(!store.cancel_requested(&tag.id).await?);
@@ -922,14 +908,16 @@ mod tests {
             .set_status(&tag.id, JobStatus::Cancelled, None)
             .await?;
         assert!(store.resume(&tag.id, root).await?);
-        assert!(store.request_cancel(&tag.id).await?);
-        assert!(store.pending_ids().await?.is_empty());
+        assert!(store.cancel_confirmed(&tag.id, &cancel).await?.is_some());
         assert!(store.admission_queue().await?.is_empty());
         assert_eq!(
             store.file_intent(&tag.id, "waiting.wav").await?.as_deref(),
             Some("unpublished")
         );
-        assert!(store.snapshot(&tag.id).await?.unwrap().can_resume);
+        assert_eq!(
+            store.recovery_capability(&tag.id).await?,
+            JobRecovery::Resume
+        );
         Ok(())
     }
 
@@ -1064,7 +1052,12 @@ mod tests {
             )
             .await?;
         store.seal_job_inputs(&consumer.id).await?;
-        assert!(store.request_cancel(&consumer.id).await?);
+        assert!(
+            store
+                .cancel_confirmed(&consumer.id, &CancelJob::default())
+                .await?
+                .is_some()
+        );
         let prior = store.inventory_path(root, original).await?.unwrap();
         let movement = InventoryObservation {
             path: moved.into(),
@@ -1238,7 +1231,12 @@ mod tests {
             .set_status(&active.id, JobStatus::Running, None)
             .await?;
         store.seal_job_inputs(&recent.id).await?;
-        assert!(store.request_cancel(&recent.id).await?);
+        assert!(
+            store
+                .cancel_confirmed(&recent.id, &CancelJob::default())
+                .await?
+                .is_some()
+        );
 
         let Pool::Sqlite(pool) = &store.pool else {
             unreachable!();
@@ -1263,7 +1261,10 @@ mod tests {
             store.snapshot(&active.id).await?.unwrap().status,
             JobStatus::Running
         );
-        assert!(store.snapshot(&recent.id).await?.unwrap().can_resume);
+        assert_eq!(
+            store.recovery_capability(&recent.id).await?,
+            JobRecovery::Resume
+        );
         Ok(())
     }
 }

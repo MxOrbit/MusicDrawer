@@ -1668,7 +1668,12 @@ mod tests {
                 .freeze_manual_inputs(&pending.id, ROOT, &frozen)
                 .await?;
             store.seal_job_inputs(&pending.id).await?;
-            assert!(store.request_cancel(&pending.id).await?);
+            assert!(
+                store
+                    .cancel_confirmed(&pending.id, &Default::default())
+                    .await?
+                    .is_some()
+            );
             inputs.push((pending.id, should_bind));
         }
         let writer = queued(JobKind::Tag, String::new())?;
@@ -1731,7 +1736,12 @@ mod tests {
         store
             .put_item(&terminal.id, &JobItem::failed(PATH.into(), "fixture"))
             .await?;
-        store.request_cancel(&pending.id).await?;
+        assert!(
+            store
+                .cancel_confirmed(&pending.id, &Default::default())
+                .await?
+                .is_some()
+        );
 
         let superseded = register_file(&store, "superseded", "previous").await?;
         let prebound = queued(JobKind::Tag, String::new())?;
@@ -1877,10 +1887,13 @@ mod tests {
             .unwrap();
         assert_eq!(saved.identity, second.identity);
         assert_eq!(saved.birth, second.birth);
-        assert_eq!(
-            store.bound_file_identity(&job.id, "in/b.wav").await?,
-            Some(first.identity)
-        );
+        let existing = store
+            .bound_file_observation(&job.id, "in/b.wav")
+            .await?
+            .flatten()
+            .unwrap();
+        assert_eq!(existing.identity, first.identity);
+        assert_eq!(existing.birth, first.birth);
         assert!(
             store
                 .bound_file_observation(&job.id, "in-other/c.wav")
@@ -1914,10 +1927,13 @@ mod tests {
                 store.source_version(&job.id, PATH).await?.as_deref(),
                 Some(version)
             );
-            assert_eq!(
-                store.bound_file_identity(&job.id, PATH).await?,
-                Some(physical.identity.clone())
-            );
+            let bound = store
+                .bound_file_observation(&job.id, PATH)
+                .await?
+                .flatten()
+                .unwrap();
+            assert_eq!(bound.identity, physical.identity);
+            assert_eq!(bound.birth, physical.birth);
             assert!(store.job_inventory_input(&job.id, PATH).await?.is_none());
         }
         let original = register_file(&store, "pre-write-inode", "before").await?;

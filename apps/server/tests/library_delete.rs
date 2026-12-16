@@ -2,7 +2,12 @@
 #[path = "console_refactor/fixture.rs"]
 mod fixture;
 
-use std::{collections::BTreeSet, fs, os::unix::fs::symlink, path::Path};
+use std::{
+    collections::BTreeSet,
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::Path,
+};
 
 use anyhow::{Context, Result, bail};
 use axum::http::StatusCode;
@@ -265,6 +270,12 @@ async fn mixed_album_and_track_preview_keep_shared_files_and_require_reconfirmat
     write_other_audio(&root.join(other))?;
     fs::write(root.join("Mixed/Song.lrc"), "[00:01.00]Shared\n")?;
     fs::write(root.join("Mixed/cover.jpg"), b"shared artwork")?;
+    let shared = "Sheets/mixed.cue";
+    fs::create_dir(root.join("Sheets"))?;
+    fs::write(
+        root.join(shared),
+        "FILE \"../Mixed/Song.wav\" WAVE\nFILE \"../Mixed/Song.flac\" WAVE\n",
+    )?;
     app.scan("").await?;
     let id = app.file(selected).await?.id;
     let tracks = json!({"kind":"tracks","ids":[id]});
@@ -291,15 +302,232 @@ async fn mixed_album_and_track_preview_keep_shared_files_and_require_reconfirmat
     assert_eq!(paths(&reviewed["items"]), BTreeSet::from([selected]));
     assert_eq!(
         paths(&reviewed["retained"]),
-        BTreeSet::from(["Mixed", "Mixed/Song.lrc"])
+        BTreeSet::from(["Mixed", "Mixed/Song.lrc", shared])
     );
     let job = confirm(&app, &confirmation(&album, &reviewed)).await?;
     app.finished(&job, JobStatus::Completed).await?;
     assert!(!root.join(selected).exists());
-    for path in [other, "Mixed/Song.lrc", "Mixed/cover.jpg"] {
+    for path in [other, "Mixed/Song.lrc", "Mixed/cover.jpg", shared] {
         assert!(root.join(path).exists(), "lost shared path {path}");
     }
     assert!(app.files(&[("q", "Match Only This")]).await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn album_deletion_checks_sibling_cues_against_every_file_reference() -> Result<()> {
+    let library = Library::new()?;
+    let app = library.start().await?;
+    let root = &library.root;
+    let selected = "Control/Album/one.wav";
+    let remaining = "Control/other.wav";
+    write_disc(&root.join(selected), "Selected", 1)?;
+    library.wav(remaining, Some("Remaining"))?;
+    fs::create_dir(root.join("Control/Sheets"))?;
+    for (folder, prefix) in [("Control", ""), ("Control/Sheets", "../")] {
+        let own = format!(
+            "FILE \"{prefix}Album/one.wav\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n"
+        );
+        let shared = format!(
+            "{own}FILE \"{prefix}other.wav\" WAVE\n  TRACK 02 AUDIO\n    INDEX 01 00:00:00\n"
+        );
+        fs::write(root.join(folder).join("own.cue"), own)?;
+        fs::write(root.join(folder).join("shared.cue"), shared)?;
+    }
+    let own = "Control/Sheets/own.cue";
+    let unknown = "Control/Sheets/unknown.cue";
+    let unrelated = "Control/Sheets/other.cue";
+    let staged = "Control/.musicdrawer-cue-test.tmp";
+    fs::write(
+        root.join(unknown),
+        "FILE \"../Album/one.wav\" WAVE\nFILE \"../../../outside.wav\" WAVE\n",
+    )?;
+    fs::write(root.join(unrelated), "FILE \"../other.wav\" WAVE\n")?;
+    fs::create_dir(root.join(staged))?;
+    fs::copy(root.join(own), root.join(staged).join("pending.cue"))?;
+    symlink("own.cue", root.join("Control/Sheets/link.cue"))?;
+    symlink("Sheets", root.join("Control/Alias"))?;
+    app.scan("Control").await?;
+    let id = app.file(selected).await?.id;
+    let track = preview(&app, &json!({"kind":"tracks", "ids":[id]})).await?;
+    assert_eq!(paths(&track["items"]), BTreeSet::from([selected]));
+    let scope = json!({"kind":"album", "track_id":id});
+    let review = preview(&app, &scope).await?;
+    assert_eq!(
+        paths(&review["items"]),
+        BTreeSet::from(["Control/Album", selected, "Control/own.cue", own])
+    );
+    assert_eq!(
+        paths(&review["retained"]),
+        BTreeSet::from(["Control/shared.cue", "Control/Sheets/shared.cue"])
+    );
+    let job = confirm(&app, &confirmation(&scope, &review)).await?;
+    app.finished(&job, JobStatus::Completed).await?;
+    let items: Value = app
+        .get(&format!("/api/library/deletions/{}/items", job.id))
+        .await?;
+    assert_eq!(paths(&items["items"]), paths(&review["items"]));
+    for path in paths(&review["items"]) {
+        assert!(!root.join(path).exists(), "still present: {path}");
+    }
+    for path in paths(&review["retained"])
+        .into_iter()
+        .chain([unknown, unrelated])
+    {
+        assert!(root.join(path).is_file(), "lost {path}");
+    }
+    assert!(root.join(staged).join("pending.cue").is_file());
+    assert!(root.join("Control/Sheets/link.cue").is_symlink());
+    assert_eq!(app.file(remaining).await?.path, remaining);
+    Ok(())
+}
+
+#[tokio::test]
+async fn album_deletion_finds_deep_and_ancestor_cues_by_reference() -> Result<()> {
+    let library = Library::new()?;
+    let app = library.start().await?;
+    let root = &library.root;
+    let selected = "Deep/Album/one.wav";
+    let deep = "Deep/Sheets/Disc/only.cue";
+    let ancestor = "outside-container.cue";
+    let distant = "Elsewhere/Notes/Extras/track.CUE";
+    let shared = "Deep/Sheets/Disc/shared.cue";
+    write_disc(&root.join(selected), "Selected", 1)?;
+    library.wav("Deep/other.wav", Some("Remaining"))?;
+    app.scan("Deep").await?;
+    fs::create_dir_all(root.join("Deep/Sheets/Disc"))?;
+    fs::create_dir_all(root.join("Elsewhere/Notes/Extras"))?;
+    let own = "FILE \"../../Album/one.wav\" WAVE\n";
+    fs::write(root.join(deep), own)?;
+    fs::write(root.join(ancestor), "FILE \"Deep/Album/one.wav\" WAVE\n")?;
+    fs::write(
+        root.join(distant),
+        "FILE \"../../../Deep/Album/one.wav\" WAVE\n",
+    )?;
+    fs::write(
+        root.join(shared),
+        format!("{own}FILE \"../../other.wav\" WAVE\n"),
+    )?;
+    symlink("../..", root.join("Deep/Sheets/Disc/loop"))?;
+    let scope = json!({"kind":"album", "track_id":app.file(selected).await?.id});
+    let review = preview(&app, &scope).await?;
+    assert_eq!(
+        paths(&review["items"]),
+        BTreeSet::from(["Deep/Album", selected, deep, ancestor, distant])
+    );
+    assert_eq!(paths(&review["retained"]), BTreeSet::from([shared]));
+    fs::write(root.join(deep), fs::read(root.join(shared))?)?;
+    let refusal: Value = app
+        .post(
+            "/api/library/deletions",
+            confirmation(&scope, &review),
+            StatusCode::CONFLICT,
+        )
+        .await?;
+    assert_eq!(refusal["code"], "library_delete_changed");
+    assert!(root.join(selected).is_file());
+    fs::write(root.join(deep), own)?;
+    let refreshed = preview(&app, &scope).await?;
+    assert_eq!(paths(&refreshed["items"]), paths(&review["items"]));
+    let job = confirm(&app, &confirmation(&scope, &refreshed)).await?;
+    app.finished(&job, JobStatus::Completed).await?;
+    for path in paths(&refreshed["items"]) {
+        assert!(!root.join(path).exists(), "still present: {path}");
+    }
+    assert!(root.join(shared).is_file());
+    assert!(root.join("Deep/Sheets/Disc/loop").is_symlink());
+    assert!(root.join("Deep/other.wav").is_file());
+    Ok(())
+}
+
+#[tokio::test]
+async fn album_deletion_skips_unreadable_folders_but_rechecks_confirmed_cues() -> Result<()> {
+    let library = Library::new()?;
+    let app = library.start().await?;
+    let root = &library.root;
+    let selected = "Blocked/Album/one.wav";
+    let sheet = "Blocked/Sheets/own.cue";
+    let sheets = root.join("Blocked/Sheets");
+    let unrelated = root.join("Blocked/Unrelated");
+    write_disc(&root.join(selected), "Selected", 1)?;
+    fs::create_dir(&sheets)?;
+    fs::create_dir(&unrelated)?;
+    fs::write(root.join(sheet), "FILE \"../Album/one.wav\" WAVE\n")?;
+    app.scan("Blocked").await?;
+    let scope = json!({"kind":"album", "track_id":app.file(selected).await?.id});
+    let original = preview(&app, &scope).await?;
+    assert!(paths(&original["items"]).contains(sheet));
+    let request = confirmation(&scope, &original);
+    let permissions = fs::metadata(&sheets)?.permissions();
+    fs::set_permissions(&sheets, fs::Permissions::from_mode(0o000))?;
+    if fs::read_dir(&sheets).is_ok() {
+        fs::set_permissions(&sheets, permissions)?;
+        return Ok(());
+    }
+    let refusal = app
+        .post::<Value>(
+            "/api/library/deletions",
+            request.clone(),
+            StatusCode::CONFLICT,
+        )
+        .await;
+    fs::set_permissions(&sheets, permissions)?;
+    assert_eq!(refusal?["code"], "library_delete_changed");
+    assert!(root.join(selected).is_file());
+    assert!(root.join(sheet).is_file());
+
+    let permissions = fs::metadata(&unrelated)?.permissions();
+    fs::set_permissions(&unrelated, fs::Permissions::from_mode(0o000))?;
+    let result = async {
+        let reviewed = preview(&app, &scope).await?;
+        assert_eq!(reviewed["fingerprint"], original["fingerprint"]);
+        let job = confirm(&app, &request).await?;
+        app.finished(&job, JobStatus::Completed).await
+    }
+    .await;
+    fs::set_permissions(&unrelated, permissions)?;
+    result?;
+    assert!(unrelated.is_dir());
+    assert!(!root.join(sheet).exists());
+    assert!(!root.join(selected).exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn album_confirmation_rejects_a_replaced_sibling_cue() -> Result<()> {
+    let library = Library::new()?;
+    let app = library.start().await?;
+    let root = &library.root;
+    let selected = "Foreign/Album/one.wav";
+    let sheet = "Foreign/Sheets/external.CUE";
+    write_disc(&root.join(selected), "Selected", 1)?;
+    fs::create_dir(root.join("Foreign/Sheets"))?;
+    fs::write(root.join(sheet), "FILE \"../Album/one.wav\" WAVE\n")?;
+    app.scan("Foreign").await?;
+    let scope = json!({"kind":"album", "track_id":app.file(selected).await?.id});
+    let review = preview(&app, &scope).await?;
+    let replacement = root.join("Foreign/Sheets/replacement");
+    fs::copy(root.join(sheet), &replacement)?;
+    fs::rename(replacement, root.join(sheet))?;
+    let refusal: Value = app
+        .post(
+            "/api/library/deletions",
+            confirmation(&scope, &review),
+            StatusCode::CONFLICT,
+        )
+        .await?;
+    assert_eq!(refusal["code"], "library_delete_changed");
+    assert!(root.join(selected).is_file());
+    assert!(root.join(sheet).is_file());
+    let refreshed = preview(&app, &scope).await?;
+    assert_eq!(
+        paths(&refreshed["items"]),
+        BTreeSet::from(["Foreign/Album", selected, sheet])
+    );
+    let job = confirm(&app, &confirmation(&scope, &refreshed)).await?;
+    app.finished(&job, JobStatus::Completed).await?;
+    assert!(!root.join(sheet).exists());
+    assert!(root.join("Foreign/Sheets").is_dir());
     Ok(())
 }
 
@@ -311,13 +539,20 @@ async fn album_queue_rechecks_new_contents_before_deleting_a_confirmed_directory
     let first = "Album/CD1/one.wav";
     let second = "Album/CD2/two.wav";
     let added = "Album/CD2/Added after confirmation.txt";
+    let sheet = "Sheets/album.cue";
     write_disc(&root.join(first), "Disc One", 1)?;
     write_disc(&root.join(second), "Disc Two", 2)?;
     fs::write(root.join("Album/Booklet.pdf"), b"existing manual")?;
+    fs::create_dir(root.join("Sheets"))?;
+    fs::write(
+        root.join(sheet),
+        "FILE \"../Album/CD1/one.wav\" WAVE\nFILE \"../Album/CD2/two.wav\" WAVE\n",
+    )?;
     app.scan("").await?;
     let anchor = app.file(first).await?;
     let scope = json!({"kind": "album", "track_id": anchor.id});
     let reviewed = preview(&app, &scope).await?;
+    assert!(paths(&reviewed["items"]).contains(sheet));
     let guard = fs::File::open(root.join(first))?;
     rustix::fs::flock(&guard, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
     let job = confirm(&app, &confirmation(&scope, &reviewed)).await?;
@@ -346,7 +581,14 @@ async fn album_queue_rechecks_new_contents_before_deleting_a_confirmed_directory
         "{items:#}"
     );
     assert!(!paths(&items["items"]).contains(added));
-    for path in [first, second, "Album/Booklet.pdf", added] {
+    let sheet_result = items["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["path"] == sheet)
+        .context("external CUE result")?;
+    assert_eq!(sheet_result["result"]["reason"], "protected");
+    for path in [first, second, "Album/Booklet.pdf", added, sheet] {
         assert!(root.join(path).is_file(), "the changed scope lost {path}");
     }
     assert_eq!(app.files(&[("q", "Invisible Album")]).await?.len(), 2);

@@ -34,17 +34,3 @@ export async function labelIsWhole(button: Locator): Promise<boolean> {
     return inWindow && !clipped;
   });
 }
-
-export async function chooseDirectory(page: Page, directory: string, fieldLabel = 'Folder') {
-  await page.getByRole('button', { name: 'Browse…' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Choose a folder' });
-  await dialog.getByRole('button', { name: `Open ${directory}` }).click();
-  await expect(dialog.getByRole('textbox', { name: 'Filter folders' })).toBeFocused();
-  await dialog.getByRole('button', { name: `Use ${directory}` }).click();
-  await expect(page.getByRole('textbox', { name: fieldLabel, exact: true })).toHaveValue(`/${directory}`);
-}
-
-/** A full path is exposed to hover and assistive tech through the `title` attribute when the visible text is shortened. */
-export async function expectPathTooltip(target: Locator, path: string) {
-  await expect(target).toHaveAttribute('title', path);
-}

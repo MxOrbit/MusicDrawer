@@ -1,16 +1,24 @@
-use std::fs;
+use std::{fs, io::Cursor, path::Path, time::Duration};
 
 use anyhow::{Context, Result};
+use lofty::{
+    config::WriteOptions,
+    id3::v2::Id3v2Tag,
+    picture::{Picture, PictureType},
+    prelude::{Accessor, TagExt},
+    tag::{ItemKey, Tag, TagType},
+};
 use musicdrawer::domain::{
     diagnostics::JobFileDetails,
     jobs::{ItemStatus, JobStatus},
+    quality::AudioQualityReason,
 };
 use rustix::fs::{FlockOperation, flock};
 use serde_json::json;
 
 use super::{
-    album_rule, archive, library,
-    media::{FIRST, SECOND, Song},
+    Library, album_rule, archive, library,
+    media::{FIRST, Original, SECOND, Song},
     result, selected,
 };
 
@@ -21,6 +29,172 @@ fn rules(strategy: &str, disposition: &str) -> serde_json::Value {
         "disposition": disposition
     });
     json!({"albums": rule, "mode": "full"})
+}
+
+async fn check_best_links(
+    library: &Library,
+    candidates: &[&str],
+    expected: &[(&str, &str)],
+) -> Result<()> {
+    let winner = "Inbox/newer.wav";
+    for path in candidates {
+        let seconds = 1_700_000_000 + u64::from(*path == winner);
+        fs::File::open(library.root.join(path))?
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(seconds))?;
+    }
+    let mut originals = Vec::new();
+    for entry in fs::read_dir(library.root.join("Inbox"))? {
+        let path = entry?.path();
+        let name = path
+            .strip_prefix(&library.root)?
+            .to_str()
+            .context("fixture path")?
+            .to_owned();
+        originals.push((name, Original::read(&path)?));
+    }
+    let app = library.start().await?;
+    let job = app
+        .run(archive(
+            "Inbox",
+            json!({
+                "mode": "full",
+                "tracks": {
+                    "destination": "Singles",
+                    "output": "link",
+                    "filename_template": "{title}",
+                    "unit_selection": {"strategy": "best"}
+                }
+            }),
+        ))
+        .await?;
+    assert_eq!((job.updated, job.failed), (1, 0));
+    for (name, original) in originals {
+        original.check(library, &name)?;
+        if let Some(suffix) = name.strip_prefix("Inbox/newer.") {
+            let target = library.root.join(format!("Singles/Singer/Song.{suffix}"));
+            assert_eq!(fs::read_link(target)?, Path::new("../../").join(name));
+        }
+    }
+    let rows = app.rows(&job).await?;
+    for path in candidates {
+        let row = result(&rows, path)?;
+        let details: JobFileDetails = app
+            .get(&format!("/api/jobs/{}/items/{}/details", job.id, row.id))
+            .await?;
+        let report = details
+            .archive_selection
+            .context("missing link selection")?;
+        assert_eq!(report.winner, winner);
+        assert_eq!(report.quality, Some(AudioQualityReason::ModifiedTime));
+        assert_eq!(report.candidates.len(), candidates.len() - 1);
+        let mut differences = report
+            .unapplied
+            .iter()
+            .map(|entry| (entry.path.as_str(), entry.difference.as_str()))
+            .collect::<Vec<_>>();
+        differences.sort_unstable();
+        assert_eq!(differences, expected, "{path}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn best_link_compares_sidecar_content_language_and_format_across_renames() -> Result<()> {
+    let library = library()?;
+    let candidates = [
+        "Inbox/newer.wav",
+        "Inbox/older.wav",
+        "Inbox/renamed.wav",
+        "Inbox/language.wav",
+        "Inbox/format.wav",
+    ];
+    for path in candidates {
+        Song::loose("Song").write(&library, path)?;
+        let suffix = match path {
+            "Inbox/language.wav" => "en.lrc",
+            "Inbox/format.wav" => "srt",
+            _ => "lrc",
+        };
+        let body = if path == "Inbox/older.wav" {
+            "AAAA"
+        } else {
+            "BBBB"
+        };
+        fs::write(
+            library.root.join(path).with_extension(suffix),
+            format!("[00:01.00]{body}"),
+        )?;
+    }
+    check_best_links(
+        &library,
+        &candidates,
+        &[
+            ("Inbox/format.wav", "lyrics"),
+            ("Inbox/language.wav", "lyrics"),
+            ("Inbox/older.wav", "lyrics"),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn best_link_distinguishes_embedded_lyrics_covers_and_actual_tags() -> Result<()> {
+    let library = library()?;
+    let candidates = [
+        "Inbox/newer.wav",
+        "Inbox/carrier.wav",
+        "Inbox/cover.wav",
+        "Inbox/lyrics.wav",
+        "Inbox/genre.wav",
+        "Inbox/custom.wav",
+        "Inbox/renamed.wav",
+    ];
+    for path in candidates {
+        let file = library.wav(path, Some("Song"))?;
+        let mut tag = Tag::new(TagType::Id3v2);
+        tag.set_title("Song".into());
+        tag.set_artist("Singer".into());
+        let genre = if path == "Inbox/genre.wav" {
+            "Jazz"
+        } else {
+            "Rock"
+        };
+        tag.set_genre(genre.into());
+        let lyrics = if path == "Inbox/lyrics.wav" {
+            "AAAA"
+        } else {
+            "BBBB"
+        };
+        if path == "Inbox/carrier.wav" {
+            fs::write(file.with_extension("lrc"), lyrics)?;
+        } else {
+            assert!(tag.insert_text(ItemKey::UnsyncLyrics, lyrics.into()));
+        }
+        let red = if path == "Inbox/cover.wav" { 255 } else { 0 };
+        let mut png = Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(2, 2, image::Rgb([red, 64, 128]))
+            .write_to(&mut png, image::ImageFormat::Png)?;
+        let mut picture = Picture::from_reader(&mut png.into_inner().as_slice())?;
+        picture.set_pic_type(PictureType::CoverFront);
+        tag.push_picture(picture);
+        let mut native = Id3v2Tag::from(tag);
+        if path == "Inbox/custom.wav" {
+            native.insert_user_text("custom field".into(), "Private value".into());
+        }
+        native.save_to_path(file, WriteOptions::default())?;
+    }
+    check_best_links(
+        &library,
+        &candidates,
+        &[
+            ("Inbox/carrier.wav", "lyrics"),
+            ("Inbox/cover.wav", "cover"),
+            ("Inbox/custom.wav", "tags"),
+            ("Inbox/genre.wav", "tags"),
+            ("Inbox/lyrics.wav", "lyrics"),
+        ],
+    )
+    .await
 }
 
 #[tokio::test]

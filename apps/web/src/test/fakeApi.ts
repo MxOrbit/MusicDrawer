@@ -173,11 +173,6 @@ export function makeSource(config: Partial<SourceConfig> = {}, id = 'source-1'):
   };
 }
 
-/** A file as the editor reads it. Tags it does not know are left out. */
-export function makeRefinementFile(path: string, tags: EditableTags = {}, overrides: Partial<ApiRefinementFile> = {}): ApiRefinementFile {
-  return { file_id: pathId(path), path, revision: `rev-${path}`, tags, has_cover: false, ...overrides };
-}
-
 /** The ID the fake gives a file that tests only name by its path. */
 export function pathId(path: string): string {
   return `file-${path}`;

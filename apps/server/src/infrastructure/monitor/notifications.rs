@@ -102,11 +102,11 @@ impl WatchQueue {
         if event.need_rescan() {
             return self.fail("native file notification overflow; events lost".into());
         }
+        let renamed = matches!(event.kind, EventKind::Modify(ModifyKind::Name(_)));
         if event.info() == Some("root changed")
-            || (matches!(
-                event.kind,
-                EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
-            ) && event.paths.contains(&self.selected))
+            || (event.paths.contains(&self.selected)
+                && (matches!(event.kind, EventKind::Remove(_))
+                    || (renamed && !cfg!(target_os = "macos"))))
         {
             return self.fail("watch directory removed or renamed".into());
         }

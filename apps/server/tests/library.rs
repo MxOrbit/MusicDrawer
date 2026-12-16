@@ -28,7 +28,12 @@ use musicdrawer::{
         jobs::{ItemStatus, Job, JobKind, JobStatus},
     },
     http::router,
-    infrastructure::{audio, filesystem::FileIdentity, providers::Providers, storage::Store},
+    infrastructure::{
+        audio,
+        filesystem::FileIdentity,
+        providers::Providers,
+        storage::{JobPreferences, Store},
+    },
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -1073,7 +1078,10 @@ async fn a_durable_unreconciled_move_fences_source_and_destination() -> Result<(
         archive_music: Some(serde_json::from_value(json!({"tracks":{}}))?),
         ..initial
     };
-    library.store.create_scoped(&job, &root_key).await?;
+    library
+        .store
+        .create_scoped_with_preferences(&job, &root_key, JobPreferences::default())
+        .await?;
     library
         .store
         .save_intent(&job.id, "source.wav", "{}")

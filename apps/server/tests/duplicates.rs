@@ -24,7 +24,10 @@ use musicdrawer::{
         jobs::{ItemStatus, Job, JobKind, JobStatus},
     },
     http::router,
-    infrastructure::{providers::Providers, storage::Store},
+    infrastructure::{
+        providers::Providers,
+        storage::{JobPreferences, Store},
+    },
 };
 use serde_json::{Value, json};
 use sqlx::{Connection, SqliteConnection};
@@ -499,7 +502,9 @@ async fn persists_discovery_failure_after_a_queued_scope_disappears() -> Result<
     queued.revision = 0;
     // Seed the persisted state after acceptance and after the folder was removed.
     fs::remove_dir(f.root.join(&queued.directory))?;
-    store.create_scoped(&queued, &key).await?;
+    store
+        .create_scoped_with_preferences(&queued, &key, JobPreferences::default())
+        .await?;
     f.submit(json!({"kind":"find_duplicates", "directory":"Inbox"}))
         .await?;
 

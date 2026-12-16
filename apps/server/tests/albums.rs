@@ -356,7 +356,7 @@ async fn group_releases_a_stale_registration_without_removing_its_old_directory(
         .context("job root scope")?;
     let row = fixture
         .store
-        .album_by_key(&scope, "Albums", &format!("mb:{RELEASE}"))
+        .album_by_container(&scope, "Albums", &format!("mb:{RELEASE}"), None)
         .await?
         .context("confirmed new location")?;
     assert_eq!(row.directory, new_folder);
@@ -392,7 +392,7 @@ async fn a_refused_physical_write_does_not_register_an_empty_release_folder() ->
     assert_eq!(
         fixture
             .store
-            .album_by_key(&scope, "Albums", &format!("mb:{RELEASE}"))
+            .album_by_container(&scope, "Albums", &format!("mb:{RELEASE}"), None)
             .await?,
         None,
     );
@@ -411,7 +411,7 @@ async fn a_refused_physical_write_does_not_register_an_empty_release_folder() ->
     assert_eq!(
         fixture
             .store
-            .album_by_key(&scope, "Albums", &format!("mb:{RELEASE}"))
+            .album_by_container(&scope, "Albums", &format!("mb:{RELEASE}"), None)
             .await?
             .map(|row| row.directory)
             .as_deref(),

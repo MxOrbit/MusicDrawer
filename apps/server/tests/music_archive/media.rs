@@ -19,7 +19,7 @@ pub struct Original {
 }
 
 impl Original {
-    fn read(path: &Path) -> Result<Self> {
+    pub(super) fn read(path: &Path) -> Result<Self> {
         Ok(Self {
             inode: fs::metadata(path)?.ino(),
             bytes: fs::read(path)?,

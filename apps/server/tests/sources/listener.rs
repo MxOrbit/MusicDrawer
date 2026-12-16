@@ -379,6 +379,39 @@ async fn file_markers_share_a_plan_with_scans_and_keep_overlapping_runs() -> Res
 }
 
 #[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "requires access to macOS FSEvents")]
+async fn file_batches_use_the_verified_spelling_after_a_folder_refresh() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let mut scan = plan("scan", [scan_step()]);
+    scan["triggers"] = json!([{"id":"files","files":{
+        "scope":"unit",
+        "groups":[{"events":["created","modified","moved"],"include":["wav"]}]
+    }}]);
+    let mut config = source_config("Inbox", 0, [scan]);
+    config["quiet"] = json!({"seconds":1});
+    let source = fixture.source(config.clone()).await?;
+    let alternate = fixture.root.join("INBOX");
+    let directory = if alternate.is_dir() {
+        fs::rename(fixture.root.join("Inbox"), &alternate)?;
+        "INBOX"
+    } else {
+        fs::create_dir(&alternate)?;
+        fixture.wav("INBOX/unrelated.wav", "Other")?;
+        "Inbox"
+    };
+    let source = fixture.update(&source, config).await?;
+    for count in 1..=2 {
+        let path = format!("{directory}/track-{count}.wav");
+        fixture.wav(&path, "Current")?;
+        let batches = fixture.finished_batches(&source, count).await?;
+        let job = &batches[0].job;
+        assert_eq!(job.directory, directory);
+        assert_eq!(sorted_paths(&fixture.items(job).await?), [path.as_str()]);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn refreshing_one_file_preserves_its_first_directory_scan_event() -> Result<()> {
     let fixture = Fixture::new().await?;
     let source = fixture

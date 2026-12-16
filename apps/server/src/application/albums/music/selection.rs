@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 
-use super::{Application, Assignment, Input, Job, JobItem, MusicRun, content, wait};
+use super::{Application, Assignment, Input, Job, JobItem, MusicRun, content, strict, wait};
 use crate::{
     application::queue,
     domain::{
@@ -104,34 +104,27 @@ fn rejection_reason(reason: ArchiveMismatch) -> &'static str {
     }
 }
 
-fn link_differences(winner: &Candidate, other: &Candidate) -> Vec<ArchiveSelectionDifference> {
-    let first = &winner.file.media;
-    let second = &other.file.media;
-    let metadata = |media: &crate::domain::media::Media| {
-        (
-            media.title.clone(),
-            media.artist.clone(),
-            media.album.clone(),
-            media.album_artist.clone(),
-            media.date.clone(),
-            media.track,
-            media.disc,
-        )
-    };
+struct Inspection {
+    audio: Candidate,
+    contents: String,
+    link: Option<strict::LinkEvidence>,
+}
+
+fn link_differences(winner: &Inspection, other: &Inspection) -> Vec<ArchiveSelectionDifference> {
+    let first = winner.link.as_ref().expect("link winner evidence");
+    let second = other.link.as_ref().expect("link candidate evidence");
     [
-        ("tags", metadata(first) != metadata(second)),
-        ("cover", first.has_cover != second.has_cover),
+        ("tags", !first.metadata.same_tags(&second.metadata)),
+        ("cover", !first.metadata.same_pictures(&second.metadata)),
         (
             "lyrics",
-            first.lyrics_bytes != second.lyrics_bytes
-                || first.lyrics_unknown != second.lyrics_unknown
-                || winner.file.scan_lyrics_bytes != other.file.scan_lyrics_bytes,
+            first.sidecars != second.sidecars || !first.metadata.same_lyrics(&second.metadata),
         ),
     ]
     .into_iter()
     .filter(|(_, differs)| *differs)
     .map(|(difference, _)| ArchiveSelectionDifference {
-        path: other.file.path.clone(),
+        path: other.audio.file.path.clone(),
         difference: difference.into(),
     })
     .collect()
@@ -227,22 +220,35 @@ fn slot(
     }
 }
 
-async fn inspect(app: &Application, input: Arc<Input>) -> Result<Option<(Candidate, String)>> {
+async fn inspect(
+    app: &Application,
+    input: Arc<Input>,
+    link_job: Option<&Job>,
+) -> Result<Option<Inspection>> {
     let _permit = app.queue.active_slot().await?;
     let root = app.root.clone();
+    let ignored = link_job.map(Job::output_ignore);
     queue::interruptible(tokio::task::spawn_blocking(move || {
         let member = &input.member;
         let before = discovery::observe_file(&root, &member.path, &member.identity)?;
         ensure!(before == member.observed, discovery::ReadChanged);
         let read = audio::inspect(&root, &member.path, true)?;
-        let contents = super::strict::stamp(&root, &member.path, None)?;
+        let (contents, link) = if let Some(ignored) = ignored {
+            let Some((stamp, evidence)) = strict::LinkEvidence::read(&root, &input, &ignored)?
+            else {
+                return Ok(None);
+            };
+            (stamp, Some(evidence))
+        } else {
+            (strict::stamp(&root, &member.path, None)?, None)
+        };
         ensure!(
             read.identity == member.identity
                 && discovery::observe_file(&root, &member.path, &member.identity)? == before,
             discovery::ReadChanged
         );
-        Ok(Some((
-            Candidate {
+        Ok(Some(Inspection {
+            audio: Candidate {
                 file: read.file,
                 bytes: read.bytes,
                 pcm: read.pcm,
@@ -250,7 +256,8 @@ async fn inspect(app: &Application, input: Arc<Input>) -> Result<Option<(Candida
                 modified_nanos: read.modified_nanos,
             },
             contents,
-        )))
+            link,
+        }))
     }))
     .await?
     .unwrap_or_else(|error| {
@@ -442,9 +449,10 @@ impl MusicRun {
                 }
             };
             let expected = members.clone();
+            let link_job = (output == ArchiveOutput::Link).then_some(job);
             let reads = stream::iter(members)
                 .map(|(path, input)| async move {
-                    let candidate = inspect(app, input.clone()).await;
+                    let candidate = inspect(app, input.clone(), link_job).await;
                     let assets =
                         if strategy == UnitStrategy::Merge && matches!(candidate, Ok(Some(_))) {
                             let root = app.root.clone();
@@ -523,9 +531,13 @@ impl MusicRun {
                 let candidates = observed
                     .iter()
                     .enumerate()
-                    .map(|(index, (_, input, (audio, _), assets))| match assets {
-                        Some(assets) => assets.candidate(audio, identity(input), &lyrics[index]),
-                        None => archive_selection::ArchiveCandidate::new(audio, identity(input)),
+                    .map(|(index, (_, input, read, assets))| match assets {
+                        Some(assets) => {
+                            assets.candidate(&read.audio, identity(input), &lyrics[index])
+                        }
+                        None => {
+                            archive_selection::ArchiveCandidate::new(&read.audio, identity(input))
+                        }
                     })
                     .collect::<Vec<_>>();
                 let in_target = |index: usize| {
@@ -580,9 +592,9 @@ impl MusicRun {
                     .collect::<Vec<_>>();
                 if !peers.is_empty() || fingerprint_unavailable || !rejected.is_empty() {
                     let make_stamp = |index: usize| {
-                        let (_, input, (_, contents), _) = &observed[index];
+                        let (_, input, read, _) = &observed[index];
                         let mut stamp = Stamp::new(input);
-                        stamp.contents = Some(contents.clone());
+                        stamp.contents = Some(read.contents.clone());
                         stamp
                     };
                     let mut stamps = BTreeMap::from([(name.clone(), make_stamp(decision.winner))]);
@@ -613,8 +625,8 @@ impl MusicRun {
                             .filter(|peer| peer.evidence.is_ok())
                             .flat_map(|peer| {
                                 link_differences(
-                                    &observed[decision.winner].2.0,
-                                    &observed[peer.candidate].2.0,
+                                    &observed[decision.winner].2,
+                                    &observed[peer.candidate].2,
                                 )
                             })
                             .collect()

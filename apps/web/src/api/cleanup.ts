@@ -10,7 +10,6 @@ export type CleanupPreview = Schemas['CleanupPreview'];
 export type CleanupSummary = Schemas['CleanupPage']['summary'];
 export type CleanupResult = Schemas['CleanupResult'];
 export type CleanupReason = Schemas['CleanupReason'];
-export type CleanupTarget = Schemas['CleanupTarget'];
 export type CleanupRequest = Schemas['CleanupRequest'];
 export type CleanupOperation = Schemas['CleanupOperation'];
 

@@ -374,7 +374,6 @@ describe('job results', () => {
     });
 
     expect(await screen.findByText('Other reason (future_reason)')).toBeInTheDocument();
-    expect(screen.queryByText('Renamed to')).not.toBeInTheDocument();
     await user.click(await screen.findByRole('button', { name: 'Copy path of track-0001.flac' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('Inbox/track-0001.flac'));
   });
@@ -506,7 +505,6 @@ describe('job results', () => {
       expect(await screen.findByRole('checkbox', { name })).toBeInTheDocument();
     }
     expect(screen.queryByRole('combobox', { name: 'Filter by reason' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('combobox', { name: 'Filter by change' })).not.toBeInTheDocument();
   });
 
   it('offers missing tags to organizers, shows them neutrally and keeps the reason line out of the badge', async () => {

@@ -25,6 +25,7 @@ use crate::{
 #[derive(Default)]
 struct FileListeners {
     sources: Vec<Source>,
+    configured_directories: HashMap<String, String>,
     native: Option<(Monitor, MonitorEvents)>,
     windows: Windows,
     errors: HashMap<String, String>,
@@ -36,6 +37,10 @@ impl FileListeners {
             .store
             .sources_for_root(app.inventory_root_key()?)
             .await?;
+        let configured_directories = sources
+            .iter()
+            .map(|source| (source.id.clone(), source.config.directory.clone()))
+            .collect();
         app.normalize_directory_paths(
             sources
                 .iter_mut()
@@ -71,6 +76,7 @@ impl FileListeners {
             self.native = None;
         }
         self.sources = sources;
+        self.configured_directories = configured_directories;
         app.check_listener_health(|id| {
             self.native
                 .as_ref()
@@ -119,7 +125,7 @@ impl Application {
                     // coalescer to deliver a last write just before the deadline.
                     let now = Instant::now() - monitor::COALESCE;
                     for batch in state.windows.ready(&state.sources, now) {
-                        match self.enqueue_file_batch(&state.sources, &batch).await {
+                        match self.enqueue_file_batch(&state, &batch).await {
                             Ok(()) => { state.errors.remove(&batch.source_id); }
                             Err(error) if error.is::<SourceChanged>() => (),
                             Err(error) => state.failure(batch.source_id, error),
@@ -137,10 +143,15 @@ impl Application {
         }
     }
 
-    async fn enqueue_file_batch(&self, sources: &[Source], batch: &ReadyBatch) -> Result<()> {
-        let source = sources
+    async fn enqueue_file_batch(&self, state: &FileListeners, batch: &ReadyBatch) -> Result<()> {
+        let source = state
+            .sources
             .iter()
             .find(|source| source.id == batch.source_id)
+            .ok_or(SourceChanged)?;
+        let configured = state
+            .configured_directories
+            .get(&source.id)
             .ok_or(SourceChanged)?;
         let plan = source
             .config
@@ -158,7 +169,7 @@ impl Application {
             SourceChanged
         );
         let (mut run, mut steps) = self
-            .resolve_plan(sources, source, plan, trigger, None)
+            .resolve_plan(&state.sources, source, plan, trigger, None)
             .await?;
         let versions = if batch.event.scope == FileScope::Unit {
             self.event_versions(batch.paths.clone()).await?
@@ -190,7 +201,9 @@ impl Application {
             scanned |= step.job.kind == JobKind::Scan;
         }
         ensure!(
-            self.store.enqueue_plan(source, &run, &steps, None).await?,
+            self.store
+                .enqueue_plan_at(source, configured, &run, &steps, None)
+                .await?,
             SourceChanged
         );
         self.wake.notify_one();

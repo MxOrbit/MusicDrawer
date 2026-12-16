@@ -2,6 +2,7 @@ use anyhow::Result;
 use musicdrawer::{
     domain::{
         inventory::{InventoryObservation, ObservationChange},
+        jobs::{Job, JobKind},
         media::Media,
         refinement::Catalog,
         source_cache::{Confidence, MatchedSource, SourceLink},
@@ -11,7 +12,7 @@ use musicdrawer::{
 use serde_json::json;
 use sqlx::Connection;
 
-use super::{Fixture, item, job, published_id, read_observation};
+use super::{Fixture, ScopedJobFixture, item, job, published_id, read_observation};
 
 fn key(resource: &str) -> String {
     blake3::hash(resource.as_bytes()).to_hex().to_string()
@@ -146,11 +147,15 @@ async fn links_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Resu
         ..Media::default()
     };
     let seed = read_observation(PATH, None, "physical-a", "version-1", media.clone());
-    let scan = job("source-links-history", 1);
+    let scan = Job {
+        kind: JobKind::Scan,
+        directory: "Album".into(),
+        ..job("source-links-history", 1)
+    };
     store.create_scoped(&scan, ROOT).await?;
     let id = published_id(
         store
-            .record_observation(ROOT, &scan.id, &seed, &item(PATH), false)
+            .record_scan_observation(ROOT, &scan.id, &seed, &item(PATH))
             .await?,
     );
     let initial = store.inventory_input(ROOT, &id).await?.unwrap();
@@ -175,6 +180,9 @@ async fn links_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Resu
     );
     let mut alternate = match_track(Catalog::Musicbrainz, "release-2", None, Confidence::Strict);
     alternate.slot = 1;
+    let mut secondary_override =
+        match_track(Catalog::Musicbrainz, "release-3", None, Confidence::Manual);
+    secondary_override.slot = 1;
     let other_catalog = match_track(Catalog::Discogs, "release-1", None, Confidence::Manual);
     assert_eq!(first.album_key, "record");
     assert!(store.save_source_link(ROOT, &initial.file, &first).await?);
@@ -196,12 +204,16 @@ async fn links_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Resu
     );
     let mut wrong = initial.file.clone();
     wrong.identity = "unrelated-physical-file".into();
-    assert!(!store.save_source_link(ROOT, &wrong, &first).await?);
+    assert!(
+        !store
+            .save_source_link(ROOT, &wrong, &secondary_override)
+            .await?
+    );
     wrong.identity.clone_from(&initial.file.identity);
     wrong.version = "stale-version".into();
     assert!(
         !store
-            .delete_source_link(ROOT, &wrong, Catalog::Musicbrainz, "release-1")
+            .save_source_link(ROOT, &wrong, &secondary_override)
             .await?
     );
 
@@ -248,8 +260,7 @@ async fn links_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Resu
     assert_eq!(candidates.len(), 1);
     assert_eq!(candidates[0].link, alternate);
 
-    // Track edits invalidate only the track stamp, and stale writes/deletes
-    // cannot act on the older version of the same inode.
+    // Track edits invalidate only the track stamp. Stale writes cannot replace a slot.
     let mut new_media = media.clone();
     new_media.title = Some("New title".into());
     let edit = read_observation(
@@ -267,7 +278,7 @@ async fn links_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Resu
     );
     assert!(
         !store
-            .delete_source_link(ROOT, &initial.file, Catalog::Musicbrainz, "release-1")
+            .save_source_link(ROOT, &initial.file, &secondary_override)
             .await?
     );
     let current = store.inventory_input(ROOT, &id).await?.unwrap();
@@ -332,12 +343,12 @@ async fn links_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Resu
     );
     assert!(
         store
-            .delete_source_link(ROOT, &current.file, Catalog::Musicbrainz, "release-2")
+            .save_source_link(ROOT, &current.file, &secondary_override)
             .await?
     );
     assert_eq!(
         store.source_links(ROOT, &id, Catalog::Musicbrainz).await?,
-        [primary_override]
+        [primary_override, secondary_override]
     );
     assert_eq!(
         store.source_links(ROOT, &id, Catalog::Discogs).await?,
@@ -375,6 +386,12 @@ async fn links_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Resu
         !store
             .save_source_link(ROOT, &current.file, &alternate)
             .await?
+    );
+    assert_eq!(
+        reopened
+            .source_links(OTHER, &other_id, Catalog::Musicbrainz)
+            .await?,
+        [first]
     );
 
     let removed = InventoryObservation {

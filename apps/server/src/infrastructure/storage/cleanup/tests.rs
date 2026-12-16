@@ -140,7 +140,12 @@ async fn library_delete_confirmation_storage_contract() -> Result<()> {
             .is_none()
     );
 
-    assert!(store.request_cancel(id).await?);
+    assert!(
+        store
+            .cancel_confirmed(id, &Default::default())
+            .await?
+            .is_some()
+    );
     assert_eq!(
         store.snapshot(id).await?.unwrap().status,
         JobStatus::Cancelled
@@ -270,7 +275,12 @@ async fn library_delete_recovery_storage_contract() -> Result<()> {
     );
     assert!(!store.claim_dispatch(&unreadable.id, fence.position).await?);
 
-    assert!(store.request_cancel(id).await?);
+    assert!(
+        store
+            .cancel_confirmed(id, &Default::default())
+            .await?
+            .is_some()
+    );
     store.recover_queue(&root, 10).await?;
     assert_eq!(
         store.snapshot(id).await?.unwrap().status,
@@ -644,7 +654,12 @@ async fn cleanup_storage_contract() -> Result<()> {
         stamp: None,
     }];
     store.save_cleanup_records(JOB, &[final_group]).await?;
-    assert!(store.request_cancel(JOB).await?);
+    assert!(
+        store
+            .cancel_confirmed(JOB, &Default::default())
+            .await?
+            .is_some()
+    );
     let cancelled_attempt = revision(&store, JOB).await?;
     store.clear_cleanup_records(JOB).await?;
     assert_eq!(revision(&store, JOB).await?, cancelled_attempt);
@@ -1102,8 +1117,9 @@ async fn cleanup_recovery_and_interrupted_proof_storage_contract() -> Result<()>
     store
         .checkpoint_cleanup_target(&unreadable.id, unreadable_work.ordinal, unreadable_proof)
         .await?;
-    assert!(store.request_cancel(&open.id).await?);
-    assert!(store.request_cancel(&idle.id).await?);
+    let cancel = crate::domain::jobs::CancelJob::default();
+    assert!(store.cancel_confirmed(&open.id, &cancel).await?.is_some());
+    assert!(store.cancel_confirmed(&idle.id, &cancel).await?.is_some());
     assert!(
         store
             .checkpoint_cleanup_target(&open.id, open_work.ordinal + 1, "new-after-cancel")

@@ -12,7 +12,7 @@ use crate::{
     application::queue::check_cancelled,
     domain::music_unit::{lyric_suffix, stem_key},
     infrastructure::{
-        audio::is_music,
+        audio::{is_music, tagging::archive::LinkMetadata},
         discovery::{ReadChanged, physical_identity},
         filesystem::{
             DirectoryId, FileIdentity,
@@ -101,13 +101,7 @@ impl Unit {
         );
         let paths = sidecar_paths(root, path, ignored)?;
         let audio_key = digest(&guard)?;
-        let mut sidecars = BTreeMap::new();
-        let mut versions = BTreeMap::new();
-        for (name, path) in paths {
-            let (version, content) = check_file(root, &path, None, true)?;
-            versions.insert(path, version);
-            sidecars.insert(name, content.expect("digested sidecar"));
-        }
+        let (versions, sidecars) = read_sidecars(root, paths, &|_| true)?;
         let unit = Self {
             key: UnitKey {
                 audio: audio_key,
@@ -147,6 +141,54 @@ impl Unit {
 }
 
 type Files = BTreeMap<String, Version>;
+
+fn read_sidecars(
+    root: &Path,
+    paths: BTreeMap<String, String>,
+    hash: &dyn Fn(&str) -> bool,
+) -> Result<(Files, BTreeMap<String, Digest>)> {
+    let mut versions = BTreeMap::new();
+    let mut contents = BTreeMap::new();
+    for (suffix, name) in paths {
+        let (version, content) = check_file(root, &name, None, hash(&name))?;
+        versions.insert(name, version);
+        if let Some(content) = content {
+            contents.insert(suffix, content);
+        }
+    }
+    Ok((versions, contents))
+}
+
+pub(in super::super) struct LinkEvidence {
+    pub metadata: LinkMetadata,
+    pub sidecars: BTreeMap<String, Digest>,
+}
+
+impl LinkEvidence {
+    pub(in super::super) fn read(
+        root: &Path,
+        input: &Input,
+        ignored: &dyn Fn(&str) -> bool,
+    ) -> Result<Option<(String, Self)>> {
+        let member = &input.member;
+        let path = &member.path;
+        let guard = guard(root, path, Some(&member.identity))?;
+        let audio = Version::read(root, path, &guard)?;
+        let metadata = match LinkMetadata::read(guard.file(), path) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                tracing::debug!(%path, %error, "Archive link metadata unavailable for input");
+                return Ok(None);
+            }
+        };
+        let paths = sidecar_paths(root, path, &|_| false)?;
+        let (versions, sidecars) = read_sidecars(root, paths, &|name| !ignored(name))?;
+        ensure!(Version::read(root, path, &guard)? == audio, ReadChanged);
+        verify_sidecars(root, path, &versions, &|_| false)?;
+        let stamp = hash_stamp(path, &audio, &versions, None, &BTreeMap::new())?;
+        Ok(Some((stamp, Self { metadata, sidecars })))
+    }
+}
 
 fn sidecar_paths(
     root: &Path,
@@ -385,11 +427,8 @@ pub(in super::super) fn stamp_in_scope(
     ignored: &dyn Fn(&str) -> bool,
 ) -> Result<String> {
     let (audio, _) = check_file(root, path, None, false)?;
-    let mut sidecars = BTreeMap::new();
-    for name in sidecar_paths(root, path, ignored)?.into_values() {
-        let (version, _) = check_file(root, &name, None, false)?;
-        sidecars.insert(name, version);
-    }
+    let paths = sidecar_paths(root, path, ignored)?;
+    let (sidecars, _) = read_sidecars(root, paths, &|_| false)?;
     let (public, ancestry) = if let Some(album) = album {
         let parent = open_directory(root, album)?;
         let discs = discs_for(album, [path])?;

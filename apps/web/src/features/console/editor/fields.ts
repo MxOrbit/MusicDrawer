@@ -16,9 +16,6 @@ export const FILE_FIELDS: readonly EditField[] = [
   'lyrics',
 ];
 
-/** Fields that usually hold the same value for all tracks of an album. */
-export const ALBUM_FIELDS: readonly EditField[] = ['album', 'album_artist', 'artist', 'date', 'disc'];
-
 /** Fields that belong to one track. Bulk edit keeps them behind a disclosure. */
 export const TRACK_FIELDS: readonly EditField[] = ['title', 'track', 'recording_id', 'release_id', 'lyrics'];
 

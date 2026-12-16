@@ -5,15 +5,15 @@ import { isListenerJob } from '../queue/listenerQueue';
 import { useTranslation } from 'react-i18next';
 import { Link, useParams } from 'react-router';
 import { ApiError } from '../../api/errors';
-import { isJobActive, isMainQueueNode, processedCount, type Job, type JobOutcome, type WorkflowStepSummary } from '../../api/types';
+import { isJobActive, isMainQueueNode, processedCount, type Job, type JobOutcome } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { CleanupResults } from '../cleanup/CleanupResults';
 import { jobView, useViewState } from '../console/viewStore';
 import { DuplicatesPanel } from '../duplicates/DuplicatesPanel';
 import { FileBrowser } from '../files/FileBrowser';
 import { jobFileKeys } from '../files/queries';
+import { CancelActions } from '../jobs/CancelActions';
 import { JobFailureAlert } from '../jobs/FileDiagnostics';
-import { JobCancelButton } from '../jobs/JobCancelButton';
 import { JobRecoveryNotice } from '../jobs/JobRecoveryNotice';
 import { JobStream } from '../jobs/JobStreams';
 import { errorLabel, jobScopeLabel } from '../jobs/labels';
@@ -77,12 +77,8 @@ export function JobPage() {
 function WorkflowJobPage({ job }: { job: Job }) {
   const { t } = useTranslation();
   const summary = useWorkflowSummary(job);
-  const step = summary.data?.steps[0];
-  if (summary.data && step) {
-    if (summary.data.steps.length > 1) {
-      return <WorkflowView job={job} summary={summary.data} renderResults={(child) => <StepResults key={child.id} job={child} />} />;
-    }
-    return <JobFrame job={step.job} run={job} step={step}><StepResults key={step.job.id} job={step.job} /></JobFrame>;
+  if (summary.data && summary.data.steps.length > 1) {
+    return <WorkflowView job={job} summary={summary.data} renderResults={(child) => <StepResults key={child.id} job={child} />} />;
   }
   return (
     <div className={classes.page}>
@@ -107,32 +103,32 @@ function StepResults({ job }: { job: Job }) {
   return <JobResults job={job} />;
 }
 
-function JobFrame({ job, run = job, step, children }: { job: Job; run?: Job; step?: WorkflowStepSummary; children: ReactNode }) {
+function JobFrame({ job, children }: { job: Job; children: ReactNode }) {
   const { t } = useTranslation();
   const format = useFormatters();
   const { open } = useShell();
-  const active = isJobActive(run);
+  const active = isJobActive(job);
   const cleanup = job.kind === 'cleanup_scan';
   const folder = job.directory === '' ? t('directoryPicker.root') : `/${job.directory}`;
-  const listener = isListenerJob(run);
-  const repeat = !listener && !active && run === job && job.selected_count == null && (cleanup || (job.kind === 'scan' && !job.can_resume));
+  const listener = isListenerJob(job);
+  const repeat = !listener && !active && job.selected_count == null && (cleanup || (job.kind === 'scan' && !job.can_resume));
 
   return (
     <div className={classes.page}>
-      {active ? <JobStream jobId={run.id} /> : null}
+      {active ? <JobStream jobId={job.id} /> : null}
       <div className={classes.header}>
         <div className={classes.jobTitle}>
-          <RunBackLink job={run} />
-          <h2 className={classes.title}>{listener ? `${t('listenerDetail.batch')} · ${run.origin?.plan_name} · ` : ''}{t(`jobKind.${job.kind}`)}</h2>
-          <StatusBadge status={run.status} />
-          <TriggerChip job={run} />
+          <RunBackLink job={job} />
+          <h2 className={classes.title}>{listener ? `${t('listenerDetail.batch')} · ${job.origin?.plan_name} · ` : ''}{t(`jobKind.${job.kind}`)}</h2>
+          <StatusBadge status={job.status} />
+          <TriggerChip job={job} />
           <span className={classes.meta}>
             {job.selected_count != null ? jobScopeLabel(t, job) : <QueuePath path={job.directory} directory />} · {format.dateTime(job.created_at)}
           </span>
         </div>
         <div className={classes.actions}>
-          <JobCancelButton job={run} step={step} />
-          <ResumeButton job={run} restartStepName={step ? t(`jobKind.${step.job.kind}`) : undefined} />
+          <CancelActions job={job} />
+          <ResumeButton job={job} />
           {repeat ? (
             <Button
               variant="default"
@@ -152,12 +148,9 @@ function JobFrame({ job, run = job, step, children }: { job: Job; run?: Job; ste
         </div>
       </div>
 
-      {run.status === 'interrupted' ? <JobRecoveryNotice job={run} /> : (
-        <JobStateLine job={job.status === 'running' && run.status === 'running' ? job : run} />
-      )}
-      {run !== job ? <JobFailureAlert job={run} /> : null}
+      {job.status === 'interrupted' ? <JobRecoveryNotice job={job} /> : <JobStateLine job={job} />}
       <JobFailureAlert job={job} />
-      <JobQueueDetails jobId={run.id} />
+      <JobQueueDetails jobId={job.id} />
       {children}
     </div>
   );

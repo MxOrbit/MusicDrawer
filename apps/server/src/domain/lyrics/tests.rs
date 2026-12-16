@@ -3,6 +3,10 @@ use encoding_rs::{BIG5, GB18030, SHIFT_JIS};
 
 const ASS: &str = "[Script Info]\nTitle: Song\n[V4+ Styles]\nFormat: Name, Fontname\nStyle: Default,Arial\n[Events]\nFormat: Layer, Start, End, Style, Text\n";
 
+fn classify_bytes(bytes: &[u8], extension: &str) -> LyricState {
+    analyze_bytes(bytes, extension).state
+}
+
 #[test]
 fn classifies_empty_metadata_and_time_stamps_in_each_format() {
     for extension in EXTENSIONS {

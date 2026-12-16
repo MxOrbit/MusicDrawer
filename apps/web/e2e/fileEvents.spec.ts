@@ -77,6 +77,7 @@ test('runs the first matching file trigger after quiet and opens its listener ba
   await expect(delay).toHaveValue('10');
   const seconds = 2;
   await delay.fill(String(seconds));
+  await settings.getByLabel(text('folderAutomation.grace'), { exact: true }).fill('0');
   await settings.getByLabel(text('fileEvents.quiet.modeLabel'), { exact: true }).selectOption('folder');
   await saveSource(settings, 'folderAutomation.save', 'PUT', sourcePath);
   const ready = text('fileEvents.listener.sourceStatus', {
@@ -118,4 +119,7 @@ test('runs the first matching file trigger after quiet and opens its listener ba
   await expect(page).toHaveURL(`/jobs/${job.id}`);
   await page.getByRole('button', { name: text('outcome.all', { count: 1, formatted: '1' }), exact: true }).click();
   await expect(rowCheckbox(page, 'Incoming.wav')).toBeVisible();
+  await button(page, 'inspector.details').click();
+  const grace = page.getByText(text('folderAutomation.grace'), { exact: true });
+  await expect(grace.locator('+ dd')).toHaveText('0');
 });

@@ -19,7 +19,11 @@ use musicdrawer::{
         stats::{JobStatistics, WorkWaitReason},
     },
     http::router,
-    infrastructure::{filesystem, providers::Providers, storage::Store},
+    infrastructure::{
+        filesystem,
+        providers::Providers,
+        storage::{JobPreferences, Store},
+    },
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -524,7 +528,9 @@ async fn archive_replays_a_published_audio_and_lyric_pair_after_result_rollback(
             status: JobStatus::Running,
             ..job.clone()
         };
-        store.create_scoped(&wrong_mount, "former-root").await?;
+        store
+            .create_scoped_with_preferences(&wrong_mount, "former-root", JobPreferences::default())
+            .await?;
         let app = router(
             Application::start(root.clone(), store.clone(), Providers::new()?),
             root.join("web"),

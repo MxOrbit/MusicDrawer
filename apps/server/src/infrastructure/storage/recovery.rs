@@ -40,8 +40,8 @@ pub(super) const RECOVERY_EVIDENCE: &str = "
         WHEN EXISTS (SELECT 1 FROM cleanup_operations o WHERE o.job_id = j.id)
             THEN 'unexpected_writes'
         WHEN j.kind = 'archive_music' AND j.archive_music IS NULL THEN 'missing_archive'
-        WHEN (j.kind IN ('tag', 'find_duplicates') AND j.origin IS NOT NULL AND j.selection IS NULL
-              AND NOT EXISTS (SELECT 1 FROM source_runs s WHERE s.job_id = j.id))
+        WHEN j.kind = 'tag' AND j.origin IS NOT NULL AND j.selection IS NULL
+          AND NOT EXISTS (SELECT 1 FROM source_runs s WHERE s.job_id = j.id)
             THEN 'missing_source'
         WHEN j.kind IN ('tag', 'archive_music', 'refine') AND j.inputs_sealed THEN 'resume'
         WHEN j.kind = 'tag' AND EXISTS (SELECT 1 FROM source_runs s WHERE s.job_id = j.id AND s.sealed)

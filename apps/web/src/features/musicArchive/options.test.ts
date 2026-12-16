@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   archiveDecisionRisks, archiveTargets, defaultMusicArchiveForm, dispositionDirectoryError, effectiveConflict, effectiveReleaseMode,
-  examplePath, isMusicArchiveFormValid, needsCatalogs, preview, toMusicArchiveForm, toMusicArchiveOptions, updateArchiveForm, usesBestAttachment,
+  isMusicArchiveFormValid, needsCatalogs, preview, toMusicArchiveForm, toMusicArchiveOptions, updateArchiveForm, usesBestAttachment,
 } from './options';
 
 describe('music archive rules', () => {
@@ -95,7 +95,7 @@ describe('music archive rules', () => {
     form.albums.filename = 'custom';
     expect(isMusicArchiveFormValid(form)).toBe(false);
     form.albums.customName = '{title}';
-    expect(examplePath(form.albums)).toBe('/Inbox/After Rain.flac');
+    expect(preview(form.albums).path).toBe('/Inbox/After Rain.flac');
   });
 
   it('validates one fallback per active directory template and honors custom presets', () => {
@@ -108,7 +108,7 @@ describe('music archive rules', () => {
     form.tracks.layout = 'custom';
     form.tracks.customFolder = '{artist}';
     form.tracks.fallbackFolder = 'Singles';
-    expect(examplePath(form.albums)).toBe('/Night Train/Volume 2/03 - After Rain.flac');
+    expect(preview(form.albums).path).toBe('/Night Train/Volume 2/03 - After Rain.flac');
     expect(needsCatalogs(form)).toBe(true);
     expect(usesBestAttachment(form)).toBe(false);
     const options = toMusicArchiveOptions(form);
@@ -149,7 +149,7 @@ describe('music archive rules', () => {
     tracks.fallbackFolder = 'Loose/{artist}';
     tracks.filename = 'custom';
     tracks.customName = '{album} - {title}';
-    expect(examplePath(tracks)).toBe('/Shelf {album}/Loose/Mira Lane/take03.flac');
+    expect(preview(tracks).path).toBe('/Shelf {album}/Loose/Mira Lane/take03.flac');
     tracks.skipMissingName = true;
     expect(preview(tracks).skipped).toBe(true);
   });

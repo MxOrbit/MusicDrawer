@@ -138,6 +138,14 @@ pub(super) struct Metadata {
 
 impl Metadata {
     pub(super) fn read(file: &TaggedFile, cover: Option<&Artwork>) -> Self {
+        Self::collect(file, cover, None)
+    }
+
+    fn collect(
+        file: &TaggedFile,
+        cover: Option<&Artwork>,
+        mut timed: Option<&mut Vec<(TagType, blake3::Hash)>>,
+    ) -> Self {
         let mut metadata = Self::default();
         let mut native = Vec::new();
         let mut complete = true;
@@ -164,11 +172,61 @@ impl Metadata {
                 }
                 metadata.pictures.push((kind, hash.finalize()));
             }
-            complete &= opaque(tag, kind == file.primary_tag_type(), &mut native).is_ok();
+            complete &= opaque(
+                tag,
+                kind == file.primary_tag_type(),
+                &mut native,
+                timed.as_deref_mut(),
+            )
+            .is_ok();
         }
         metadata.native = complete.then_some(native);
         metadata
     }
+}
+
+pub(crate) struct LinkMetadata {
+    tags: Vec<(TagType, TagItem)>,
+    native: Vec<(TagType, blake3::Hash)>,
+    pictures: Vec<(TagType, blake3::Hash)>,
+    lyrics: Vec<(TagType, TagItem)>,
+    timed: Vec<(TagType, blake3::Hash)>,
+}
+
+impl LinkMetadata {
+    pub(crate) fn read(file: &File, path: &str) -> Result<Self> {
+        let options = ParseOptions::new().read_properties(false);
+        let (parsed, _) = crate::infrastructure::audio::parse_snapshot(file, path, options)?;
+        let mut timed = Vec::new();
+        let metadata = Metadata::collect(&parsed, None, Some(&mut timed));
+        let (lyrics, tags) = metadata
+            .items
+            .into_iter()
+            .partition(|(_, item)| matches!(item.key(), ItemKey::Lyrics | ItemKey::UnsyncLyrics));
+        Ok(Self {
+            tags,
+            native: metadata.native.context("Incomplete native tag evidence")?,
+            pictures: metadata.pictures,
+            lyrics,
+            timed,
+        })
+    }
+
+    pub(crate) fn same_tags(&self, other: &Self) -> bool {
+        same(&self.tags, &other.tags) && same(&self.native, &other.native)
+    }
+
+    pub(crate) fn same_pictures(&self, other: &Self) -> bool {
+        same(&self.pictures, &other.pictures)
+    }
+
+    pub(crate) fn same_lyrics(&self, other: &Self) -> bool {
+        same(&self.lyrics, &other.lyrics) && same(&self.timed, &other.timed)
+    }
+}
+
+fn same<T: PartialEq>(left: &[T], right: &[T]) -> bool {
+    left.len() == right.len() && contained(left.iter(), right.iter())
 }
 
 impl Observation {
@@ -276,7 +334,12 @@ fn field_for(key: ItemKey) -> Option<EditField> {
     })
 }
 
-fn opaque(tag: &Tag, primary: bool, out: &mut Vec<(TagType, blake3::Hash)>) -> Result<()> {
+fn opaque(
+    tag: &Tag,
+    primary: bool,
+    out: &mut Vec<(TagType, blake3::Hash)>,
+    mut timed: Option<&mut Vec<(TagType, blake3::Hash)>>,
+) -> Result<()> {
     let kind = tag.tag_type();
     if !tag.has_format_specific_items() {
         return Ok(());
@@ -286,11 +349,18 @@ fn opaque(tag: &Tag, primary: bool, out: &mut Vec<(TagType, blake3::Hash)>) -> R
         TagType::Id3v2 => {
             let (remainder, _) = Id3v2Tag::from(tag.clone()).split_tag();
             for frame in Id3v2Tag::from(remainder) {
-                if primary
-                    && matches!(&frame, Frame::Binary(frame)
-                    if frame.id().as_str() == "SYLT" && EmbeddedLyric::synchronized(frame).is_some())
+                if let Frame::Binary(binary) = &frame
+                    && binary.id().as_str() == "SYLT"
                 {
-                    continue;
+                    if let Some(lyrics) = &mut timed {
+                        let mut hash = blake3::Hasher::new();
+                        manual::hash_id3_frame(&mut hash, &frame)?;
+                        lyrics.push((kind, hash.finalize()));
+                        continue;
+                    }
+                    if primary && EmbeddedLyric::synchronized(binary).is_some() {
+                        continue;
+                    }
                 }
                 let mut hash = blake3::Hasher::new();
                 manual::hash_id3_frame(&mut hash, &frame)?;

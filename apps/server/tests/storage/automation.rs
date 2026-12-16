@@ -1,4 +1,4 @@
-use super::{Fixture, item, job, observe_identity, source};
+use super::{Fixture, admitted_job_ids, item, job, observe_identity, source};
 use anyhow::{Context, Result};
 use musicdrawer::{
     domain::{
@@ -350,7 +350,7 @@ pub(super) async fn contract(url: &str, store: &Store, fixture: &mut Fixture) ->
             [PATH]
         );
         assert_eq!(
-            reopened.bound_file_identity(&step.job.id, PATH).await?,
+            fixture.stored_identity(&step.job.id, PATH).await?,
             Some(candidates[0].2.identity.clone())
         );
     }
@@ -694,7 +694,7 @@ async fn scan_import_contract(
         &tagging_rule(1, false),
     );
     assert!(store.enqueue_plan(&folder, &scan, &steps, None).await?);
-    assert!(store.pending_ids().await?.contains(&scan.id));
+    assert!(admitted_job_ids(store).await?.contains(&scan.id));
     store.set_status(&scan.id, JobStatus::Running, None).await?;
     let observation = InventoryObservation {
         path: "found.flac".into(),
@@ -797,7 +797,12 @@ async fn scan_import_contract(
     store
         .record_scan_observation(&folder.root_key, &cancelled.id, &extra, &item(&extra.path))
         .await?;
-    assert!(store.request_cancel(&cancelled.id).await?);
+    assert!(
+        store
+            .cancel_confirmed(&cancelled.id, &Default::default())
+            .await?
+            .is_some()
+    );
     assert!(store.finish_scan(&cancelled, &publication).await?);
     assert_eq!(
         store.snapshot(&cancelled.id).await?.unwrap().status,
@@ -927,14 +932,14 @@ async fn file_event_contract(url: &str, store: &Store, fixture: &mut Fixture) ->
     fixture
         .execute("CREATE UNIQUE INDEX reject_equal_input_count ON listener_batches (input_count)")
         .await?;
-    let queue = store.pending_ids().await?;
+    let queue = admitted_job_ids(store).await?;
     assert!(
         store
             .enqueue_plan(&folder, &second, &retry, None)
             .await
             .is_err()
     );
-    assert_eq!(store.pending_ids().await?, queue);
+    assert_eq!(admitted_job_ids(store).await?, queue);
     assert!(store.get(&second.id).await?.is_none());
     for step in &retry {
         assert!(store.get(&step.job.id).await?.is_none());

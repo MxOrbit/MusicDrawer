@@ -157,36 +157,6 @@ impl Store {
             Ok(true)
         })
     }
-
-    /// Clear a single edition association. True means the guarded clear
-    /// succeeded, including when that association was already absent.
-    pub async fn delete_source_link(
-        &self,
-        root: &str,
-        expected: &FileVersion,
-        catalog: Catalog,
-        album_id: &str,
-    ) -> Result<bool> {
-        let catalog = catalog_name(catalog)?;
-        with_inventory_write!(&self.pool, tx, pg, root, {
-            if !current(&mut tx, root, expected).await? {
-                tx.rollback().await?;
-                return Ok(false);
-            }
-            sqlx::query(
-                "DELETE FROM source_links
-                 WHERE root_key = $1 AND file_id = $2 AND catalog = $3 AND album_id = $4",
-            )
-            .bind(root)
-            .bind(&expected.id)
-            .bind(catalog)
-            .bind(album_id)
-            .execute(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            Ok(true)
-        })
-    }
 }
 
 pub(super) async fn upsert<DB: Database>(

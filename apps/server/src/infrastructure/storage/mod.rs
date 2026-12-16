@@ -29,6 +29,15 @@ pub struct Store {
     pool: Pool,
 }
 
+#[derive(Default)]
+pub struct JobPreferences(PreferenceUpdate);
+
+impl From<PreferenceUpdate> for JobPreferences {
+    fn from(preferences: PreferenceUpdate) -> Self {
+        Self(preferences)
+    }
+}
+
 #[derive(Clone)]
 enum Pool {
     Sqlite(SqlitePool),
@@ -356,17 +365,19 @@ impl Store {
         Ok(Self { pool })
     }
 
-    pub async fn create_scoped(&self, job: &Job, root_key: &str) -> Result<()> {
+    #[cfg(test)]
+    pub(crate) async fn create_scoped(&self, job: &Job, root_key: &str) -> Result<()> {
         self.create_scoped_with_preferences(job, root_key, PreferenceUpdate::default())
             .await
     }
 
-    pub(crate) async fn create_scoped_with_preferences(
+    pub async fn create_scoped_with_preferences(
         &self,
         job: &Job,
         root_key: &str,
-        preferences: PreferenceUpdate,
+        preferences: impl Into<JobPreferences>,
     ) -> Result<()> {
+        let JobPreferences(preferences) = preferences.into();
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             insert_job!(&mut *tx, job, root_key);
@@ -395,7 +406,7 @@ impl Store {
             let rows = sqlx::query(
                 "SELECT id, kind, directory, archive_music, cleanup_scan, tagging, origin,
                         duplicates, CAST(NULL AS TEXT) AS selection, selected_count, created_at, status, reason,
-                        updated, unchanged, skipped, failed, missing_tags, trigger, revision, inputs_sealed,
+                        updated, unchanged, skipped, failed, missing_tags, trigger, revision,
                         (SELECT failure FROM job_failures WHERE job_id = jobs.id) AS failure
                  FROM jobs WHERE NOT EXISTS (SELECT 1 FROM workflow_steps s WHERE s.step_id = jobs.id)
                    AND NOT EXISTS (SELECT 1 FROM listener_batches b WHERE b.run_id = jobs.id)
@@ -423,7 +434,7 @@ impl Store {
             "SELECT id, kind, directory, archive_music, cleanup_scan, tagging, origin, duplicates,
                     CAST(NULL AS TEXT) AS selection, selected_count,
                     created_at, status, reason, updated, unchanged, skipped, failed, missing_tags,
-                    trigger, revision, inputs_sealed,
+                    trigger, revision,
                     (SELECT failure FROM job_failures WHERE job_id = jobs.id) AS failure
              FROM jobs WHERE id = $1",
             id,
@@ -498,7 +509,7 @@ impl Store {
             let mut tx = pool.begin().await?;
             let now = jiff::Timestamp::now().as_millisecond();
             // Decide completion and cancellation under the same row lock used by
-            // request_cancel. Retrying a runner must not revive a terminal job.
+            // cancel_confirmed. Retrying a runner must not revive a terminal job.
             let effective: Option<(String, String)> = sqlx::query_as(
                 "UPDATE jobs SET
                     status = CASE
@@ -899,7 +910,6 @@ where
     for<'r> String: Decode<'r, R::Database> + Type<R::Database>,
     for<'r> Option<String>: Decode<'r, R::Database> + Type<R::Database>,
     for<'r> i64: Decode<'r, R::Database> + Type<R::Database>,
-    for<'r> bool: Decode<'r, R::Database> + Type<R::Database>,
 {
     let kind: JobKind = enum_value(row.try_get("kind")?)?;
     let cleanup_scan: Option<&str> = row.try_get("cleanup_scan")?;
@@ -909,7 +919,6 @@ where
         kind
     };
     let status: JobStatus = enum_value(row.try_get("status")?)?;
-    let sealed: bool = row.try_get("inputs_sealed")?;
     let selection: Option<&str> = row.try_get("selection")?;
     let archive_music: Option<&str> = row.try_get("archive_music")?;
     let origin: Option<&str> = row.try_get("origin")?;
@@ -928,12 +937,7 @@ where
         trigger: enum_value(row.try_get("trigger")?)?,
         progress: None,
         recovery: None,
-        can_resume: sealed
-            && matches!(status, JobStatus::Cancelled | JobStatus::Interrupted)
-            && !matches!(
-                kind,
-                JobKind::Scan | JobKind::CleanupScan | JobKind::FindDuplicates
-            ),
+        can_resume: false,
         revision: row.try_get("revision")?,
         created_at: row.try_get("created_at")?,
         status,

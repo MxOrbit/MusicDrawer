@@ -147,16 +147,6 @@ impl Store {
         })
     }
 
-    pub async fn album_by_key(
-        &self,
-        root_key: &str,
-        destination: &str,
-        release_key: &str,
-    ) -> Result<Option<AlbumDirectory>> {
-        self.album_by_container(root_key, destination, release_key, None)
-            .await
-    }
-
     pub async fn album_by_container(
         &self,
         root_key: &str,

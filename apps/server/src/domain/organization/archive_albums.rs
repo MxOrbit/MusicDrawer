@@ -80,7 +80,8 @@ impl ArchiveReleaseTrack {
         self.disc
     }
 
-    pub fn disc_total(&self) -> Option<u32> {
+    #[cfg(test)]
+    pub(crate) fn disc_total(&self) -> Option<u32> {
         self.disc_total
     }
 

@@ -1,3 +1,4 @@
+use super::ScopedJobFixture;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -108,7 +109,7 @@ pub(super) async fn contract(url: &str, store: &Store) -> Result<()> {
             .await?;
     }
     store
-        .defer_file(&job.id, "Release folder", "write_grace", 5_000)
+        .defer_file_with_fields(&job.id, "Release folder", "write_grace", 5_000, &[])
         .await?;
     store
         .defer_file_with_fields(
@@ -120,13 +121,11 @@ pub(super) async fn contract(url: &str, store: &Store) -> Result<()> {
         )
         .await?;
     store
-        .defer_file(&job.id, "overlap.flac", "waiting_for_task", 250)
+        .defer_file_with_fields(&job.id, "overlap.flac", "waiting_for_task", 250, &[])
         .await?;
+    store.defer_busy(&job.id, "busy.flac", 1_000, None).await?;
     store
-        .defer_file(&job.id, "busy.flac", "file_busy", 1_000)
-        .await?;
-    store
-        .defer_file(&job.id, "internal.flac", "internal_backoff", 1_000)
+        .defer_file_with_fields(&job.id, "internal.flac", "internal_backoff", 1_000, &[])
         .await?;
     let verification = FileError {
         stage: FileErrorStage::Verify,
@@ -235,7 +234,12 @@ pub(super) async fn contract(url: &str, store: &Store) -> Result<()> {
     store
         .create_scoped(&before_start, "statistics-root")
         .await?;
-    assert!(store.request_cancel(&before_start.id).await?);
+    assert!(
+        store
+            .cancel_confirmed(&before_start.id, &Default::default())
+            .await?
+            .is_some()
+    );
     let cancelled = metrics.snapshot(&before_start.id).await?.unwrap();
     assert!(cancelled.started_at.is_none());
     assert!(cancelled.finished_at.is_some());

@@ -297,10 +297,6 @@ pub fn classify(text: &str, extension: &str) -> LyricState {
     analyze(text, extension).state
 }
 
-pub fn classify_bytes(bytes: &[u8], extension: &str) -> LyricState {
-    analyze_bytes(bytes, extension).state
-}
-
 /// Truncation can turn a timestamp such as `[00:12.00]` into apparent text
 /// like `[00`. Only complete lines may supply positive evidence. A prefix
 /// alone can never prove absence of lyrics beyond the read limit.

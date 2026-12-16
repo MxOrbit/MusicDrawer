@@ -47,18 +47,15 @@ async fn imported_plan_freezes_file_identity_across_path_replacements() -> Resul
     let queued = run(&app, &source, "imported", "daily").await?;
     let id = &queued.id;
     wait_for_deferred(&store, &queued, &[waiting]).await?;
-    let frozen = store.job_inventory_inputs(id, None, 10).await?;
-    assert_eq!(
-        frozen
-            .iter()
-            .map(|input| (input.path.as_str(), input.file.id.as_str()))
-            .collect::<Vec<_>>(),
-        [(edited, file_id(edited)), (waiting, file_id(waiting))]
-    );
-    assert_eq!(
-        store.source_version(id, edited).await?.as_deref(),
-        Some(frozen[0].file.version.as_str()),
-    );
+    for path in [edited, waiting] {
+        let input = store.job_inventory_input(id, path).await?.unwrap();
+        assert_eq!(input.file.id, file_id(path));
+        assert_eq!(
+            store.source_version(id, path).await?,
+            Some(input.file.version)
+        );
+    }
+    assert!(store.job_inventory_input(id, replaced).await?.is_none());
     assert!(store.source_version(id, replaced).await?.is_none());
 
     fs::write(&replacement, &external)?;
@@ -165,21 +162,10 @@ fn real_imported_run_restarts_with_its_frozen_ids_and_saved_tag_intent() -> Resu
         let queued = run(&app, &source, "imported", "daily").await?;
         wait_for_deferred(&store, &queued, &[claim_path, intent_path]).await?;
 
-        let frozen = store.job_inventory_inputs(&queued.id, None, 10).await?;
-        assert_eq!(
-            frozen
-                .iter()
-                .map(|input| input.path.as_str())
-                .collect::<Vec<_>>(),
-            [intent_path, claim_path]
-        );
-        assert_eq!(
-            frozen
-                .iter()
-                .map(|input| &input.file.id)
-                .collect::<Vec<_>>(),
-            ids.iter().collect::<Vec<_>>()
-        );
+        for (path, id) in [intent_path, claim_path].into_iter().zip(&ids) {
+            let input = store.job_inventory_input(&queued.id, path).await?.unwrap();
+            assert_eq!(&input.file.id, id);
+        }
         assert!(store.file_intent(&queued.id, claim_path).await?.is_none());
         let intent = store
             .file_intent(&queued.id, intent_path)
@@ -232,14 +218,11 @@ fn real_imported_run_restarts_with_its_frozen_ids_and_saved_tag_intent() -> Resu
             assert_eq!(&fs::read(root.join(path))?, bytes);
         }
         assert_eq!(fs::read(root.join(late))?, late_bytes);
-        let frozen = store.job_inventory_inputs(&queued.id, None, 10).await?;
-        assert_eq!(
-            frozen
-                .iter()
-                .map(|input| &input.file.id)
-                .collect::<Vec<_>>(),
-            ids.iter().collect::<Vec<_>>()
-        );
+        for (path, id) in [intent_path, claim_path].into_iter().zip(&ids) {
+            let input = store.job_inventory_input(&queued.id, path).await?.unwrap();
+            assert_eq!(&input.file.id, id);
+        }
+        assert!(store.job_inventory_input(&queued.id, late).await?.is_none());
         let attempts = store.job_attempts(&queued.id).await?;
         assert_eq!(attempts.len(), 2);
         assert_eq!(attempts[1].reason, "service_restarted");

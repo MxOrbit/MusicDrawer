@@ -26,7 +26,8 @@ use musicdrawer::{
     infrastructure::{
         filesystem::{FileIdentity, observe_identity},
         storage::{
-            AlbumDirectory, ArchiveOutputRecord, InventorySelectionChanged, ManagedLink, Store,
+            AlbumDirectory, ArchiveOutputRecord, InventorySelectionChanged, JobPreferences,
+            ManagedLink, Store,
         },
     },
 };
@@ -52,10 +53,23 @@ macro_rules! with_fixture {
 
 #[path = "storage/archive_scope.rs"]
 mod archive_scope;
-#[path = "storage/automation.rs"]
-mod automation;
+mod automation {
+    use super::ScopedJobFixture;
+    include!("storage/automation.rs");
+}
 #[path = "storage_source_cache/contract.rs"]
 mod source_cache;
+
+trait ScopedJobFixture {
+    async fn create_scoped(&self, job: &Job, root: &str) -> Result<()>;
+}
+
+impl ScopedJobFixture for Store {
+    async fn create_scoped(&self, job: &Job, root: &str) -> Result<()> {
+        self.create_scoped_with_preferences(job, root, JobPreferences::default())
+            .await
+    }
+}
 
 impl Fixture {
     async fn execute(&mut self, script: &'static str) -> Result<()> {
@@ -185,6 +199,20 @@ async fn initialization_contract(url: &str, fixture: &mut Fixture) -> Result<Sto
     Ok(store)
 }
 
+async fn admitted_job_ids(store: &Store) -> Result<Vec<String>> {
+    Ok(store
+        .admission_queue()
+        .await?
+        .into_iter()
+        .filter(|entry| {
+            entry.deletion.is_none()
+                && entry.cleanup_operation.is_none()
+                && matches!(entry.job.status, JobStatus::Queued | JobStatus::Running)
+        })
+        .map(|entry| entry.job.id)
+        .collect())
+}
+
 async fn admission_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result<()> {
     use musicdrawer::application::telemetry::Telemetry;
 
@@ -203,7 +231,7 @@ async fn admission_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
     let reopened = Store::connect(url).await?;
     assert_eq!(reopened.admission_queue().await?[0].position, position);
     assert_eq!(
-        reopened.pending_ids().await?,
+        admitted_job_ids(&reopened).await?,
         [first.id.as_str(), &second.id]
     );
     assert!(!store.claim_dispatch(&first.id, entries[1].position).await?);
@@ -224,7 +252,12 @@ async fn admission_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
         telemetry.snapshot(&first.id).await?.unwrap().started_at,
         started
     );
-    assert!(store.request_cancel(&second.id).await?);
+    assert!(
+        store
+            .cancel_confirmed(&second.id, &Default::default())
+            .await?
+            .is_some()
+    );
     assert!(
         !reopened
             .claim_dispatch(&second.id, entries[1].position)
@@ -261,7 +294,7 @@ async fn admission_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
             .all(|pair| pair[0].position < pair[1].position)
     );
     assert_eq!(
-        store.pending_ids().await?,
+        admitted_job_ids(store).await?,
         concurrent
             .iter()
             .map(|entry| entry.job.id.as_str())
@@ -291,7 +324,7 @@ async fn tag_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result
     by_path.selected_count = Some(2);
     let reopened = Store::connect(url).await?;
     assert_eq!(reopened.get(id).await?, Some(by_path.clone()));
-    assert_eq!(reopened.pending_ids().await?, [id]);
+    assert_eq!(admitted_job_ids(&reopened).await?, [id]);
     by_path.selection = None;
     assert_eq!(reopened.snapshot(id).await?, Some(by_path.clone()));
     assert_eq!(reopened.snapshot("absent").await?, None);
@@ -399,7 +432,7 @@ async fn refinement_contract(url: &str, store: &Store, fixture: &mut Fixture) ->
     );
     assert!(store.get(&retry.id).await?.is_none());
     let reopened = Store::connect(url).await?;
-    assert!(reopened.pending_ids().await?.contains(&refine.id));
+    assert!(admitted_job_ids(&reopened).await?.contains(&refine.id));
     let admission = reopened.admission_queue().await?.pop().unwrap();
     assert!(!admission.single_edit);
     assert_eq!(admission.paths.unwrap().len(), 3);
@@ -501,7 +534,12 @@ async fn refinement_contract(url: &str, store: &Store, fixture: &mut Fixture) ->
         assert_eq!(entry.single_edit, single);
         assert_eq!(entry.job.selected_count, Some(1));
         assert_eq!(entry.paths.unwrap(), [edit.0.as_str()]);
-        assert!(store.request_cancel(&one.id).await?);
+        assert!(
+            store
+                .cancel_confirmed(&one.id, &Default::default())
+                .await?
+                .is_some()
+        );
     }
     Ok(())
 }
@@ -576,7 +614,7 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
             .is_err()
     );
     assert_eq!(store.inventory_revision(root).await?, 0);
-    assert_eq!(store.job_revision(&scan.id).await?, 0);
+    assert_eq!(store.snapshot(&scan.id).await?.unwrap().revision, 0);
     assert!(store.inventory_path(root, path).await?.is_none());
     fixture.execute(unblock).await?;
 
@@ -648,7 +686,12 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
         ..job("inventory-contract-picked", 83)
     };
     store
-        .create_inventory_job(&chosen, root, &[file_id.clone(), file_id.clone()])
+        .create_inventory_job_with_preferences(
+            &chosen,
+            root,
+            &[file_id.clone(), file_id.clone()],
+            JobPreferences::default(),
+        )
         .await?;
     assert_eq!(
         store.get(&chosen.id).await?.unwrap().selection,
@@ -656,26 +699,26 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
             paths: vec![path.into()]
         })
     );
-    let frozen = store.job_inventory_inputs(&chosen.id, None, 5).await?;
+    let frozen = store.job_inventory_input(&chosen.id, path).await?.unwrap();
     assert_eq!(
         store.snapshot(&chosen.id).await?.unwrap().selected_count,
         Some(1)
     );
-    assert_eq!(frozen.len(), 1);
-    assert_eq!(frozen[0].file.id, before.id);
-    assert_eq!(frozen[0].file.revision, 0);
-    assert!(frozen[0].file.identity.is_empty());
-    assert!(frozen[0].file.version.is_empty());
-    assert!(
-        store
-            .job_inventory_inputs(&chosen.id, Some(path), 1)
-            .await?
-            .is_empty()
-    );
-    assert_eq!(
-        store.job_inventory_input(&chosen.id, path).await?,
-        Some(frozen[0].clone())
-    );
+    assert_eq!(frozen.path, path);
+    assert_eq!(frozen.file.id, before.id);
+    assert_eq!(frozen.file.revision, 0);
+    assert!(frozen.file.identity.is_empty());
+    assert!(frozen.file.version.is_empty());
+    with_fixture!(fixture, conn, {
+        let mut tx = conn.begin().await?;
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM job_inventory_inputs WHERE job_id = $1")
+                .bind(&chosen.id)
+                .fetch_one(&mut *tx)
+                .await?;
+        assert_eq!(count, 1);
+        tx.commit().await?;
+    });
 
     let before_change = store.job_files(root, &scan.id, &filters, 0, 5).await?;
     assert_eq!(before_change.len(), 1);
@@ -685,7 +728,7 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
     );
     assert_eq!(before_change[0].result.outcome, JobOutcome::Discovered);
     let row = &before_change[0].id;
-    let revision = store.job_revision(&scan.id).await?;
+    let revision = store.snapshot(&scan.id).await?.unwrap().revision;
 
     let retry = read_observation(
         path,
@@ -697,7 +740,7 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
     store
         .record_scan_observation(root, &scan.id, &retry, &item(path))
         .await?;
-    assert!(store.job_revision(&scan.id).await? > revision);
+    assert!(store.snapshot(&scan.id).await?.unwrap().revision > revision);
     assert!(
         store
             .job_files(root, &scan.id, &filters, 0, 5)
@@ -712,18 +755,21 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
         Some(InventoryChange::Unchanged)
     );
     assert_eq!(unchanged[0].result.outcome, JobOutcome::Unchanged);
-    let same_result = store.job_revision(&scan.id).await?;
+    let same_result = store.snapshot(&scan.id).await?.unwrap().revision;
     store
         .record_scan_observation(root, &scan.id, &retry, &item(path))
         .await?;
-    assert_eq!(store.job_revision(&scan.id).await?, same_result);
+    assert_eq!(
+        store.snapshot(&scan.id).await?.unwrap().revision,
+        same_result
+    );
 
     let mut changed_reason = item(path);
     changed_reason.reason = Some("read_unchanged".into());
     store
         .record_scan_observation(root, &scan.id, &retry, &changed_reason)
         .await?;
-    assert!(store.job_revision(&scan.id).await? > same_result);
+    assert!(store.snapshot(&scan.id).await?.unwrap().revision > same_result);
     assert_eq!(store.snapshot(&scan.id).await?.unwrap().unchanged, 1);
     store
         .record_scan_observation(root, &scan.id, &retry, &item(path))
@@ -784,12 +830,11 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
             },
         },
     };
-    let written = published_id(
-        store
-            .record_observation(root, &writer.id, &write, &item(path), false)
-            .await?,
-    );
+    let written = published_id(store.observe_file(root, &write).await?);
     assert_eq!(written, file_id);
+    store
+        .put_file_item(&writer.id, Some(&written), &item(path))
+        .await?;
     assert_eq!(
         store
             .record_scan_observation(root, &scan.id, &retry, &item(path))
@@ -1037,7 +1082,12 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
         ..job("inventory-contract-stale", 84)
     };
     let err = store
-        .create_inventory_job(&wrong, root, &[file_id.clone(), new_id.clone()])
+        .create_inventory_job_with_preferences(
+            &wrong,
+            root,
+            &[file_id.clone(), new_id.clone()],
+            JobPreferences::default(),
+        )
         .await
         .unwrap_err();
     assert!(err.is::<InventorySelectionChanged>());
@@ -1168,11 +1218,9 @@ async fn job_outcome_contract(store: &Store, fixture: &mut Fixture) -> Result<()
                 ..Media::default()
             },
         );
-        ids.push(published_id(
-            store
-                .record_observation(root, id, &observed, &result, false)
-                .await?,
-        ));
+        let file_id = published_id(store.observe_job_file(root, id, path, &observed).await?);
+        store.put_item(id, &result).await?;
+        ids.push(file_id);
     }
     let default = store
         .job_files(root, id, &FileFilter::default(), 0, 20)
@@ -1300,7 +1348,7 @@ async fn track_rule_archive_contract(url: &str, store: &Store) -> Result<()> {
 
     let reopened = Store::connect(url).await?;
     assert_eq!(reopened.get(&archive.id).await?, Some(archive.clone()));
-    assert_eq!(reopened.pending_ids().await?, [archive.id.as_str()]);
+    assert_eq!(admitted_job_ids(&reopened).await?, [archive.id.as_str()]);
     assert_eq!(
         reopened.root_key(&archive.id).await?.as_deref(),
         Some("archive-root")
@@ -1607,7 +1655,7 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
     let reopened = Store::connect(url).await?;
     scan.selected_count = Some(1);
     assert_eq!(reopened.get(id).await?, Some(scan.clone()));
-    assert!(reopened.pending_ids().await?.contains(&scan.id));
+    assert!(admitted_job_ids(&reopened).await?.contains(&scan.id));
     let mut snapshot = scan.clone();
     snapshot.selection = None;
     assert_eq!(reopened.snapshot(id).await?, Some(snapshot.clone()));
@@ -2162,7 +2210,9 @@ async fn verified_album_directory_contract(url: &str, store: &Store) -> Result<(
         None
     );
     assert_eq!(
-        reopened.album_by_key(root, "Archive", "release-a").await?,
+        reopened
+            .album_by_container(root, "Archive", "release-a", None)
+            .await?,
         Some(archived.clone())
     );
     let reimported = verified_mapping("Inbox", "release-a", "Inbox/现场");
@@ -2250,11 +2300,11 @@ async fn item_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Resul
             .await
             .is_err()
     );
-    assert_eq!(store.pending_ids().await?, [id.as_str()]);
+    assert_eq!(admitted_job_ids(store).await?, [id.as_str()]);
     store
         .set_status(id, JobStatus::Running, Some("resuming"))
         .await?;
-    assert_eq!(store.pending_ids().await?, [id.as_str()]);
+    assert_eq!(admitted_job_ids(store).await?, [id.as_str()]);
     let running = store.get(id).await?.unwrap();
     assert_eq!(running.status, JobStatus::Running);
     assert_eq!(running.reason.as_deref(), Some("resuming"));
@@ -2377,7 +2427,7 @@ async fn item_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Resul
         (1, 0, 1, 1, 1)
     );
     store.set_status(id, JobStatus::Completed, None).await?;
-    assert!(store.pending_ids().await?.is_empty());
+    assert!(admitted_job_ids(store).await?.is_empty());
     assert_eq!(store.get(id).await?.unwrap().reason, None);
     Ok(())
 }
@@ -2425,26 +2475,35 @@ async fn concurrency_contract(store: &Store) -> Result<()> {
     let second_page = store.list_job_page(100, 2).await?;
     assert_eq!(second_page[0].id, "recent-001");
     assert_eq!(second_page[1].id, "recent-000");
-    assert_eq!(store.pending_ids().await?, [shared.id]);
+    assert_eq!(admitted_job_ids(store).await?, [shared.id]);
     Ok(())
 }
 
 async fn queue_contract(url: &str, store: &Store) -> Result<()> {
     let queued = "queue-idle";
-    assert!(!store.request_cancel("missing-queue-job").await?);
+    let cancel = musicdrawer::domain::jobs::CancelJob::default();
+    assert!(
+        store
+            .cancel_confirmed("missing-queue-job", &cancel)
+            .await?
+            .is_none()
+    );
     assert!(!store.cancel_requested("missing-queue-job").await?);
     store.create_scoped(&job(queued, 1), "queue-root").await?;
     store
-        .defer_file(queued, "waiting.flac", "grace_period", 1)
+        .defer_file_with_fields(queued, "waiting.flac", "grace_period", 1, &[])
         .await?;
-    assert!(store.request_cancel(queued).await?);
-    assert!(store.request_cancel(queued).await?);
+    assert_eq!(
+        store.cancel_confirmed(queued, &cancel).await?.as_deref(),
+        Some(queued)
+    );
+    assert!(store.cancel_confirmed(queued, &cancel).await?.is_none());
     store.set_status(queued, JobStatus::Running, None).await?;
     assert_eq!(
         store.snapshot(queued).await?.unwrap().status,
         JobStatus::Cancelled
     );
-    assert!(!store.pending_ids().await?.iter().any(|id| id == queued));
+    assert!(!admitted_job_ids(store).await?.iter().any(|id| id == queued));
     assert_eq!(store.earliest_deferred(queued).await?, None);
 
     let start_race = "queue-start-cas";
@@ -2452,10 +2511,10 @@ async fn queue_contract(url: &str, store: &Store) -> Result<()> {
         .create_scoped(&job(start_race, 2), "queue-root")
         .await?;
     let (requested, started) = tokio::join!(
-        store.request_cancel(start_race),
+        store.cancel_confirmed(start_race, &cancel),
         store.set_status(start_race, JobStatus::Running, None)
     );
-    assert!(requested?);
+    assert_eq!(requested?.as_deref(), Some(start_race));
     started?;
     assert!(store.cancel_requested(start_race).await?);
     assert!(matches!(
@@ -2480,7 +2539,7 @@ async fn queue_contract(url: &str, store: &Store) -> Result<()> {
         .iter()
         .find(|entry| entry.job.id == planned)
         .unwrap();
-    assert!(store.request_cancel(planned).await?);
+    assert!(store.cancel_confirmed(planned, &cancel).await?.is_some());
     assert!(!store.claim_dispatch(planned, waiting.position).await?);
     assert_eq!(
         store.snapshot(planned).await?.unwrap().status,
@@ -2490,7 +2549,12 @@ async fn queue_contract(url: &str, store: &Store) -> Result<()> {
         store.file_intent(planned, "held.flac").await?.as_deref(),
         Some("unpublished")
     );
-    assert!(!store.pending_ids().await?.iter().any(|id| id == planned));
+    assert!(
+        !admitted_job_ids(store)
+            .await?
+            .iter()
+            .any(|id| id == planned)
+    );
 
     let running = "queue-with-checkpoint";
     store.create_scoped(&job(running, 2), "queue-root").await?;
@@ -2500,7 +2564,7 @@ async fn queue_contract(url: &str, store: &Store) -> Result<()> {
     store
         .mark_file_inventory_scope(running, "held.flac", "held.flac", "out.flac")
         .await?;
-    assert!(store.request_cancel(running).await?);
+    assert!(store.cancel_confirmed(running, &cancel).await?.is_some());
     assert_eq!(
         store.snapshot(running).await?.unwrap().status,
         JobStatus::Queued
@@ -2518,9 +2582,7 @@ async fn queue_contract(url: &str, store: &Store) -> Result<()> {
     );
     for delay in [45_000, 60_000, 60_000] {
         let before = jiff::Timestamp::now().as_millisecond();
-        store
-            .defer_file(running, "held.flac", "file_busy", 45_000)
-            .await?;
+        store.defer_busy(running, "held.flac", 45_000, None).await?;
         let after = jiff::Timestamp::now().as_millisecond();
         let ready = store.earliest_deferred(running).await?.unwrap();
         assert!((before + delay..=after + delay).contains(&ready));
@@ -2533,13 +2595,13 @@ async fn queue_contract(url: &str, store: &Store) -> Result<()> {
     store.defer_busy(running, "held.flac", 10, None).await?;
     assert!(store.earliest_deferred(running).await?.unwrap() > deadline);
     store
-        .defer_file(running, "a.flac", "grace_period", 0)
+        .defer_file_with_fields(running, "a.flac", "grace_period", 0, &[])
         .await?;
     store
-        .defer_file(running, "b.flac", "waiting_for_tags", 0)
+        .defer_file_with_fields(running, "b.flac", "waiting_for_tags", 0, &[])
         .await?;
     store
-        .defer_file(running, "z.flac", "grace_period", 0)
+        .defer_file_with_fields(running, "z.flac", "grace_period", 0, &[])
         .await?;
     let reopened = Store::connect(url).await?;
     let now = jiff::Timestamp::now().as_millisecond();
@@ -2562,9 +2624,7 @@ async fn queue_contract(url: &str, store: &Store) -> Result<()> {
     reopened.complete_intent(running, &item("a.flac")).await?;
     assert_eq!(reopened.file_intent(running, "a.flac").await?, None);
     assert!(!reopened.deferred_file(running, "a.flac").await?);
-    reopened
-        .defer_file(running, "a.flac", "file_busy", 1)
-        .await?;
+    reopened.defer_busy(running, "a.flac", 1, None).await?;
     assert!(!reopened.deferred_file(running, "a.flac").await?);
     reopened.clear_deferred(running, "b.flac").await?;
     assert_eq!(
@@ -2607,9 +2667,9 @@ async fn queue_contract(url: &str, store: &Store) -> Result<()> {
                 store.set_status(id, JobStatus::Completed, None).await
             }
         };
-        let (accepted, finished) = tokio::join!(reopened.request_cancel(id), finish);
+        let (accepted, finished) = tokio::join!(reopened.cancel_confirmed(id, &cancel), finish);
         finished?;
-        let accepted = accepted?;
+        let accepted = accepted?.is_some();
         let status = store.snapshot(id).await?.unwrap().status;
         assert_eq!(
             status,
@@ -2619,7 +2679,8 @@ async fn queue_contract(url: &str, store: &Store) -> Result<()> {
                 JobStatus::Completed
             }
         );
-        assert_eq!(store.request_cancel(id).await?, accepted);
+        assert!(store.cancel_confirmed(id, &cancel).await?.is_none());
+        assert_eq!(store.cancel_requested(id).await?, accepted);
         if find_duplicates {
             assert_eq!(
                 store.duplicate_group(id, &duplicate.0.id).await?.is_some(),
@@ -2635,7 +2696,12 @@ async fn queue_contract(url: &str, store: &Store) -> Result<()> {
     store
         .set_status(duplicate_cancelled, JobStatus::Running, None)
         .await?;
-    assert!(store.request_cancel(duplicate_cancelled).await?);
+    assert!(
+        store
+            .cancel_confirmed(duplicate_cancelled, &cancel)
+            .await?
+            .is_some()
+    );
     store
         .publish_duplicate_groups(duplicate_cancelled, &[duplicate])
         .await?;
@@ -2653,6 +2719,26 @@ async fn queue_contract(url: &str, store: &Store) -> Result<()> {
 }
 
 impl Fixture {
+    async fn stored_identity(&mut self, job: &str, path: &str) -> Result<Option<FileIdentity>> {
+        use musicdrawer::infrastructure::filesystem::FileObservation;
+
+        with_fixture!(self, conn, {
+            let saved: Option<String> = sqlx::query_scalar(
+                "SELECT identity FROM job_path_identities
+                 WHERE job_id = $1 AND path = $2 AND identity IS NOT NULL",
+            )
+            .bind(job)
+            .bind(path)
+            .fetch_optional(conn)
+            .await?;
+            Ok(saved
+                .as_deref()
+                .map(serde_json::from_str::<FileObservation>)
+                .transpose()?
+                .map(|observation| observation.identity))
+        })
+    }
+
     async fn removal(&mut self, root: &str, path: &str) -> Result<Option<(String, String)>> {
         with_fixture!(self, conn, {
             Ok(sqlx::query_as(
@@ -2698,7 +2784,7 @@ async fn move_receipt_contract(url: &str, store: &Store, fixture: &mut Fixture) 
     let observed = observe_identity(&music, "original.flac")?;
     let identity = &observed.identity;
     assert_eq!(
-        store.bound_file_identity(waiting, "original.flac").await?,
+        fixture.stored_identity(waiting, "original.flac").await?,
         None
     );
     let saved = store
@@ -2842,8 +2928,8 @@ async fn move_receipt_contract(url: &str, store: &Store, fixture: &mut Fixture) 
         (target.file.id, target.file.version),
         (prior.id.clone(), String::new())
     );
-    let expected = reopened
-        .bound_file_identity(waiting, "original.flac")
+    let expected = fixture
+        .stored_identity(waiting, "original.flac")
         .await?
         .unwrap();
     assert_eq!(&expected, identity);
@@ -2855,15 +2941,10 @@ async fn move_receipt_contract(url: &str, store: &Store, fixture: &mut Fixture) 
     assert_eq!(saved.identity, expected);
     assert_eq!(saved.birth, observed.birth);
     assert_eq!(
-        reopened
-            .bound_file_identity(waiting, "Original.flac")
-            .await?,
+        fixture.stored_identity(waiting, "Original.flac").await?,
         None
     );
-    assert_eq!(
-        reopened.bound_file_identity(id, "original.flac").await?,
-        None
-    );
+    assert_eq!(fixture.stored_identity(id, "original.flac").await?, None);
     let (first, second) = tokio::join!(
         store.bind_file_observation(waiting, "race.flac", &observed),
         reopened.bind_file_observation(waiting, "race.flac", &replacement)
@@ -2873,7 +2954,7 @@ async fn move_receipt_contract(url: &str, store: &Store, fixture: &mut Fixture) 
     assert_eq!(winner.identity, replay.identity);
     assert_eq!(winner.birth, replay.birth);
     assert_eq!(
-        reopened.bound_file_identity(waiting, "race.flac").await?,
+        fixture.stored_identity(waiting, "race.flac").await?,
         Some(winner.identity)
     );
     let (owner, path, replacement_receipt) = fixture
@@ -3090,7 +3171,10 @@ async fn statistics_rollback_contract(store: &Store, fixture: &mut Fixture) -> R
         store
             .set_status(running, JobStatus::Failed, Some("probe"))
             .await,
-        store.request_cancel(queued).await.map(|_| ()),
+        store
+            .cancel_confirmed(queued, &Default::default())
+            .await
+            .map(|_| ()),
         store.publish_duplicate_groups(duplicate, groups).await,
     ];
     fixture.execute(unblock).await?;
@@ -3113,7 +3197,12 @@ async fn statistics_rollback_contract(store: &Store, fixture: &mut Fixture) -> R
     store
         .set_status(running, JobStatus::Failed, Some("probe"))
         .await?;
-    assert!(store.request_cancel(queued).await?);
+    assert!(
+        store
+            .cancel_confirmed(queued, &Default::default())
+            .await?
+            .is_some()
+    );
     store.publish_duplicate_groups(duplicate, groups).await?;
     for id in [running, queued, duplicate] {
         assert!(metrics.snapshot(id).await?.unwrap().finished_at.is_some());
@@ -4131,13 +4220,13 @@ async fn album_result_contract(store: &Store) -> Result<()> {
         store
             .add_job_attachments(id, path, std::slice::from_ref(&attachment), true)
             .await?;
-        let revision = store.job_revision(id).await?;
+        let revision = store.snapshot(id).await?.unwrap().revision;
         store
             .add_job_attachments(id, path, std::slice::from_ref(&attachment), false)
             .await?;
-        assert_eq!(store.job_revision(id).await?, revision);
+        assert_eq!(store.snapshot(id).await?.unwrap().revision, revision);
         store.put_file_item(id, Some(&file_id), &result).await?;
-        assert_eq!(store.job_revision(id).await?, revision);
+        assert_eq!(store.snapshot(id).await?.unwrap().revision, revision);
     }
     let counts = store.reason_counts(id).await?;
     assert_eq!(counts["album_merged"], 1);
@@ -4200,7 +4289,12 @@ async fn job_failure_contract(url: &str, store: &Store) -> Result<()> {
         stage: FileErrorStage::Discover,
         message: "The input directory cannot be opened".into(),
     };
-    assert!(store.request_cancel(&cancelled.id).await?);
+    assert!(
+        store
+            .cancel_confirmed(&cancelled.id, &Default::default())
+            .await?
+            .is_some()
+    );
     store
         .fail_job(&cancelled.id, "directory_unavailable", &cause)
         .await?;

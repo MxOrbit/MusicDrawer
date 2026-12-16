@@ -438,7 +438,7 @@ async fn independent_sets_survive_lower_vacancies_and_stale_replays() -> Result<
     );
     assert!(
         app.store
-            .album_by_key(root, "Library", &release().key())
+            .album_by_container(root, "Library", &release().key(), None)
             .await?
             .is_none()
     );
@@ -510,7 +510,7 @@ async fn concurrent_independent_container_and_root_input_recheck_the_same_vacanc
     );
     assert!(
         app.store
-            .album_by_key(root, "Library", &release().key())
+            .album_by_container(root, "Library", &release().key(), None)
             .await?
             .is_none()
     );

@@ -1,6 +1,8 @@
 //! Verified read-back of provider resources from published library files.
 
-use std::{fmt::Write as _, fs::File, io::Read as _, path::Path};
+#[cfg(test)]
+use std::io::Read as _;
+use std::{fmt::Write as _, fs::File, path::Path};
 
 use anyhow::{Context, Result};
 use lofty::{
@@ -28,7 +30,9 @@ use crate::{
     },
 };
 
-use super::tagging::{COVER_BYTES, EmbeddedLyrics, change_time, parse, timed_lyrics};
+#[cfg(test)]
+use super::tagging::change_time;
+use super::tagging::{COVER_BYTES, EmbeddedLyrics, parse, timed_lyrics};
 
 const LYRICS_BYTES: usize = 1024 * 1024;
 
@@ -44,6 +48,7 @@ pub(crate) enum Asset {
     Lyrics(String),
 }
 
+#[cfg(test)]
 impl Asset {
     fn digest(&self) -> String {
         let bytes = match self {
@@ -73,6 +78,7 @@ pub(crate) struct EmbeddedReference {
     digest: String,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ExternalKind {
@@ -80,8 +86,9 @@ enum ExternalKind {
     Lyrics,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct ExternalReference {
+struct ExternalReference {
     pub path: String,
     kind: ExternalKind,
     physical: String,
@@ -201,7 +208,7 @@ pub(crate) fn read_embedded(
 // Current provider writers only publish embedded assets. Exercise the external
 // read contract with a confirmed fixture output instead of adopting library sidecars.
 #[cfg(test)]
-pub(crate) fn capture_external(
+fn capture_external(
     root: &Path,
     path: &str,
     published: &FileIdentity,
@@ -232,7 +239,8 @@ pub(crate) fn capture_external(
     })
 }
 
-pub(crate) fn read_external(root: &Path, reference: &ExternalReference) -> Result<Option<Asset>> {
+#[cfg(test)]
+fn read_external(root: &Path, reference: &ExternalReference) -> Result<Option<Asset>> {
     guarded(root, &reference.path, None, |file| {
         let identity = FileIdentity::from_file(file)?;
         let physical = discovery::physical_identity(file, &identity)?;
@@ -246,8 +254,10 @@ pub(crate) fn read_external(root: &Path, reference: &ExternalReference) -> Resul
     })
 }
 
+#[cfg(test)]
 type BirthlessStamp = (FileIdentity, (i64, i64));
 
+#[cfg(test)]
 fn birthless_stamp(
     file: &File,
     physical: &str,
@@ -399,6 +409,7 @@ fn cover_mime(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+#[cfg(test)]
 fn extension(path: &str) -> String {
     Path::new(path)
         .extension()
@@ -407,6 +418,7 @@ fn extension(path: &str) -> String {
         .to_ascii_lowercase()
 }
 
+#[cfg(test)]
 fn external_asset(file: &File, kind: ExternalKind, path: &str) -> Result<Option<Asset>> {
     let limit = match kind {
         ExternalKind::Cover => COVER_BYTES,
@@ -428,6 +440,7 @@ fn external_asset(file: &File, kind: ExternalKind, path: &str) -> Result<Option<
     })
 }
 
+#[cfg(test)]
 fn decode_text(bytes: &[u8], extension: &str) -> Option<String> {
     if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
         let little_endian = bytes[0] == 0xff;

@@ -30,6 +30,12 @@ export function JobSettings({ job }: { job: Job }) {
       <dt>{t('detail.startedBy')}</dt>
       <dd><JobOriginText job={job} /></dd>
     </div>
+    {origin ? (
+      <div>
+        <dt>{t('folderAutomation.grace')}</dt>
+        <dd>{format.number(origin.grace_seconds)}</dd>
+      </div>
+    ) : null}
     {origin?.file_event ? (
       <div>
         <dt>{t('origin.trigger.filesystem')}</dt>

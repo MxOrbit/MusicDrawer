@@ -119,7 +119,7 @@ impl Fixture {
             .context("job root scope")?;
         Ok(self
             .store
-            .album_by_key(&scope, "Albums", &format!("mb:{release}"))
+            .album_by_container(&scope, "Albums", &format!("mb:{release}"), None)
             .await?
             .map(|row| row.directory))
     }

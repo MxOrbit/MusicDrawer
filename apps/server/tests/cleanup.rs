@@ -1970,6 +1970,327 @@ async fn cleanup_dual_category_candidate_is_removed_and_counted_once() -> Result
 }
 
 #[tokio::test]
+async fn cleanup_layout_selection_preserves_the_entire_nested_album() -> Result<()> {
+    let fixture = Fixture::with_timeouts(Duration::from_secs(2), 0).await?;
+    let cover = png_bytes()?;
+    for layout in ["CD1", "Scans"] {
+        let album = format!("{layout}/Weak");
+        fixture.write(&format!("{album}/cover.png"), &cover)?;
+        fixture.write(&format!("{album}/receipt.txt"), b"receipt")?;
+        fixture.dir(&format!("{album}/Empty"))?;
+    }
+    fixture.wav("CD2/Track.wav")?;
+    fixture.wav("Inbox/Track.wav")?;
+    let options = json!({
+        "categories": ["orphan_album_attachments", "empty_directory", "system_clutter"],
+        "auto_clean": ["empty_directory"]
+    });
+    let wide = fixture.cleanup("", Some(options.clone())).await?;
+    let groups = fixture.page(&wide.id, "").await?;
+    assert_eq!(groups.total, 2);
+    for layout in ["CD1", "Scans"] {
+        let album = format!("{layout}/Weak");
+        let empty = format!("{album}/Empty");
+        let job = fixture.cleanup(layout, Some(options.clone())).await?;
+        let page = fixture.page(&job.id, "").await?;
+        assert_eq!(page.total, 1);
+        let group = candidate(&page, &album);
+        assert_eq!(group, candidate(&groups, &album));
+        assert_eq!(group.status, CleanupStatus::NeedsConfirmation);
+        assert!(fixture.selection(&job.id, "").await?.ids.is_empty());
+        let members = fixture.members(&job.id, &group.entry.id, "").await?;
+        assert_eq!(members.total, 3);
+        assert!(member(&members, &empty).selectable);
+        assert!(member(&members, &format!("{album}/receipt.txt")).selectable);
+        let image = member(&members, &format!("{album}/cover.png"));
+        let (status, body) = fixture
+            .preview(&job.id, &group.entry.id, Some(&image.id))
+            .await?;
+        assert_eq!(status, StatusCode::OK);
+        let Preview::Cover { data, .. } = serde_json::from_value(body)? else {
+            bail!("expected nested album cover");
+        };
+        assert_eq!(STANDARD.decode(data)?, cover);
+
+        let only_empty = fixture
+            .cleanup(
+                layout,
+                Some(json!({"categories": ["empty_directory"], "auto_clean": ["empty_directory"]})),
+            )
+            .await?;
+        assert_eq!(fixture.page(&only_empty.id, "").await?.total, 0);
+        assert!(fixture.root.join(&empty).is_dir());
+        let operation = fixture
+            .start_operation(&job.id, &[(&group.entry.id, Some(&image.id))])
+            .await?;
+        assert_eq!(operation.cleaned, 1);
+        assert!(!fixture.root.join(&image.path).exists());
+        assert!(fixture.root.join(empty).is_dir());
+        assert!(fixture.root.join(album).join("receipt.txt").is_file());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_confirmed_members_under_an_existing_album_keep_their_scope() -> Result<()> {
+    let fixture = Fixture::with_timeouts(Duration::from_secs(2), 0).await?;
+    let scope = "Top/Chosen/ordinary";
+    let clutter = "Top/Chosen/ordinary/.DS_Store";
+    let lyric = "Top/Chosen/ordinary/stale.lrc";
+    let cover = "Top/Chosen/cover.jpg";
+    let receipt = "Top/Chosen/receipt.txt";
+    for path in [cover, receipt, clutter, lyric] {
+        fixture.write(path, b"content")?;
+    }
+    let job = fixture
+        .cleanup(
+            scope,
+            Some(json!({"auto_clean": ["system_clutter", "orphan_lyrics"]})),
+        )
+        .await?;
+    let page = fixture.page(&job.id, "").await?;
+    assert_eq!((page.total, page.summary.cleaned_automatically), (1, 0));
+    let group = candidate(&page, scope);
+    assert_eq!(group.status, CleanupStatus::NeedsConfirmation);
+    assert!(!group.entry.selectable);
+    assert!(group.findings.iter().any(|finding| {
+        finding.kind == CleanupFindingKind::ProtectedDirectory && finding.path == "Top/Chosen"
+    }));
+    let members = fixture.members(&job.id, &group.entry.id, "").await?;
+    assert_eq!(members.total, 2);
+    for path in [clutter, lyric] {
+        let entry = member(&members, path);
+        assert!(entry.selectable);
+        let freed = allocated(&fixture.root.join(path))?;
+        let operation = fixture
+            .start_operation(&job.id, &[(&group.entry.id, Some(&entry.id))])
+            .await?;
+        assert_eq!((operation.cleaned, operation.invalidated), (1, 0));
+        assert_eq!(operation.freed_bytes, freed);
+        assert!(!fixture.root.join(path).exists());
+        assert!(fixture.root.join(scope).is_dir());
+        for kept in [cover, receipt] {
+            assert_eq!(fs::read(fixture.root.join(kept))?, b"content");
+        }
+        if path == clutter {
+            let (status, body) = fixture
+                .preview(&job.id, &group.entry.id, Some(&member(&members, lyric).id))
+                .await?;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body["text"], "content");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_confirmed_member_rejects_changed_or_new_ancestor_evidence() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let scope = "Top/Chosen/Folder/ordinary";
+    let lyric = "Top/Chosen/Folder/ordinary/stale.lrc";
+    fixture.write(lyric, b"content")?;
+    fixture.write("Top/Chosen/cover.jpg", b"original")?;
+    for (changed, reason) in [
+        (
+            "Top/Chosen/Folder/ordinary/new.txt",
+            CleanupReason::NewContents,
+        ),
+        ("Top/Chosen/cover.jpg", CleanupReason::Protected),
+        ("Top/Chosen/Folder/cover.jpg", CleanupReason::Protected),
+        ("Top/cover.jpg", CleanupReason::Protected),
+    ] {
+        let job = fixture.cleanup(scope, None).await?;
+        let page = fixture.page(&job.id, "").await?;
+        let group = candidate(&page, scope);
+        let members = fixture.members(&job.id, &group.entry.id, "").await?;
+        let entry = member(&members, lyric);
+        fixture.write(changed, b"new cover")?;
+        let operation = fixture
+            .start_operation(&job.id, &[(&group.entry.id, Some(&entry.id))])
+            .await?;
+        assert_eq!((operation.invalidated, operation.freed_bytes), (1, 0));
+        let after = fixture.members(&job.id, &group.entry.id, "").await?;
+        let result = member(&after, lyric).result.as_ref().context("rejection")?;
+        assert_eq!(result.reason, Some(reason), "{changed}");
+        assert_eq!(fs::read(fixture.root.join(changed))?, b"new cover");
+        assert_eq!(fs::read(fixture.root.join(lyric))?, b"content");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_manual_groups_and_members_recheck_new_outer_protection() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    let outer = "Cross/Outer";
+    fixture.write("Cross/Outer/Inner/disc.cue", CUE)?;
+    fixture.write("Cross/Outer/Inner/cover.png", &png_bytes()?)?;
+    fixture.write("Cross/Outer/Other/rip.log", b"Exact Audio Copy V1.6\n")?;
+    fixture.dir("Cross/Outer/Empty")?;
+    let job = fixture.cleanup(outer, None).await?;
+    let page = fixture.page(&job.id, "").await?;
+    let inner = candidate(&page, "Cross/Outer/Inner");
+    let empty = candidate(&page, "Cross/Outer/Empty");
+    let other = candidate(&page, "Cross/Outer/Other");
+    let members = fixture.members(&job.id, &other.entry.id, "").await?;
+    let log = member(&members, "Cross/Outer/Other/rip.log");
+    fixture.write("Cross/Outer/cover.png", &png_bytes()?)?;
+    fixture.write("Cross/Outer/receipt.txt", b"receipt")?;
+    let before = tree_snapshot(&fixture.root)?;
+    let operation = fixture
+        .start_operation(
+            &job.id,
+            &[
+                (&inner.entry.id, None),
+                (&empty.entry.id, None),
+                (&other.entry.id, Some(&log.id)),
+            ],
+        )
+        .await?;
+    assert_eq!((operation.invalidated, operation.freed_bytes), (3, 0));
+    let invalidated = fixture.page(&job.id, "reason=protected").await?;
+    assert_eq!(invalidated.total, 3);
+    let members = fixture.members(&job.id, &other.entry.id, "").await?;
+    for entry in [
+        &candidate(&invalidated, &inner.entry.path).entry,
+        &candidate(&invalidated, &empty.entry.path).entry,
+        member(&members, &log.path),
+    ] {
+        let result = entry.result.as_ref().context("missing rejection")?;
+        assert_eq!(result.reason, Some(CleanupReason::Protected));
+        assert_eq!(result.detail.as_deref(), Some(outer));
+    }
+    assert_eq!(tree_snapshot(&fixture.root)?, before);
+
+    fixture.write("Cross/notes.txt", b"unrelated notes")?;
+    let fresh = fixture.cleanup("Cross", None).await?;
+    let page = fixture.page(&fresh.id, "").await?;
+    assert_eq!(page.total, 1);
+    let group = candidate(&page, outer);
+    assert_eq!(group.status, CleanupStatus::NeedsConfirmation);
+    assert_eq!(group.member_count, 8);
+    let authorized = fixture
+        .start_operation(&fresh.id, &[(&group.entry.id, None)])
+        .await?;
+    assert_eq!(authorized.cleaned, 1, "{authorized:?}");
+    assert!(!fixture.root.join(outer).exists());
+    assert_eq!(
+        fs::read(fixture.root.join("Cross/notes.txt"))?,
+        b"unrelated notes"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_automatic_group_rechecks_ancestors_after_scan_wait() -> Result<()> {
+    let fixture = Fixture::with_timeouts(Duration::from_secs(10), 0).await?;
+    let album = "Auto/Parent/Inner";
+    fixture.write("Auto/Parent/Inner/rip.log", b"Exact Audio Copy V1.6\n")?;
+    fixture.write("Auto/Parent/Inner/cover.jpg", &[1; 4096])?;
+    fixture.write("Auto/Block.lrc", ACTUAL_LYRIC.as_bytes())?;
+    let locked = fs::File::open(fixture.root.join("Auto/Block.lrc"))?;
+    rustix::fs::flock(
+        &locked,
+        rustix::fs::FlockOperation::NonBlockingLockExclusive,
+    )?;
+    let (status, submitted) = fixture
+        .request(
+            Method::POST,
+            "/api/jobs",
+            Some(json!({
+                "kind": "cleanup_scan",
+                "directory": "Auto",
+                "cleanup_scan": {
+                    "categories": ["orphan_lyrics", "orphan_album_attachments"],
+                    "auto_clean": ["orphan_album_attachments"]
+                }
+            })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let job: Job = serde_json::from_value(submitted)?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let page = fixture.page(&job.id, "status=pending").await?;
+            if page
+                .items
+                .iter()
+                .any(|item| item.entry.path == album && item.member_count == 2)
+            {
+                return anyhow::Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await??;
+    fixture.write("Auto/Parent/cover.png", &png_bytes()?)?;
+    fixture.write("Auto/Parent/receipt.txt", b"receipt")?;
+    let before = tree_snapshot(&fixture.root)?;
+    drop(locked);
+    fixture.finish(&job.id).await?;
+    let page = fixture.page(&job.id, "").await?;
+    let group = candidate(&page, album);
+    assert_eq!(group.status, CleanupStatus::Invalidated);
+    let result = group.entry.result.as_ref().context("automatic result")?;
+    assert_eq!(result.trigger, CleanupTrigger::Automatic);
+    assert_eq!(result.reason, Some(CleanupReason::Protected));
+    assert_eq!(result.freed_bytes, Some(0));
+    assert_eq!(tree_snapshot(&fixture.root)?, before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_large_selection_limits_only_external_ancestor_context() -> Result<()> {
+    let fixture = Fixture::with_timeouts(Duration::from_secs(2), 0).await?;
+    let lyrics = json!({"categories": ["orphan_lyrics"]});
+    fixture.write("Scale/Part/nested.lrc", b"nested")?;
+    let narrow = fixture.cleanup("Scale/Part", Some(lyrics.clone())).await?;
+    let narrow_page = fixture.page(&narrow.id, "").await?;
+    let nested = candidate(&narrow_page, "Scale/Part/nested.lrc");
+    for index in 0..2050 {
+        fixture.write(&format!("Scale/{index}.bin"), b"")?;
+    }
+    fixture.write("Scale/single.lrc", b"content")?;
+    let wide = fixture.cleanup("Scale", Some(lyrics.clone())).await?;
+    let page = fixture.page(&wide.id, "").await?;
+    let single = candidate(&page, "Scale/single.lrc");
+    let manual = fixture
+        .start_operation(&wide.id, &[(&single.entry.id, None)])
+        .await?;
+    assert_eq!(manual.cleaned, 1, "{manual:?}");
+    assert!(!fixture.root.join(&single.entry.path).exists());
+    let outside = fixture
+        .start_operation(&narrow.id, &[(&nested.entry.id, None)])
+        .await?;
+    assert_eq!(outside.invalidated, 1, "{outside:?}");
+    assert_eq!(fixture.page(&narrow.id, "reason=protected").await?.total, 1);
+    assert!(fixture.root.join(&nested.entry.path).is_file());
+
+    fixture.write("Scale/second.lrc", b"second")?;
+    let automatic = fixture
+        .cleanup(
+            "Scale",
+            Some(json!({"categories": ["orphan_lyrics"], "auto_clean": ["orphan_lyrics"]})),
+        )
+        .await?;
+    let page = fixture.page(&automatic.id, "").await?;
+    assert_eq!(page.summary.cleaned_automatically, 2, "{:?}", page.items);
+    assert!(!fixture.root.join(&nested.entry.path).exists());
+    assert!(!fixture.root.join("Scale/second.lrc").exists());
+    fixture.write("Scale/last.lrc", b"last")?;
+    let later = fixture.cleanup("Scale", Some(lyrics)).await?;
+    let page = fixture.page(&later.id, "").await?;
+    let last = candidate(&page, "Scale/last.lrc");
+    fixture.write("Scale/cover.png", &png_bytes()?)?;
+    let protected = fixture
+        .start_operation(&later.id, &[(&last.entry.id, None)])
+        .await?;
+    assert_eq!(protected.invalidated, 1);
+    assert_eq!(fixture.page(&later.id, "reason=protected").await?.total, 1);
+    assert_eq!(fs::read(fixture.root.join(&last.entry.path))?, b"last");
+    Ok(())
+}
+
+#[tokio::test]
 async fn cleanup_manual_revalidation_invalidates_new_contents_association_and_restored_links()
 -> Result<()> {
     let f = Fixture::new().await?;

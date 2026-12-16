@@ -1,4 +1,3 @@
-import type { Api } from '../../../api/client';
 import type { components } from '../../../api/schema';
 import type { FileRecord, Job, RefinementPreview, RefinementRequest } from '../../../api/types';
 
@@ -43,9 +42,6 @@ export interface EditorApi {
   searchReleases(query: { source: Catalog; q: string; kind: SearchKind }, signal?: AbortSignal): Promise<ReleaseSummary[]>;
   getRelease(source: Catalog, id: string, preferCache: boolean, signal?: AbortSignal): Promise<EditorRelease>;
 }
-
-/** Compile-time proof that the shared client provides everything the editor calls. */
-export const clientProvidesEditorApi = (api: Api): EditorApi => api;
 
 /** What the parent shell passes to every editor mode. */
 export interface EditorCallbacks {

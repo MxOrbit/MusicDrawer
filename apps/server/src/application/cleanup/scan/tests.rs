@@ -982,26 +982,37 @@ fn automatic_empty_ancestors_require_every_exact_child_to_be_authorized() -> Res
 
 #[test]
 fn live_album_probe_detects_a_newly_protected_ancestor() -> Result<()> {
+    use crate::{application::queued, domain::jobs::JobKind};
+
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
     fs::create_dir_all(root.join("album/ordinary"))?;
     fs::write(root.join("album/ordinary/.DS_Store"), b"clutter")?;
     let evidence = RecoveryEvidence::default();
     let path = "album/ordinary/.DS_Store";
-    let ignores: super::IgnorePath = std::sync::Arc::new(|_| false);
-    assert_eq!(
-        super::protected_album_now(&root, path, &evidence, ignores.clone(), None, || Ok(()))?,
-        None
-    );
+    let job =
+        queued(JobKind::CleanupScan, "album".into())?.with_file_event(FileScope::Tree, &["album"]);
+    let inspect = || {
+        protected_album_now(
+            &root,
+            &AlbumScope {
+                directory: job.directory.clone(),
+                event_directories: Some((
+                    FileScope::Tree,
+                    Arc::new(job.automation_directory_ignore()),
+                )),
+                confirmed: None,
+            },
+            path,
+            &evidence,
+            super::super::cleanup_ignore(&job, Arc::new(root.clone())),
+            None,
+        )
+    };
+    assert_eq!(inspect()?, None);
     fs::write(root.join("album/cover.jpg"), b"cover")?;
-    assert_eq!(
-        super::protected_album_now(&root, path, &evidence, ignores.clone(), None, || Ok(()))?,
-        Some("album".into())
-    );
+    assert_eq!(inspect()?, Some("album".into()));
     fs::write(root.join("album/single.flac"), b"audio entry")?;
-    assert_eq!(
-        super::protected_album_now(&root, path, &evidence, ignores, None, || Ok(()))?,
-        None
-    );
+    assert_eq!(inspect()?, None);
     Ok(())
 }

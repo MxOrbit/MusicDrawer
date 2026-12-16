@@ -14,7 +14,7 @@ use crate::domain::{
 use crate::infrastructure::{discovery::ReadChanged, filesystem::image_quality};
 
 mod metadata;
-pub(crate) use metadata::DescriptiveField;
+pub(crate) use metadata::{DescriptiveField, LinkMetadata};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Patch {

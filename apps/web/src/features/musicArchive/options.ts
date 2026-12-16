@@ -364,7 +364,3 @@ export function preview(rule: Paths | AlbumPaths) {
   const parent = inPlace || rule.destination === '' ? '' : `${rule.destination}/`;
   return { path: `/${parent}${relative}.flac`, skipped: false };
 }
-
-export function examplePath(rule: Paths | AlbumPaths) {
-  return preview(rule).path;
-}

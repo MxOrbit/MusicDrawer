@@ -54,6 +54,29 @@ async fn observe(
         .context("active inventory observation")
 }
 
+async fn targets_for_input(
+    store: &Store,
+    root: &str,
+    scope: &str,
+    input_id: &str,
+) -> Result<Vec<ArchiveScopeTarget>> {
+    let mut targets = Vec::<ArchiveScopeTarget>::new();
+    loop {
+        let after = targets
+            .last()
+            .map(|row| (row.input.file.id.as_str(), row.slot.as_str()));
+        let page = store
+            .archive_scope_target_page(root, scope, after, 1)
+            .await?;
+        if page.is_empty() {
+            break;
+        }
+        targets.extend(page);
+    }
+    targets.retain(|row| row.input.file.id == input_id);
+    Ok(targets)
+}
+
 async fn retire(store: &Store, input: &InventoryInput) -> Result<()> {
     store
         .observe_file(
@@ -164,9 +187,7 @@ pub(super) async fn contract(url: &str, store: &Store, fixture: &mut Fixture) ->
         [target.clone()],
     );
     assert_eq!(
-        reopened
-            .archive_scope_targets(ROOT, "rule-b", &input.file.id)
-            .await?,
+        targets_for_input(&reopened, ROOT, "rule-b", &input.file.id).await?,
         [target.clone()],
     );
     assert!(
@@ -207,9 +228,7 @@ pub(super) async fn contract(url: &str, store: &Store, fixture: &mut Fixture) ->
     assert_eq!(edited_input.file.id, input.file.id);
     assert_eq!(edited_copy.file.id, copy.file.id);
     assert_eq!(
-        store
-            .archive_scope_targets(ROOT, "rule-a", &input.file.id)
-            .await?,
+        targets_for_input(store, ROOT, "rule-a", &input.file.id).await?,
         [alias.clone(), target.clone()],
     );
     assert_eq!(
@@ -261,9 +280,7 @@ pub(super) async fn contract(url: &str, store: &Store, fixture: &mut Fixture) ->
             .await?
     );
     assert_eq!(
-        store
-            .archive_scope_targets(ROOT, "rule-a", &input.file.id)
-            .await?,
+        targets_for_input(store, ROOT, "rule-a", &input.file.id).await?,
         [alias.clone(), target.clone()],
     );
 
@@ -293,9 +310,7 @@ pub(super) async fn contract(url: &str, store: &Store, fixture: &mut Fixture) ->
         .await?
         .context("moved inventory")?;
     assert_eq!(
-        store
-            .archive_scope_targets(ROOT, "rule-a", &input.file.id)
-            .await?,
+        targets_for_input(store, ROOT, "rule-a", &input.file.id).await?,
         std::slice::from_ref(&alias),
     );
     let in_place = ArchiveScopeTarget {
@@ -338,14 +353,12 @@ pub(super) async fn contract(url: &str, store: &Store, fixture: &mut Fixture) ->
     let replacement = observe(store, ROOT, SOURCE, "replacement", "new").await?;
     assert_ne!(replacement.file.id, input.file.id);
     assert!(
-        store
-            .archive_scope_targets(ROOT, "rule-a", &input.file.id)
+        targets_for_input(store, ROOT, "rule-a", &input.file.id)
             .await?
             .is_empty()
     );
     assert!(
-        store
-            .archive_scope_targets(ROOT, "rule-a", &replacement.file.id)
+        targets_for_input(store, ROOT, "rule-a", &replacement.file.id)
             .await?
             .is_empty()
     );
@@ -551,9 +564,7 @@ async fn partial_copy_loss(store: &Store, fixture: &mut Fixture) -> Result<()> {
         )
         .await?;
     assert_changed().await?;
-    let live = store
-        .archive_scope_targets(ROOT, SCOPE, &input.file.id)
-        .await?;
+    let live = targets_for_input(store, ROOT, SCOPE, &input.file.id).await?;
     assert_eq!(live.len(), 1);
     assert_eq!(live[0].target_file.as_ref(), Some(&first.file));
     assert!(
@@ -839,9 +850,7 @@ async fn outgoing_changes(store: &Store) -> Result<()> {
             .is_empty()
     );
     assert_eq!(
-        store
-            .archive_scope_targets(ROOT, SCOPE, &incoming.input.file.id)
-            .await?,
+        targets_for_input(store, ROOT, SCOPE, &incoming.input.file.id).await?,
         [incoming],
     );
 

@@ -57,4 +57,3 @@ export function useCancelCleanupOperation(jobId: string, id: string, fromQueue =
   const states = useMutationState({ filters: { mutationKey, exact: true }, select: ({ state }) => state.status });
   return { ...cancel, pending: states.includes('pending'), requested: states.includes('success') };
 }
-

@@ -161,6 +161,7 @@ async fn confirmed_run_cancel_preserves_completed_steps_and_restarts_only_the_in
         .await?;
     let cancelled = f.finished(&run, JobStatus::Cancelled).await?;
     assert_eq!(cancelled.recovery, Some(JobRecovery::Restart));
+    assert!(cancelled.can_resume);
     let stopped = summary(&f, &run).await?;
     assert_eq!(stopped.steps[0].job.status, JobStatus::Completed);
     assert!(stopped.steps[1].cancelled_with_run);
@@ -320,6 +321,78 @@ async fn a_stale_step_preview_does_not_cancel_the_new_step_and_step_cancel_keeps
 }
 
 #[tokio::test]
+async fn file_failures_survive_step_cancellation_but_run_cancellation_takes_priority() -> Result<()>
+{
+    for (scope, with_success, expected) in [
+        ("step", true, JobStatus::PartiallyFailed),
+        ("step", false, JobStatus::Failed),
+        ("run", true, JobStatus::Cancelled),
+    ] {
+        let fixture = Fixture::new(Search::Pause).await?;
+        fixture.wav("Inbox/locked.wav", TITLE, None, None)?;
+        let lock = lock_audio(&fixture.root.join("Inbox/locked.wav"))?;
+        let bad = fixture.root.join("Inbox/bad.wav");
+        std::fs::write(&bad, b"synthetic malformed audio")?;
+        let next = if with_success {
+            fixture.wav("Inbox/ok.wav", TITLE, None, None)?;
+            "Inbox"
+        } else {
+            std::fs::create_dir(fixture.root.join("Empty"))?;
+            "Empty"
+        };
+        let run = fixture
+            .submit_steps(
+                "",
+                vec![
+                    step("first", "scan", "Inbox", Value::Null)?,
+                    step("second", "scan", next, Value::Null)?,
+                ],
+            )
+            .await?;
+        eventually("the first scan records its unlocked files", || async {
+            let state = summary(&fixture, &run).await?;
+            let first = &state.steps[0].job;
+            Ok((first.failed == 1 && first.updated == i64::from(with_success)).then_some(()))
+        })
+        .await?;
+        std::fs::remove_file(bad)?;
+        let preview: CancelPreview = fixture
+            .get(&format!(
+                "/api/jobs/{}/cancel-preview?scope={scope}",
+                run.id
+            ))
+            .await?;
+        assert_eq!(preview.recovery, JobRecovery::Restart);
+        fixture
+            .post::<Job>(
+                &format!("/api/jobs/{}/cancel", run.id),
+                json!({"scope":scope, "confirmation":preview}),
+                StatusCode::ACCEPTED,
+            )
+            .await?;
+        flock(lock, FlockOperation::Unlock)?;
+        fixture.finished(&run, expected).await?;
+        let state = summary(&fixture, &run).await?;
+        let first = &state.steps[0];
+        assert_eq!(first.job.status, JobStatus::Cancelled);
+        assert_eq!(first.job.failed, 1);
+        assert_eq!(first.cancelled_with_run, scope == "run");
+        assert_eq!(first.job.recovery, Some(JobRecovery::Restart));
+        assert!(first.job.can_resume);
+        let second = &state.steps[1];
+        if scope == "run" {
+            assert_eq!(second.job.status, JobStatus::Queued);
+            assert!(second.attempts.is_empty());
+        } else {
+            assert_eq!(second.job.status, JobStatus::Completed);
+            assert_eq!(second.job.failed, 0);
+            assert_eq!(second.job.updated + second.job.unchanged > 0, with_success);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn cancelling_a_step_keeps_its_scope_until_an_applied_move_is_recorded() -> Result<()> {
     let f = Fixture::new(Search::Pause).await?;
     let run = archive_with_pending_receipt(&f).await?;
@@ -426,6 +499,7 @@ fn unreadable_published_receipt_after_restart_keeps_the_step_interrupted_and_its
         let f = Fixture::open(temp, Search::Pause).await?;
         let interrupted = f.finished(&run, JobStatus::Interrupted).await?;
         assert_eq!(interrupted.recovery, Some(JobRecovery::Unavailable));
+        assert!(!interrupted.can_resume);
         assert!(
             interrupted
                 .failure

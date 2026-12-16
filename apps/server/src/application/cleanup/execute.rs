@@ -205,9 +205,8 @@ impl Application {
             ));
         }
 
-        let options = job.cleanup_scan.as_ref();
         ensure!(
-            library_delete || options.is_some(),
+            library_delete || job.cleanup_scan.is_some(),
             "cleanup scan lacks options"
         );
         let plan = if cancel_only {
@@ -216,7 +215,7 @@ impl Application {
             match Plan::build(
                 scope,
                 target,
-                options,
+                job,
                 trigger,
                 self.cleanup_grace_ms,
                 library_delete,

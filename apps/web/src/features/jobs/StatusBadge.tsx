@@ -13,13 +13,6 @@ const JOB_STATUS_COLORS: Record<JobStatus, string> = {
   cancelled: 'gray',
 };
 
-const ITEM_STATUS_COLORS: Record<ItemStatus, string> = {
-  updated: 'green',
-  unchanged: 'gray',
-  skipped: 'yellow',
-  failed: 'red',
-};
-
 export function StatusBadge({ status }: { status: JobStatus }) {
   const { t } = useTranslation();
   return (
@@ -37,14 +30,4 @@ export function itemStatusLabelKey(kind: JobKind, status: ItemStatus): string {
     return 'deleted';
   }
   return status;
-}
-
-export function ItemStatusBadge({ status, kind }: { status: ItemStatus; kind: JobKind }) {
-  const { t } = useTranslation();
-  const labelKey = itemStatusLabelKey(kind, status);
-  return (
-    <Badge variant="light" color={ITEM_STATUS_COLORS[status]} size="sm">
-      {t(`itemStatus.${labelKey}`)}
-    </Badge>
-  );
 }

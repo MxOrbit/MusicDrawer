@@ -242,7 +242,12 @@ async fn first_imports_publish_to_their_closest_enabled_owner_once() -> Result<(
     assert!(store.finish_scan(&repeated, &publication).await?);
     let cancelled = scan(&store).await?;
     observe(&store, &cancelled, "cancelled.flac").await?;
-    assert!(store.request_cancel(&cancelled.id).await?);
+    assert!(
+        store
+            .cancel_confirmed(&cancelled.id, &Default::default())
+            .await?
+            .is_some()
+    );
     assert!(
         store
             .finish_scan(&cancelled, &ScanPublication::default())
@@ -252,7 +257,7 @@ async fn first_imports_publish_to_their_closest_enabled_owner_once() -> Result<(
         store.snapshot(&cancelled.id).await?.unwrap().status,
         JobStatus::Cancelled
     );
-    assert_eq!(store.pending_ids().await?.len(), 3);
+    assert_eq!(store.admission_queue().await?.len(), 3);
     assert_eq!(store.imported_source_page(ROOT, "", "", 10).await?.len(), 4);
     Ok(())
 }
@@ -304,7 +309,7 @@ async fn stale_sources_and_rules_leave_first_import_and_queue_unpublished() -> R
         store.snapshot(&scan.id).await?.unwrap().status,
         JobStatus::Running
     );
-    assert_eq!(store.pending_ids().await?, std::slice::from_ref(&scan.id));
+    assert!(matches!(store.admission_queue().await?.as_slice(), [only] if only.job.id == scan.id));
     assert!(
         store
             .imported_source_page(ROOT, "", "", 10)
@@ -323,7 +328,7 @@ async fn stale_sources_and_rules_leave_first_import_and_queue_unpublished() -> R
     .execute(pool)
     .await?;
     assert!(store.finish_scan(&scan, &current).await.is_err());
-    assert_eq!(store.pending_ids().await?, std::slice::from_ref(&scan.id));
+    assert!(matches!(store.admission_queue().await?.as_slice(), [only] if only.job.id == scan.id));
     assert!(
         store
             .imported_source_page(ROOT, "", "", 10)
@@ -336,7 +341,7 @@ async fn stale_sources_and_rules_leave_first_import_and_queue_unpublished() -> R
     assert!(store.finish_scan(&scan, &current).await?);
     let (run, steps) = &current.batches[0];
     assert_eq!(steps.len(), 1);
-    assert_eq!(store.pending_ids().await?, std::slice::from_ref(&run.id));
+    assert!(matches!(store.admission_queue().await?.as_slice(), [only] if only.job.id == run.id));
     assert_eq!(selected(&store, run).await?, ["song.flac"]);
     Ok(())
 }
@@ -405,7 +410,7 @@ async fn listener_scan_adds_inputs_to_pending_steps_and_keeps_the_original_bindi
             .await?
     );
     assert_eq!(selected(&store, &before).await?.len(), 5);
-    assert_eq!(store.pending_ids().await?, std::slice::from_ref(&run.id));
+    assert!(matches!(store.admission_queue().await?.as_slice(), [only] if only.job.id == run.id));
     let expected: Vec<_> = (0..20).map(|index| format!("{index:02}.flac")).collect();
     for step in &steps[2..] {
         assert_eq!(selected(&store, &step.job).await?, expected);

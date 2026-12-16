@@ -388,7 +388,7 @@ describe('why a job result came out as it did', () => {
     expect(before(diagnostics, failure)).toBe(true);
   });
 
-  it('says nothing was recorded for a failure or a tagging result, and stays quiet for an ordinary success', async () => {
+  it('stays quiet for a successful archive without diagnostics', async () => {
     const user = userEvent.setup();
     const success: Partial<FileResult> = { status: 'updated', reason: null, missing: [], path: file.path, actual_path: file.path };
     renderApp('/jobs/job-1', {
@@ -399,7 +399,7 @@ describe('why a job result came out as it did', () => {
     const panel = await openRow(user, 'View a.flac');
     await panel.findByText('Intro');
     await waitFor(() => expect(panel.queryByRole('status', { name: 'Loading details' })).not.toBeInTheDocument());
-    expect(panel.queryByText('No further details were recorded for this result.')).not.toBeInTheDocument();
+    expect(panel.queryByText(/No cause was recorded/)).not.toBeInTheDocument();
   });
 
   it('stays quiet for a tagging result that succeeded with nothing recorded', async () => {
@@ -414,7 +414,6 @@ describe('why a job result came out as it did', () => {
     await panel.findByText('Intro');
     await waitFor(() => expect(panel.queryByRole('status', { name: 'Loading details' })).not.toBeInTheDocument());
     expect(panel.queryByText(/No cause was recorded/)).not.toBeInTheDocument();
-    expect(panel.queryByText(/No further details/)).not.toBeInTheDocument();
   });
 
   it('shows the empty note for a failed result', async () => {

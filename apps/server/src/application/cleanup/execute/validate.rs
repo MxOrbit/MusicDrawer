@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use anyhow::{Result, ensure};
@@ -22,10 +23,11 @@ use crate::{
         admission::normalized_path,
         cleanup::{
             CleanupCategory::{self, *},
-            CleanupEntryKind, CleanupMember, CleanupOptions, CleanupOutcome,
+            CleanupEntryKind, CleanupFindingKind, CleanupMember, CleanupOutcome,
             CleanupReason::*,
             CleanupStatus, CleanupTrigger, CleanupWork,
         },
+        jobs::Job,
         music_unit::{is_lyric, stem, stem_key},
     },
     infrastructure::{
@@ -87,7 +89,7 @@ pub(super) struct Plan {
     pub edit: bool,
     pub dependencies: Vec<CleanupDependency>,
     artifact: bool,
-    direct: bool,
+    scope: scan::AlbumScope,
     group: Option<String>,
     categories: Vec<CleanupCategory>,
     trigger: CleanupTrigger,
@@ -100,11 +102,12 @@ impl Plan {
     pub fn build(
         scope: &str,
         target: CleanupWork,
-        options: Option<&CleanupOptions>,
+        job: &Job,
         trigger: CleanupTrigger,
         grace_ms: i64,
         library_delete: bool,
     ) -> Result<Self> {
+        let options = job.cleanup_scan.as_ref();
         let selected = target.entry.entry.path.clone();
         let candidate = &target.candidate;
         let automatic = trigger == CleanupTrigger::Automatic;
@@ -257,7 +260,30 @@ impl Plan {
                 .cmp(&left.matches('/').count())
                 .then_with(|| left.cmp(right))
         });
-        let dependencies = members[&selected].proof.dependencies.clone();
+        let proof = &members[&selected].proof;
+        let dependencies = proof.dependencies.clone();
+        let mut confirmed = None;
+        if !library_delete
+            && !automatic
+            && selected_member
+            && candidate.status == CleanupStatus::NeedsConfirmation
+            && group.as_deref() == Some(scope)
+            && let Some(finding) = candidate.findings.iter().find(|finding| {
+                finding.kind == CleanupFindingKind::ProtectedDirectory
+                    && finding.path != scope
+                    && in_scope(&finding.path, scope)
+            })
+        {
+            let digest = proof
+                .ancestor_digest
+                .as_ref()
+                .filter(|_| finding.detail.is_none())
+                .ok_or_else(|| Rejected::new(Protected, &finding.path))?;
+            confirmed = Some(scan::AlbumProtection {
+                path: finding.path.clone(),
+                digest: digest.clone(),
+            });
+        }
         Ok(Self {
             members,
             present_at_start,
@@ -265,7 +291,14 @@ impl Plan {
             edit,
             dependencies,
             artifact,
-            direct: !selected_member,
+            scope: scan::AlbumScope {
+                directory: scope.to_owned(),
+                event_directories: job.event_scope().map(|scope| {
+                    let filter: IgnorePath = Arc::new(job.automation_directory_ignore());
+                    (scope, filter)
+                }),
+                confirmed,
+            },
             group,
             categories,
             trigger,
@@ -462,17 +495,15 @@ impl Plan {
         {
             self.check_orphan(root, &self.paths[0], None, evidence, ignores)?;
         }
-        if self.direct
-            && !self.library_delete
+        if !self.library_delete
             && !self.edit
-            && self.group.is_none()
             && let Some(album) = scan::protected_album_now(
                 root,
-                &self.paths[0],
+                &self.scope,
+                self.group.as_deref().unwrap_or(&self.paths[0]),
                 evidence,
                 ignores.clone(),
                 workspace,
-                check_cancelled,
             )?
         {
             return Err(Rejected::new(Protected, &album).into());

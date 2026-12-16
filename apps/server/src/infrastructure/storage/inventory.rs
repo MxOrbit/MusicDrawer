@@ -15,7 +15,7 @@ use crate::domain::{
         InventoryChange, InventoryInput, InventoryObservation, JobFile, JobOutcome,
         JobOutcomeCount, ObservationChange, Publish, SelectionReview,
     },
-    jobs::{ItemStatus, Job, JobItem, PreferenceUpdate},
+    jobs::{ItemStatus, Job, JobItem},
     media::{Media, MediaCache},
     organization::AlbumTags,
 };
@@ -1168,36 +1168,12 @@ impl Store {
         })
     }
 
-    pub async fn record_observation(
-        &self,
-        root: &str,
-        job_id: &str,
-        observation: &InventoryObservation,
-        item: &JobItem,
-        scan: bool,
-    ) -> Result<Publish> {
-        self.record_inventory_result(root, job_id, observation, item, scan)
-            .await
-    }
-
     pub async fn record_scan_observation(
         &self,
         root: &str,
         job_id: &str,
         observation: &InventoryObservation,
         item: &JobItem,
-    ) -> Result<Publish> {
-        self.record_inventory_result(root, job_id, observation, item, true)
-            .await
-    }
-
-    async fn record_inventory_result(
-        &self,
-        root: &str,
-        job_id: &str,
-        observation: &InventoryObservation,
-        item: &JobItem,
-        scan: bool,
     ) -> Result<Publish> {
         with_inventory_write!(&self.pool, tx, pg, root, {
             let correct_root: bool = sqlx::query_scalar(
@@ -1208,12 +1184,11 @@ impl Store {
             .fetch_one(&mut *tx)
             .await?;
             ensure!(correct_root, "job belongs to a different music root");
-            if scan && scan_observation_pending(&mut tx, root, observation).await? {
+            if scan_observation_pending(&mut tx, root, observation).await? {
                 tx.commit().await?;
                 return Ok(Publish::Stale);
             }
             let receipt = if observation.path.is_empty()
-                && scan
                 && matches!(
                     observation.change,
                     ObservationChange::Unreadable { identity: None }
@@ -1229,27 +1204,23 @@ impl Store {
             } = &receipt
             {
                 let mut item = item.clone();
-                if scan {
-                    item.status = match (&observation.change, change) {
-                        (ObservationChange::Unreadable { .. }, _) => ItemStatus::Failed,
-                        (_, InventoryChange::Unchanged) => ItemStatus::Unchanged,
-                        _ => ItemStatus::Updated,
-                    };
-                }
+                item.status = match (&observation.change, change) {
+                    (ObservationChange::Unreadable { .. }, _) => ItemStatus::Failed,
+                    (_, InventoryChange::Unchanged) => ItemStatus::Unchanged,
+                    _ => ItemStatus::Updated,
+                };
                 write_file_item!(
                     &mut *tx,
                     job_id,
                     &item,
                     file_id.as_deref(),
                     replaced_file_id.as_deref(),
-                    scan.then_some(*change)
+                    Some(*change)
                 );
-                if scan
-                    && matches!(
-                        observation.change,
-                        ObservationChange::Read { .. } | ObservationChange::Move { .. }
-                    )
-                {
+                if matches!(
+                    observation.change,
+                    ObservationChange::Read { .. } | ObservationChange::Move { .. }
+                ) {
                     sqlx::query(
                         "INSERT INTO inventory_scan_entries (job_id, file_id, file_revision)
                          SELECT $1, id, revision FROM inventory_files
@@ -1277,18 +1248,6 @@ impl Store {
                     .fetch_optional(&mut *tx)
                     .await?
                     .unwrap_or(0);
-            tx.commit().await?;
-            Ok(revision)
-        })
-    }
-
-    pub async fn job_revision(&self, job_id: &str) -> Result<i64> {
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
-            let revision = sqlx::query_scalar("SELECT revision FROM jobs WHERE id = $1")
-                .bind(job_id)
-                .fetch_one(&mut *tx)
-                .await?;
             tx.commit().await?;
             Ok(revision)
         })
@@ -1524,19 +1483,26 @@ impl Store {
         })
     }
 
-    /// Freeze the ID and its current path before the job is visible to a worker.
-    pub async fn create_inventory_job(&self, job: &Job, root: &str, ids: &[String]) -> Result<()> {
-        self.create_inventory_job_with_preferences(job, root, ids, PreferenceUpdate::default())
-            .await
-    }
-
-    pub(crate) async fn create_inventory_job_with_preferences(
+    #[cfg(test)]
+    pub(crate) async fn create_inventory_job(
         &self,
         job: &Job,
         root: &str,
         ids: &[String],
-        preferences: PreferenceUpdate,
     ) -> Result<()> {
+        self.create_inventory_job_with_preferences(job, root, ids, super::JobPreferences::default())
+            .await
+    }
+
+    /// Freeze the ID and its current path before the job is visible to a worker.
+    pub async fn create_inventory_job_with_preferences(
+        &self,
+        job: &Job,
+        root: &str,
+        ids: &[String],
+        preferences: impl Into<super::JobPreferences>,
+    ) -> Result<()> {
+        let super::JobPreferences(preferences) = preferences.into();
         with_inventory_write!(&self.pool, tx, pg, root, {
             let (frozen, ids) = resolve_selected_job!(&mut *tx, pg, root, job, ids);
             insert_job!(&mut *tx, &frozen, root);
@@ -1560,7 +1526,8 @@ impl Store {
         })
     }
 
-    pub async fn job_inventory_inputs(
+    #[cfg(test)]
+    pub(crate) async fn job_inventory_inputs(
         &self,
         job_id: &str,
         after: Option<&str>,

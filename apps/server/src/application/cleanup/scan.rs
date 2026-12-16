@@ -42,7 +42,7 @@ use crate::{
         filesystem::{DirectoryId, PinnedDirectory, cleanup::stamp, lyrics, open_directory},
     },
 };
-pub(super) use ancestors::protected_album_now;
+pub(super) use ancestors::{AlbumProtection, AlbumScope, protected_album_now};
 use files::{AlbumEvidence, Layout};
 pub(super) use proof::{CleanupDependency, EntryIdentity, EntryVersion, ScanProof, exact_stamp};
 use tree::{DirectoryEntries, Node, Observation, changed, diagnostic, verify_directory};
@@ -165,12 +165,10 @@ pub(super) fn scan(
         input,
         selected_ancestors: selected.ancestors.clone(),
         protected_roots,
-        selected_layout: layout.is_album_layout(),
         context_remaining: None,
         context_file: false,
         inherited_protection: None,
         own_workspace: None,
-        live_check: false,
         emit,
         check_cancelled,
         busy_since: HashMap::new(),
@@ -204,12 +202,10 @@ struct Scanner<Emit, Cancel> {
     input: ScanInput,
     selected_ancestors: Vec<DirectoryId>,
     protected_roots: Vec<PathBuf>,
-    selected_layout: bool,
     context_remaining: Option<Cell<usize>>,
     context_file: bool,
     inherited_protection: Option<String>,
     own_workspace: Option<String>,
-    live_check: bool,
     emit: Emit,
     check_cancelled: Cancel,
     busy_since: HashMap<String, Instant>,
@@ -360,7 +356,6 @@ where
         // Ordinary child directories do not supply album evidence to their parent.
         let has_audio = listing.children.iter().any(Observation::is_audio_file);
         let album_possible = !observed.path.is_empty()
-            && !(in_selection && self.selected_layout)
             && !layout.is_album_layout()
             && (!node.findings.is_empty()
                 || listing

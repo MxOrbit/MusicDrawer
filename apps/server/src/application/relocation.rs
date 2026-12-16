@@ -660,7 +660,12 @@ mod tests {
             .await?;
         assert_eq!(store.prune_job_history(i64::MAX, 1).await?, 1);
         assert!(store.snapshot(&writer.id).await?.is_none());
-        assert!(store.request_cancel(&consumer.id).await?);
+        assert!(
+            store
+                .cancel_confirmed(&consumer.id, &Default::default())
+                .await?
+                .is_some()
+        );
 
         fs::write(root.join(original), b"unrelated file")?;
         let app = Application::start(root, store, Providers::new()?);

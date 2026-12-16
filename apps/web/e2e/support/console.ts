@@ -3,8 +3,6 @@ import type { ConsoleJobKind } from '../../src/api/types';
 import { jobStatus, type ApiJob } from './jobs.ts';
 import { text } from './text.ts';
 
-export const sidebar = (page: Page) => page.getByRole('complementary', { name: text('nav.label'), exact: true });
-export const folderTree = (page: Page) => page.getByRole('tree', { name: text('folders.label'), exact: true });
 export const queueSection = (page: Page) => page.getByRole('region', { name: text('jobControl.queue'), exact: true });
 export const fileBrowser = (page: Page) => page.getByRole('region', { name: text('fileList.label'), exact: true });
 export const selectionBar = (page: Page) => page.getByRole('region', { name: text('selection.barLabel'), exact: true });
@@ -14,17 +12,6 @@ export const inspector = (page: Page) => page.getByRole('complementary', { name:
 export async function openLibrary(page: Page, directory = '') {
   await page.goto(directory === '' ? '/' : `/?dir=${encodeURIComponent(directory)}`);
   await expect(fileBrowser(page)).toBeVisible();
-}
-
-/** Opens a folder the way a user does, through the sidebar tree. */
-export async function openFolderInTree(page: Page, directory: string) {
-  let path = '';
-  for (const segment of directory.split('/')) {
-    path = path === '' ? segment : `${path}/${segment}`;
-    const link = folderTree(page).locator(`a[title="/${path}"]`);
-    await link.click();
-    await expect(link).toHaveAttribute('aria-current', 'page');
-  }
 }
 
 /** Opens the "Run" menu of the library page and starts an action panel for the current folder. */

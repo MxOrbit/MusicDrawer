@@ -464,6 +464,18 @@ impl Store {
         steps: &[WorkflowStep],
         tick: Option<i64>,
     ) -> Result<bool> {
+        self.enqueue_plan_at(source, &source.config.directory, run, steps, tick)
+            .await
+    }
+
+    pub(crate) async fn enqueue_plan_at(
+        &self,
+        source: &Source,
+        configured_directory: &str,
+        run: &Job,
+        steps: &[WorkflowStep],
+        tick: Option<i64>,
+    ) -> Result<bool> {
         let origin = plan_run_origin(run, steps)?;
         ensure!(
             origin.source_id == source.id
@@ -474,10 +486,17 @@ impl Store {
             "automation run origin does not match its submission"
         );
         with_inventory_write!(&self.pool, tx, pg, &source.root_key, {
-            let Some(config) = source_for_update!(&mut *tx, pg, source) else {
+            let Some(mut config) = source_for_update!(&mut *tx, pg, source) else {
                 tx.commit().await?;
                 return Ok(false);
             };
+            ensure!(
+                config.directory == configured_directory,
+                "automation source directory changed"
+            );
+            if origin.trigger == Trigger::Filesystem {
+                config.directory.clone_from(&source.config.directory);
+            }
             let plan = config
                 .plans
                 .iter()

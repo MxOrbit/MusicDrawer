@@ -272,12 +272,4 @@ describe('the file viewer outside a conflict', () => {
     expect(within(failure).getByRole('button', { name: 'Try again' })).toBeInTheDocument();
     expect(panel.queryByText(/Scan/)).not.toBeInTheDocument();
   });
-
-  it('has no Scan file entry in the Run menu', async () => {
-    const user = userEvent.setup();
-    renderApp('/', { files: [file] });
-    await user.click(await screen.findByRole('button', { name: 'Run' }));
-    await screen.findAllByRole('menuitem', { hidden: true });
-    expect(screen.queryByRole('menuitem', { name: 'Scan file…', hidden: true })).not.toBeInTheDocument();
-  });
 });

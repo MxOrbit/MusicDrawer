@@ -266,16 +266,6 @@ impl Store {
         })
     }
 
-    pub async fn archive_scope_targets(
-        &self,
-        root: &str,
-        scope: &str,
-        input_id: &str,
-    ) -> Result<Vec<ArchiveScopeTarget>> {
-        self.read_archive_scope_targets(root, scope, Some(input_id), None, None)
-            .await
-    }
-
     /// Keyset page ordered by the captured input ID and output slot.
     pub async fn archive_scope_target_page(
         &self,
@@ -284,18 +274,6 @@ impl Store {
         after: Option<(&str, &str)>,
         limit: u32,
     ) -> Result<Vec<ArchiveScopeTarget>> {
-        self.read_archive_scope_targets(root, scope, None, after, Some(limit))
-            .await
-    }
-
-    async fn read_archive_scope_targets(
-        &self,
-        root: &str,
-        scope: &str,
-        input_id: Option<&str>,
-        after: Option<(&str, &str)>,
-        limit: Option<u32>,
-    ) -> Result<Vec<ArchiveScopeTarget>> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             let mut query = QueryBuilder::new(TARGET_COLUMNS);
@@ -303,9 +281,6 @@ impl Store {
                 .push_bind(root)
                 .push(" AND m.scope_key = ")
                 .push_bind(scope);
-            if let Some(input_id) = input_id {
-                query.push(" AND m.input_id = ").push_bind(input_id);
-            }
             if let Some((id, slot)) = after {
                 query
                     .push(" AND (m.input_id, m.slot) > (")
@@ -319,10 +294,8 @@ impl Store {
                 .push(ACTIVE_INPUT)
                 .push(" AND ")
                 .push(ACTIVE_TARGET)
-                .push(" ORDER BY m.input_id, m.slot");
-            if let Some(limit) = limit {
-                query.push(" LIMIT ").push_bind(i64::from(limit));
-            }
+                .push(" ORDER BY m.input_id, m.slot LIMIT ")
+                .push_bind(i64::from(limit));
             let rows: Vec<StoredTarget> = query.build_query_as().fetch_all(&mut *tx).await?;
             tx.commit().await?;
             Ok(rows.into_iter().map(ArchiveScopeTarget::from).collect())

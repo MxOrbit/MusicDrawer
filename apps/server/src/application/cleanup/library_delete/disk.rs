@@ -11,7 +11,7 @@ use super::{DeleteError, DeletionPlan, LibraryDeleteKind as Kind, Track, join, p
 use crate::{
     application::cleanup::{
         recovery::{is_private_staging_path, observe_link},
-        scan::{CleanupDependency, ScanProof},
+        scan::{CleanupDependency, LibraryMount, ScanProof},
     },
     domain::{
         admission::normalized_path,
@@ -20,7 +20,7 @@ use crate::{
     },
     infrastructure::{
         audio::is_music,
-        discovery::{ScanPath, ScanRoot, in_scope},
+        discovery::{ScanPath, ScanRoot, in_scope, valid_segment},
         filesystem::{
             PinnedDirectory, cleanup::stamp, cue, links, lyrics, open_directory, open_parent,
         },
@@ -182,40 +182,22 @@ pub(super) fn capture(
         }
         _ => None,
     };
-    let mut cues = tree
-        .iter()
-        .flat_map(|tree| tree.iter())
-        .filter_map(|(path, entry)| {
-            (entry.kind == Kind::Attachment && is_cue(path)).then_some(path.clone())
-        })
-        .collect::<BTreeSet<_>>();
-    if tree.as_ref().is_some_and(|entries| {
-        entries
-            .iter()
-            .any(|(path, entry)| entry.kind == Kind::Audio && !tracks.contains_key(path))
-    }) {
-        tree = None;
-    }
     if let Some(directory) = &directory {
-        // A CUE can live above the album directory or beside an individual
-        // disc. Its actual FILE references are the association evidence.
-        let cue_parents = tracks
-            .keys()
-            .map(|path| parent(path))
-            .chain([directory.as_str(), parent(directory)])
-            .collect::<BTreeSet<_>>();
-        for folder in cue_parents {
-            cues.extend(cue::discover_directory(root, folder).map_err(changed)?);
-        }
-        for path in cues {
-            let Some(mut snap) = snapshot(root, &path).map_err(changed)? else {
-                return Err(DeleteError::Changed.into());
-            };
+        let mut check = |path: String, mut snap: Snapshot| -> Result<()> {
             let references = cue::capture(root, &path).and_then(|file| file.references());
+            let inside = !directory.is_empty() && in_scope(directory, &path);
+            if !inside
+                && !references
+                    .as_ref()
+                    .is_ok_and(|paths| paths.iter().any(|path| entries.contains_key(path)))
+            {
+                return Ok(());
+            }
             ensure!(
-                snapshot(root, &path)
-                    .map_err(changed)?
-                    .is_some_and(|current| current.proof.version.exact == snap.proof.version.exact),
+                snapshot(root, &path)?.is_some_and(|current| {
+                    current.proof.parents == snap.proof.parents
+                        && current.proof.version.exact == snap.proof.version.exact
+                }),
                 DeleteError::Changed
             );
             match references {
@@ -225,16 +207,28 @@ pub(super) fn capture(
                     snap.requires(&entries, paths.into_iter().collect::<BTreeSet<_>>());
                     companions.insert(path, snap);
                 }
-                references => {
-                    let inside = !directory.is_empty() && in_scope(directory, &path);
-                    let shared = references
-                        .is_ok_and(|paths| paths.iter().any(|path| entries.contains_key(path)));
-                    if inside || shared {
-                        retained.insert(path, Kind::Attachment);
-                    }
+                _ => {
+                    retained.insert(path, Kind::Attachment);
+                }
+            }
+            Ok(())
+        };
+        if let Some(members) = &tree {
+            for (path, entry) in members {
+                if entry.kind == Kind::Attachment && is_cue(path) {
+                    check(path.clone(), entry.clone()).map_err(changed)?;
                 }
             }
         }
+        let covered = tree.as_ref().map(|_| directory.as_str());
+        visit_external_cues(root, covered, check).map_err(changed)?;
+    }
+    if tree.as_ref().is_some_and(|entries| {
+        entries
+            .iter()
+            .any(|(path, entry)| entry.kind == Kind::Audio && !tracks.contains_key(path))
+    }) {
+        tree = None;
     }
     if let Some(members) = &mut tree {
         for (path, member) in members.iter_mut() {
@@ -432,6 +426,86 @@ fn album_tree(
         .keys()
         .all(|path| tree.contains_key(path))
         .then_some(tree))
+}
+
+fn visit_external_cues(
+    root: &Path,
+    covered: Option<&str>,
+    mut visit: impl FnMut(String, Snapshot) -> Result<()>,
+) -> Result<()> {
+    let mount = LibraryMount::open(root)?;
+    let directory = open_directory(root, "")?;
+    let listing = Dir::read_from(&directory)?;
+    let mut stack = vec![(String::new(), directory, listing)];
+    while let Some((folder, directory, listing)) = stack.last_mut() {
+        let Some(entry) = listing.next() else {
+            stack.pop();
+            continue;
+        };
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) if !folder.is_empty() => {
+                tracing::debug!(%folder, %error, "could not finish external CUE search in directory");
+                stack.pop();
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let Ok(name) = entry.file_name().to_str() else {
+            continue;
+        };
+        let kind = entry.file_type();
+        match kind {
+            FileType::Directory | FileType::Unknown => {}
+            FileType::RegularFile if is_cue(name) => {}
+            _ => continue,
+        }
+        if !valid_segment(name) || is_private_staging_path(name) {
+            continue;
+        }
+        let path = join(folder, name);
+        if covered == Some(&path) {
+            continue;
+        }
+        let stat = if kind == FileType::Directory {
+            None
+        } else {
+            match fs::statat(&*directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) => Some(stat),
+                Err(error) => {
+                    tracing::debug!(%path, %error, "could not inspect external CUE candidate");
+                    continue;
+                }
+            }
+        };
+        let kind = stat
+            .as_ref()
+            .map_or(kind, |stat| FileType::from_raw_mode(stat.st_mode));
+        if kind == FileType::Directory {
+            let child = directory.open_child(name.as_ref()).and_then(|child| {
+                if !mount.contains(&child, "", None)? {
+                    return Ok(None);
+                }
+                let listing = Dir::read_from(&child)?;
+                Ok(Some((child, listing)))
+            });
+            match child {
+                Ok(Some((child, listing))) => stack.push((path, child, listing)),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::debug!(%path, %error, "could not search directory for external CUEs");
+                }
+            }
+        } else if kind == FileType::RegularFile
+            && is_cue(name)
+            && let Some(stat) = stat
+            && mount.contains(directory, name, Some(&stat))?
+            && let Some(snap) = Snapshot::capture(&path, directory, &stat)
+        {
+            visit(path, snap)?;
+        }
+    }
+    Ok(())
 }
 
 fn is_cue(path: &str) -> bool {
