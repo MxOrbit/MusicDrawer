@@ -590,6 +590,26 @@ impl ScanRoot {
         Ok((read?, before))
     }
 
+    /// Read tags for candidate matching when the complete audio and lyrics
+    /// observation failed. There is no inventory version for this read.
+    pub(crate) fn read_audio_tags(&self, path: &str, initial: &AudioStamp) -> Result<Media> {
+        use activity::GuardResult;
+        ensure!(self.audio(path)? == *initial, ReadChanged);
+        let guard = match activity::try_guard(&self.root, path, Some(&initial.file))? {
+            GuardResult::Ready(guard) => guard,
+            GuardResult::Busy => return Err(ScanReadBusy.into()),
+            GuardResult::Changed => return Err(ReadChanged.into()),
+        };
+        let read = audio::read_opened(guard.file(), path, None);
+        ensure!(
+            guard.recheck()? && self.audio(path)? == *initial,
+            ReadChanged
+        );
+        let (media, actual) = read?;
+        ensure!(actual == initial.file, ReadChanged);
+        Ok(media)
+    }
+
     pub(crate) fn walk(
         &self,
         directory: &str,

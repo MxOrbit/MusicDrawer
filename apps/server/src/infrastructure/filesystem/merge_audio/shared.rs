@@ -165,12 +165,16 @@ pub(super) fn stage(
             ),
         ));
     }
-    let names = super::Names::read(&directory)?;
-    if !names
-        .lyrics(audio)
+    super::super::lyrics::select(root, intent.source_path(), &directory, &|_| false)?;
+    let names = super::Names::read(&directory)?.lyrics(audio);
+    let mut expected = settings
+        .shared
         .iter()
-        .eq(settings.shared.iter().map(|shared| &shared.name))
-    {
+        .map(|shared| &shared.name)
+        .collect::<Vec<_>>();
+    expected.extend(settings.retained_alias_names(movement));
+    expected.sort_unstable();
+    if !names.iter().eq(expected) {
         return Ok(failure(
             intent.source_path(),
             anyhow!(
@@ -183,6 +187,7 @@ pub(super) fn stage(
         Ok(guards) => guards,
         Err(error) => return Ok(failure(intent.source_path(), error)),
     };
+    let aliases = settings.guard_aliases(root, &intent.0.parent, movement, &[], false)?;
     let mut staged = Vec::with_capacity(guards.len());
     for (shared, guard) in settings.shared.iter().zip(&guards) {
         match copy(&directory, source_parent, shared, guard) {
@@ -202,6 +207,14 @@ pub(super) fn stage(
                     .with_file_error(FileErrorStage::Move, error_message(&error)),
                 ));
             }
+        }
+    }
+    for guard in aliases {
+        if !guard.recheck()? {
+            for (name, _, file) in &staged {
+                remove_open_file(&directory, name, file)?;
+            }
+            return Err(crate::infrastructure::discovery::ReadChanged.into());
         }
     }
     let movement = &mut intent.0.movement;

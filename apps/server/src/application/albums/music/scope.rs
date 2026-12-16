@@ -7,7 +7,10 @@ use std::{
 use anyhow::Result;
 use tokio::task::spawn_blocking;
 
-use super::{Application, Evidence, Input, ItemStatus, Job, JobItem, progress, queue, strict};
+use super::{
+    Application, Evidence, Input, ItemStatus, Job, JobItem, failures::Issue,
+    inputs::compares_copies, progress, queue, strict,
+};
 use crate::{
     application::relocation::freeze_manual_input,
     domain::{
@@ -20,6 +23,7 @@ use crate::{
     },
     infrastructure::{
         discovery::{self, ScanPath, ScanRoot},
+        filesystem::activity::{self, GuardResult},
         storage::ArchiveScopeTarget,
     },
 };
@@ -64,6 +68,61 @@ fn covers_target(options: &MusicArchiveOptions, input: &Input) -> bool {
         None => None,
     };
     root.is_some_and(|root| inside(&input.member.path, root))
+}
+
+// Missing lyrics can leave enough guarded audio evidence to limit which
+// exact mappings are possible. Admission still requires a full observation.
+fn unobserved_audio(
+    root: &Path,
+    options: &MusicArchiveOptions,
+    entry: &Frozen,
+) -> Result<Option<strict::Unobserved>> {
+    let (path, identity, version) = entry;
+    let scan = ScanRoot::open(root)?;
+    let ScanPath::Audio(stamp) = scan.exact(path)? else {
+        return Err(discovery::ReadChanged.into());
+    };
+    anyhow::ensure!(
+        stamp.physical_identity() == *identity,
+        discovery::ReadChanged
+    );
+    if let Some(version) = version {
+        anyhow::ensure!(
+            serde_json::to_string(stamp.file_identity())? == *version,
+            discovery::ReadChanged
+        );
+    }
+    let guard = match activity::try_guard(root, path, Some(stamp.file_identity()))? {
+        GuardResult::Ready(guard) => guard,
+        GuardResult::Busy => return Err(discovery::ScanReadBusy.into()),
+        GuardResult::Changed => return Err(discovery::ReadChanged.into()),
+    };
+    let digest = strict::digest(&guard)?;
+    let tags = scan.read_audio_tags(path, &stamp);
+    anyhow::ensure!(
+        guard.recheck()?
+            && matches!(scan.exact(path)?, ScanPath::Audio(current) if current == stamp),
+        discovery::ReadChanged
+    );
+    let media = match tags {
+        Ok(media) => media,
+        Err(error) => {
+            Issue::read(path, error)?;
+            return Ok(Some(strict::Unobserved::Unknown(Some(digest))));
+        }
+    };
+    let tags = &media.cache.as_ref().expect("native audio tags").albums;
+    Ok(match options.branch(&media, tags) {
+        Some(MusicBranch::Track) => Some(strict::Unobserved::Track(digest)),
+        Some(MusicBranch::Album) => {
+            let releases = crate::domain::organization::release_identities(tags)
+                .into_iter()
+                .filter(ReleaseIdentity::usable)
+                .collect();
+            Some(strict::Unobserved::Album(releases))
+        }
+        None => None,
+    })
 }
 
 // Content equality identifies a candidate, not the intended destination.
@@ -224,9 +283,14 @@ impl Application {
             paths.retain(|path| !completed.contains(path));
         }
         if !targets.is_empty() {
-            let (candidates, target_complete) =
+            let (candidates, mut unobserved) =
                 self.read_target_candidates(job, options, &targets).await?;
             let mut selected = BTreeSet::new();
+            if options.mode == ArchiveMode::Full || options.include_target_extras {
+                // A requested file without tags still belongs to the job.
+                // Comparison and execution will recheck it under its frozen identity.
+                selected.extend(unobserved.iter().map(|entry| entry.0.clone()));
+            }
             if options.mode == ArchiveMode::Scan {
                 let hints = self.unsettled_releases(job, &paths, &inputs).await?;
                 super::peers::enroll(
@@ -239,6 +303,20 @@ impl Application {
                 );
                 // A verified output remains within scope after an in-place edit.
                 // A newly occupied path never inherits that permission.
+                for (path, identity, _) in &unobserved {
+                    if !identity.ends_with(":-")
+                        && rows.iter().any(|row| {
+                            row.slot == "primary"
+                                && row.target_path == *path
+                                && row.input.path == *path
+                                && row.target_file.as_ref() == Some(&row.input.file)
+                                && row.input.file.identity == *identity
+                        })
+                    {
+                        selected.insert(path.clone());
+                        evidence.remove(path);
+                    }
+                }
                 for row in &rows {
                     let Some(target) = candidates.get(&row.target_path) else {
                         continue;
@@ -257,22 +335,29 @@ impl Application {
                         evidence.remove(&row.target_path);
                     }
                 }
-                // A locked or otherwise unreadable member may be a second
-                // identical candidate. Keep the regular output path available,
-                // but only infer new relationships from complete observations.
-                if target_complete && paths.len() == inputs.len() {
-                    let before: BTreeSet<_> = inputs.keys().cloned().collect();
-                    self.select_scanned_targets(
-                        job,
-                        options,
-                        &mut inputs,
-                        &candidates,
-                        &mut selected,
-                        evidence,
-                    )
-                    .await?;
-                    paths.retain(|path| !before.contains(path) || inputs.contains_key(path));
-                }
+                let before: BTreeSet<_> = inputs.keys().cloned().collect();
+                let missing: BTreeSet<_> = paths
+                    .iter()
+                    .filter(|path| !inputs.contains_key(*path))
+                    .map(String::as_str)
+                    .collect();
+                unobserved.extend(
+                    sources
+                        .iter()
+                        .filter(|entry| missing.contains(entry.0.as_str()))
+                        .cloned(),
+                );
+                self.select_scanned_targets(
+                    job,
+                    options,
+                    &mut inputs,
+                    &candidates,
+                    &mut selected,
+                    evidence,
+                    unobserved,
+                )
+                .await?;
+                paths.retain(|path| !before.contains(path) || inputs.contains_key(path));
             }
             if options.mode != ArchiveMode::Scan || options.include_target_extras {
                 selected.extend(candidates.keys().cloned());
@@ -442,14 +527,20 @@ impl Application {
         job: &Job,
         options: &MusicArchiveOptions,
         targets: &[Frozen],
-    ) -> Result<(Inputs, bool)> {
-        let mut complete = true;
+    ) -> Result<(Inputs, Vec<Frozen>)> {
+        let mut unobserved = Vec::new();
         let mut inputs = Inputs::new();
-        for (path, identity, _) in targets {
+        let compare = [MusicBranch::Album, MusicBranch::Track]
+            .into_iter()
+            .any(|branch| compares_copies(options, branch));
+        let reorganize = options.mode == ArchiveMode::Full || options.include_target_extras;
+        for entry @ (path, identity, version) in targets {
             queue::check_cancelled()?;
             let root = self.root.clone();
             let source = path.clone();
-            let (_, cached) = self
+            let expected = identity.clone();
+            let version = version.clone();
+            let (before, cached) = self
                 .store
                 .inventory_read(self.inventory_root_key()?, path)
                 .await?;
@@ -459,12 +550,30 @@ impl Application {
                 let ScanPath::Audio(stamp) = scan.exact(&source)? else {
                     return Err(discovery::ReadChanged.into());
                 };
+                anyhow::ensure!(
+                    stamp.physical_identity() == expected,
+                    discovery::ReadChanged
+                );
+                if let Some(version) = version {
+                    anyhow::ensure!(
+                        serde_json::to_string(stamp.file_identity())? == version,
+                        discovery::ReadChanged
+                    );
+                }
                 let (media, observed) = match scan.read_cached(&source, &stamp, cached.as_ref()) {
                     Err(error) if error.is::<discovery::ScanReadBusy>() => {
-                        let (media, identity) =
-                            crate::infrastructure::audio::read_with_identity(&root, &source)?;
-                        anyhow::ensure!(&identity == stamp.file_identity(), discovery::ReadChanged);
-                        (media, scan.observe(&source, &stamp)?)
+                        // An unguarded read is only a lead for the worker. A
+                        // writer can make the snapshot temporarily unreadable.
+                        let hint = (|| {
+                            let (media, identity) =
+                                crate::infrastructure::audio::read_with_identity(&root, &source)?;
+                            anyhow::ensure!(
+                                &identity == stamp.file_identity(),
+                                discovery::ReadChanged
+                            );
+                            Ok((media, scan.observe(&source, &stamp)?))
+                        })();
+                        hint.map_err(|_: anyhow::Error| error)?
                     }
                     result => result?,
                 };
@@ -473,32 +582,36 @@ impl Application {
             .await?;
             self.telemetry.advance_progress(&job.id, 1);
             let Ok((media, observed, actual)) = read else {
-                complete = false;
-                if options.mode == ArchiveMode::Full || options.include_target_extras {
-                    let error = read.unwrap_err();
-                    let item = JobItem::failed(path.clone(), "read_failed").with_file_error(
-                        FileErrorStage::Read,
-                        crate::application::diagnostics::error_message(&error),
-                    );
-                    self.put_input_item(&job.id, path, item).await?;
+                unobserved.push(entry.clone());
+                let issue = Issue::read(path, read.unwrap_err())?;
+                if reorganize && !compare {
+                    let item = issue.item(path.clone());
+                    if item.reason.as_deref() != Some("external_busy") {
+                        let file = before
+                            .as_ref()
+                            .filter(|file| file.identity == *identity && !identity.ends_with(":-"));
+                        self.put_observed_item(
+                            &job.id,
+                            path,
+                            file.map(|file| file.id.as_str()),
+                            item,
+                        )
+                        .await?;
+                    }
                 }
                 continue;
             };
-            if observed.identity != *identity {
-                complete = false;
-                continue;
-            }
             let input = self
                 .describe_music_input(options, path.clone(), actual, media, observed, None)
                 .await?;
-            let reorganize = options.mode == ArchiveMode::Full || options.include_target_extras;
             if (reorganize && input.branch.is_some()) || covers_target(options, &input) {
                 inputs.insert(path.clone(), Arc::new(input));
             }
         }
-        Ok((inputs, complete))
+        Ok((inputs, unobserved))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn select_scanned_targets(
         &self,
         job: &Job,
@@ -507,6 +620,7 @@ impl Application {
         targets: &Inputs,
         selected: &mut BTreeSet<String>,
         evidence: &mut BTreeMap<String, Evidence>,
+        unobserved: Vec<Frozen>,
     ) -> Result<()> {
         let sources = inputs.clone();
         // Target extras can be routed to the other rule. Only music already
@@ -519,13 +633,46 @@ impl Application {
         let root = self.root.clone();
         let merge = options.albums.as_ref().is_some_and(|a| a.merge_albums);
         let ignored = job.automation_ignore();
+        let scope_rules = options.clone();
         let comparison = {
             let _permit = self.queue.active_slot().await?;
-            queue::interruptible(spawn_blocking(move || {
-                strict::compare_in_scope(&root, &sources, &candidates, merge, &ignored)
+            queue::interruptible(queue::spawn_publication(move || {
+                let mut missing = Vec::new();
+                for entry in unobserved {
+                    match unobserved_audio(&root, &scope_rules, &entry) {
+                        Ok(Some(input)) => missing.push(input),
+                        Ok(None) => {}
+                        Err(error) => {
+                            Issue::read(&entry.0, error)?;
+                            missing.push(strict::Unobserved::Unknown(None));
+                        }
+                    }
+                }
+                strict::compare_in_scope(&root, &sources, &candidates, merge, &ignored, &missing)
             }))
             .await???
         };
+        for (target, issue) in &comparison.failures {
+            let Some(candidate) = targets.get(target) else {
+                continue;
+            };
+            if (!selected.contains(target) && !options.include_target_extras)
+                || candidate
+                    .branch
+                    .is_some_and(|branch| compares_copies(options, branch))
+            {
+                continue;
+            }
+            let item = issue.item(target.clone());
+            if item.reason.as_deref() == Some("external_busy") {
+                // An enrolled target can wait for its writer in the normal worker.
+                continue;
+            }
+            if self.source_archive_candidate_allowed(job, target).await? {
+                self.put_input_item(&job.id, target, item).await?;
+            }
+            evidence.remove(target);
+        }
         let key = progress::scope_key(job, options)?;
         for (source, target) in &comparison.pairs {
             let Some(input) = inputs.get(source) else {
@@ -561,20 +708,29 @@ impl Application {
             let left = input.clone();
             let right = actual.clone();
             let ignored = job.automation_ignore();
-            let stamps = spawn_blocking(move || {
-                [left, right].map(|v| {
+            let stamps = queue::interruptible(queue::spawn_publication(move || {
+                let stamp = |v: Arc<Input>| {
                     strict::stamp_in_scope(
                         &root,
                         &v.member.path,
-                        v.release.as_ref().map(|_| v.album.as_str()),
+                        (v.branch == Some(MusicBranch::Album)).then_some(v.album.as_str()),
                         &ignored,
                     )
-                })
-            })
-            .await?;
-            if !matches!(&stamps[0],Ok(value) if Some(value)==comparison.stamps.get(source))
-                || !matches!(&stamps[1],Ok(value) if Some(value)==comparison.stamps.get(target))
-            {
+                };
+                [stamp(left), stamp(right)]
+            }))
+            .await??;
+            let mut current = true;
+            for (path, stamp) in [source, target].into_iter().zip(stamps) {
+                match stamp {
+                    Ok(value) => current &= Some(&value) == comparison.stamps.get(path),
+                    Err(error) => {
+                        Issue::read(path, error)?;
+                        current = false;
+                    }
+                }
+            }
+            if !current {
                 continue;
             }
             if !self.confirm_pair(job, options, &key, input, actual).await? {
@@ -586,7 +742,10 @@ impl Application {
         }
         if !options.include_target_extras {
             for (target, reason) in comparison.issues {
-                if selected.contains(&target) || comparison.peers.contains_key(&target) {
+                if selected.contains(&target)
+                    || comparison.peers.contains_key(&target)
+                    || comparison.failures.contains_key(&target)
+                {
                     continue;
                 }
                 // Unrelated songs in the destination are outside the run. Only
@@ -674,7 +833,7 @@ impl Application {
         if source.path != *path || source.file.version != input.member.observed.version {
             return Ok(false);
         }
-        let Some(verified) = self
+        let verified = match self
             .read_music_input(
                 job,
                 options,
@@ -683,14 +842,17 @@ impl Application {
                 other.identity.clone(),
                 false,
             )
-            .await?
-        else {
-            return Ok(false);
+            .await
+        {
+            Ok(Some(verified)) => verified,
+            Ok(None) => return Ok(false),
+            Err(error) if error.is::<queue::Deferred>() => return Ok(false),
+            Err(error) => return Err(error),
         };
         if verified.member.observed != other.observed {
             return Ok(false);
         }
-        if !self
+        match self
             .persist_mapping(
                 job,
                 key,
@@ -700,9 +862,16 @@ impl Application {
                 false,
                 input.branch == Some(MusicBranch::Album),
             )
-            .await?
+            .await
         {
-            return Ok(false);
+            Ok(true) => {}
+            Ok(false) => return Ok(false),
+            Err(error) => {
+                // No mapping was accepted. The worker will recheck the
+                // source and preserve any existing destination occupant.
+                Issue::read(path, error)?;
+                return Ok(false);
+            }
         }
         let mut item = JobItem::failed(path.clone(), "archive_already_mapped");
         item.status = ItemStatus::Unchanged;

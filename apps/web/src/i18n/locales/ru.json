@@ -432,6 +432,7 @@
     "archive_copy_moved": "Другая копия перемещена",
     "archive_copy_deleted": "Другая копия удалена безвозвратно",
     "archive_selection_changed": "Копия изменилась после сравнения",
+    "archive_dependency_failed": "Заблокировано из-за ошибки связанного файла",
     "archive_fingerprint_unavailable": "Аудиоотпечатки недоступны",
     "archive_disposition_directory": "Папка для других копий конфликтует с текущей архивацией",
     "archive_units_combined": "Содержимое трека объединено",

@@ -1,6 +1,7 @@
 pub(super) mod content;
 mod dependencies;
 pub(super) mod disposition;
+pub(super) mod failures;
 mod groups;
 mod inputs;
 mod occupants;
@@ -159,7 +160,10 @@ async fn recheck_peers(
 
 impl Validation {
     pub(super) async fn current(&self, app: &Application, job: &Job) -> Result<bool> {
-        if !selection::check_stamps(app, job, &self.original, &self.cohort).await? {
+        if !selection::check_stamps(app, job, &self.original, &self.cohort)
+            .await?
+            .is_empty()
+        {
             return Ok(false);
         }
         let Some(edition) = &self.edition else {
@@ -496,14 +500,52 @@ impl MusicRun {
             return Ok(());
         };
         queue::check_cancelled()?;
-        if !self.selections.matches_winner(&original, &input)
-            || !self.selection_current(app, job, &original).await?
-        {
-            let mut item = JobItem::failed(input.member.path.clone(), "archive_selection_changed")
-                .with_file_error(
+        let member = &input.member;
+        if let Some(issue) = self.selections.issue(&original) {
+            return app
+                .put_observed_item(
+                    &job.id,
+                    &original,
+                    member.file_id.as_deref(),
+                    issue.item(member.path.clone()),
+                )
+                .await;
+        }
+        if input.branch.is_some() {
+            let root = app.root.clone();
+            let path = member.path.clone();
+            let ignored = job.output_ignore();
+            let evidence = queue::interruptible(queue::spawn_publication(move || {
+                strict::verify_lyrics(&root, &path, &ignored)
+            }))
+            .await??;
+            if let Err(error) = evidence {
+                if error.is::<discovery::ReadChanged>()
+                    || error.is::<crate::infrastructure::filesystem::activity::MoveBusy>()
+                {
+                    return Err(Deferred::busy_path(&member.path));
+                }
+                let issue = failures::Issue::read(&member.path, error)?;
+                return app
+                    .put_observed_item(
+                        &job.id,
+                        &original,
+                        member.file_id.as_deref(),
+                        issue.item(member.path.clone()),
+                    )
+                    .await;
+            }
+        }
+        let invalid = self.selection_current(app, job, &original).await?;
+        if !self.selections.matches_winner(&original, &input) || !invalid.is_empty() {
+            let mut item = if !invalid.is_empty() && !invalid.contains(&member.path) {
+                failures::Issue::blocked(invalid).item(member.path.clone())
+            } else {
+                JobItem::failed(member.path.clone(), "archive_selection_changed").with_file_error(
                     FileErrorStage::Verify,
                     "A candidate changed after comparison".into(),
-                );
+                )
+            };
             let mut report = Report::default();
             report.selection = self.selections.report(&original);
             report.annotate(&mut item);
@@ -561,7 +603,6 @@ impl MusicRun {
         } else {
             Box::pin(self.plan(app, job, &original, &input, assignment.clone(), &mut report)).await
         };
-        let member = &input.member;
         let path = &member.path;
         let mut item = match plan {
             Ok((ref primary, ref others, _))
@@ -579,7 +620,14 @@ impl MusicRun {
             Ok((primary, others, edition)) => {
                 let checking = app.telemetry.archive_phase(&job.id, JobPhase::CheckingConflicts);
                 drop(planning);
-                if !occupants::permits(app, job, &self.known, &original, &input, &primary).await? {
+                let permitted = match occupants::permits(app, job, &self.known, &original, &input, &primary).await {
+                    Ok(permitted) => permitted,
+                    Err(error) => {
+                        let issue = failures::Issue::read(path, error)?;
+                        return app.put_observed_item(&job.id, &original, member.file_id.as_deref(), issue.item(path.clone())).await;
+                    }
+                };
+                if !permitted {
                     let failed = JobItem::failed(path.clone(), "archive_unknown_target")
                         .with_file_error(FileErrorStage::Plan, format!(
                             "An unverified file occupies the output for {:?}. Run a scan-based archive to check it.",

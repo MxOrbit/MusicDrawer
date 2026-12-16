@@ -148,6 +148,169 @@ fn fixture() -> Result<(TempDir, std::path::PathBuf)> {
     Ok((temp, path))
 }
 
+fn case_alias(root: &Path, path: &str, bytes: &[u8]) -> Result<bool> {
+    use std::io::{ErrorKind, Write};
+
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(root.join(path))
+    {
+        Ok(mut file) => {
+            file.write_all(bytes)?;
+            Ok(true)
+        }
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            eprintln!("fixture requires a case-sensitive filesystem");
+            Ok(false)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[test]
+fn identical_lyric_aliases_share_a_key_and_bind_each_physical_name() -> Result<()> {
+    let (_temp, root) = fixture()?;
+    let source = "In/Song.wav";
+    let target = "Out/Copy.wav";
+    for (audio, lyric) in [(source, "In/Song.lrc"), (target, "Out/Copy.lrc")] {
+        write(&root, audio, b"audio")?;
+        write(&root, lyric, b"words")?;
+    }
+    if !case_alias(&root, "In/Song.LRC", b"words")? {
+        return Ok(());
+    }
+    let (_, source_unit) = Unit::read(&root, &*input(&root, source, None)?, &|_| false)?;
+    let (_, target_unit) = Unit::read(&root, &*input(&root, target, None)?, &|_| false)?;
+    let source_unit = source_unit?;
+    assert_eq!(source_unit.key, target_unit?.key);
+    assert_eq!(
+        source_unit.stamp(source, None)?,
+        stamp_in_scope(&root, source, None, &|_| false)?
+    );
+    let initial = stamp(&root, source, None)?;
+    fs::remove_file(root.join("In/Song.LRC"))?;
+    assert_ne!(initial, stamp(&root, source, None)?);
+    let error = source_unit.verify(&root, source, &|_| false).unwrap_err();
+    assert!(error.is::<discovery::ReadChanged>(), "{error:#}");
+    Ok(())
+}
+
+#[test]
+fn lyric_conflict_reports_each_group_and_keeps_the_audio_digest() -> Result<()> {
+    let (_temp, root) = fixture()?;
+    let source = "In/Song.wav";
+    write(&root, source, b"audio")?;
+    write(&root, "In/Song.lrc", b"one")?;
+    if !case_alias(&root, "In/Song.LRC", b"two")? {
+        return Ok(());
+    }
+    write(&root, "In/SONG.LrC", b"one")?;
+    write(&root, "In/Song.en.srt", b"three")?;
+    write(&root, "In/Song.EN.SRT", b"four")?;
+    write(&root, "In/Song.zh.srt", b"other language")?;
+    let expected = [
+        "In/SONG.LrC",
+        "In/Song.EN.SRT",
+        "In/Song.LRC",
+        "In/Song.en.srt",
+        "In/Song.lrc",
+    ];
+
+    let (audio, unit) = Unit::read(&root, &*input(&root, source, None)?, &|_| false)?;
+    assert_eq!(audio, *blake3::hash(b"audio").as_bytes());
+    let check = |error: anyhow::Error| {
+        assert_eq!(
+            error
+                .downcast::<filesystem::lyrics::Conflict>()
+                .unwrap()
+                .paths,
+            expected
+        );
+    };
+    check(unit.err().expect("conflicting sides"));
+    check(stamp(&root, source, None).unwrap_err());
+    check(verify_lyrics(&root, source, &|_| false).unwrap_err());
+    verify_lyrics(&root, source, &|path| {
+        matches!(path, "In/Song.LRC" | "In/Song.EN.SRT")
+    })?;
+    Ok(())
+}
+
+#[test]
+fn literal_language_stem_and_shared_lyrics_use_existing_ownership() -> Result<()> {
+    let (_temp, root) = fixture()?;
+    write(&root, "In/Song.wav", b"first track")?;
+    write(&root, "In/Song.flac", b"second track")?;
+    write(&root, "In/Song.en.lrc", b"first lyric")?;
+    if !case_alias(&root, "In/Song.EN.LRC", b"second lyric")? {
+        return Ok(());
+    }
+    for audio in ["In/Song.wav", "In/Song.flac"] {
+        assert!(
+            verify_lyrics(&root, audio, &|_| false)
+                .unwrap_err()
+                .is::<filesystem::lyrics::Conflict>()
+        );
+    }
+    let literal = "In/Song.en.wav";
+    write(&root, literal, b"literal language stem")?;
+    for audio in ["In/Song.wav", "In/Song.flac"] {
+        verify_lyrics(&root, audio, &|_| false)?;
+    }
+    let error = verify_lyrics(&root, literal, &|_| false).unwrap_err();
+    assert_eq!(
+        error.downcast::<filesystem::lyrics::Conflict>()?.paths,
+        ["In/Song.EN.LRC", "In/Song.en.lrc"]
+    );
+    Ok(())
+}
+
+#[test]
+fn changed_lyric_during_evidence_read_is_transient() -> Result<()> {
+    let (_temp, root) = fixture()?;
+    let source = "In/Song.wav";
+    let lyric = "In/Song.lrc";
+    write(&root, source, b"audio")?;
+    write(&root, lyric, b"words")?;
+    write(&root, "In/replacement", b"other")?;
+    let inspected = std::cell::Cell::new(false);
+    let error = verify_lyrics(&root, source, &|path| {
+        if path == lyric && inspected.replace(true) {
+            fs::rename(root.join("In/replacement"), root.join(lyric)).unwrap();
+        }
+        false
+    })
+    .unwrap_err();
+    assert!(error.is::<discovery::ReadChanged>(), "{error:#}");
+    Ok(())
+}
+
+#[test]
+fn an_initial_lyric_symlink_fails_and_a_later_replacement_invalidates_evidence() -> Result<()> {
+    let (_temp, root) = fixture()?;
+    let source = "In/Song.wav";
+    let lyric = "In/Song.lrc";
+    write(&root, source, b"audio")?;
+    write(&root, lyric, b"words")?;
+    write(&root, "In/notes.txt", b"unowned words")?;
+    let (_, unit) = Unit::read(&root, &*input(&root, source, None)?, &|_| false)?;
+    let unit = unit?;
+
+    fs::remove_file(root.join(lyric))?;
+    symlink("notes.txt", root.join(lyric))?;
+    let error = unit.verify(&root, source, &|_| false).unwrap_err();
+    assert!(error.is::<discovery::ReadChanged>(), "{error:#}");
+    let error = verify_lyrics(&root, source, &|_| false).unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<rustix::io::Errno>(),
+        Some(&rustix::io::Errno::LOOP)
+    );
+    assert!(fs::symlink_metadata(root.join(lyric))?.is_symlink());
+    assert_eq!(fs::read(root.join("In/notes.txt"))?, b"unowned words");
+    Ok(())
+}
+
 fn loose(root: &Path, paths: &[&str]) -> Result<Inputs> {
     paths
         .iter()

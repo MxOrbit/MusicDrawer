@@ -381,8 +381,11 @@ async fn a_refused_physical_write_does_not_register_an_empty_release_folder() ->
     )?;
     fs::write(root.join("Inbox/notes.txt"), b"source lyrics")?;
     symlink("notes.txt", root.join("Inbox/one.lrc"))?;
-    let (job, rows) = fixture.submit(group("Inbox")).await?;
-    assert_eq!(job.updated, 0, "{rows:?}");
+    let (job, rows) = fixture
+        .submit_expecting(group("Inbox"), JobStatus::Failed)
+        .await?;
+    assert_eq!((job.updated, job.failed), (0, 1), "{rows:?}");
+    assert_eq!(rows[0].reason.as_deref(), Some("read_failed"));
     assert_eq!(rows[0].actual_path, "Inbox/one.wav");
     let scope = fixture
         .store

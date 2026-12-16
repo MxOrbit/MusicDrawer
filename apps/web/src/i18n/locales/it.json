@@ -431,6 +431,7 @@
     "archive_copy_moved": "Altra copia spostata",
     "archive_copy_deleted": "Altra copia eliminata definitivamente",
     "archive_selection_changed": "Una copia è cambiata dopo il confronto",
+    "archive_dependency_failed": "Bloccato da un errore in un file correlato",
     "archive_fingerprint_unavailable": "Impronte audio non disponibili",
     "archive_disposition_directory": "La cartella per le altre copie è in conflitto con questa archiviazione",
     "archive_units_combined": "Contenuto della traccia unito",

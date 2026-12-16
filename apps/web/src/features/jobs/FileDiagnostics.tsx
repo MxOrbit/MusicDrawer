@@ -121,8 +121,9 @@ function DiagnosticsBody({ details, result, jobKind, absenceNote }: {
   const kept = details.collision_kept || reasons.includes('album_collision_kept');
   const selection = archivesMusic ? details.archive_selection : null;
   const deletions = archivesMusic ? (details.archive_deletion_previews ?? []) : [];
+  const evidencePaths = details.archive_conflicting_paths ?? details.archive_blocked_by ?? [];
   if (!showOutputs && selection == null && deletions.length === 0 && albumPlans.length === 0 && attachments.length === 0
-    && !partial && !kept && details.file_errors.length === 0 && details.sources.length === 0) {
+    && !partial && !kept && evidencePaths.length === 0 && details.file_errors.length === 0 && details.sources.length === 0) {
     return absenceNote === null ? null : <Text size="sm" c="dimmed">{t(absenceNote)}</Text>;
   }
   const primary = details.album_plan;
@@ -160,6 +161,11 @@ function DiagnosticsBody({ details, result, jobKind, absenceNote }: {
         <Stack gap={4}>
           <Text component="h3" size="sm" fw={600} m={0}>{t('diagnostics.fileErrors')}</Text>
           <FileErrorList errors={details.file_errors} />
+          {evidencePaths.length > 0 ? (
+            <ul className={classes.list}>
+              {evidencePaths.map((path) => <li key={path}><code className={classes.message} dir="auto" translate="no">{path}</code></li>)}
+            </ul>
+          ) : null}
         </Stack>
       ) : null}
       {details.sources.length > 0 ? (

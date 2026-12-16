@@ -57,6 +57,116 @@ fn final_merge_guard_rejects_changed_audio_but_reconciles_the_published_pair() -
 }
 
 #[test]
+fn move_publishes_one_identical_lyric_and_preserves_the_other_name() -> Result<()> {
+    use std::io::{ErrorKind, Write};
+
+    for shared in [false, true] {
+        let (_temp, root) = fixture()?;
+        let canonical = "in/Track.lrc";
+        let mut file = match fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(root.join(canonical))
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                eprintln!("fixture requires a case-sensitive filesystem");
+                return Ok(());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        file.write_all(b"lyrics")?;
+        drop(file);
+        if shared {
+            fs::write(root.join("in/Track.wav"), b"other audio")?;
+        }
+        let target = "out/Release/Track.FLAC";
+        let target_lyric = "out/Release/Track.lrc";
+        let intent = plan(&root, target)?;
+        assert_eq!(intent.0.movement.merge.aliases.len(), 2);
+        let mut saved = None;
+        let result = apply(&root, &intent, None, &mut |intent| {
+            saved = Some(serde_json::from_slice(&serde_json::to_vec(intent)?)?);
+            Ok(())
+        })?;
+        assert_eq!(result.status, ItemStatus::Updated);
+        assert_eq!(fs::read(root.join(target))?, b"audio");
+        assert_eq!(fs::read(root.join(target_lyric))?, b"lyrics");
+        assert_eq!(fs::read(root.join(LYRIC))?, b"lyrics");
+        assert_eq!(root.join(canonical).exists(), shared);
+        let replay = saved.as_ref().unwrap_or(&intent);
+        assert_eq!(reconcile(&root, replay, None)?.status, ItemStatus::Updated);
+    }
+    Ok(())
+}
+
+#[test]
+fn literal_lyric_aliases_follow_a_renamed_audio_through_replay() -> Result<()> {
+    use std::io::{ErrorKind, Write};
+
+    let (_temp, root) = fixture()?;
+    let source = "in/Track.en.FLAC";
+    let target = "out/Release/Renamed.FLAC";
+    fs::write(root.join(source), b"literal audio")?;
+    fs::write(root.join("in/Track.en.lrc"), b"literal lyric")?;
+    let mut alias = match fs::File::options()
+        .write(true)
+        .create_new(true)
+        .open(root.join("in/TRACK.EN.lrc"))
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            eprintln!("fixture requires a case-sensitive filesystem");
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    alias.write_all(b"literal lyric")?;
+    drop(alias);
+    let (inputs, _) = super::super::lyrics::archive::observe(&root, source)?;
+    assert_eq!(inputs.len(), 1);
+    let proof = inputs[0].source_proof();
+    let Plan::Ready(intent) = prepare_path(&root, source, target)? else {
+        anyhow::bail!("expected the literal owner to move");
+    };
+    let intent: Intent = serde_json::from_slice(&serde_json::to_vec(&intent)?)?;
+    let moves = intent.lyric_moves();
+    assert_eq!(moves.len(), 2);
+    assert_eq!(moves[0].1, "out/Release/Renamed.lrc");
+    assert_ne!(moves[0].1, moves[1].1);
+
+    // Recover a persisted move after the audio and the first lyric landed.
+    fs::rename(root.join(source), root.join(target))?;
+    fs::rename(root.join(&moves[0].0), root.join(&moves[0].1))?;
+    assert!(matches!(reconcile(&root, &intent, None), Err(error) if error.is::<Incomplete>()));
+    assert_eq!(
+        apply(&root, &intent, None, &mut |_| unreachable!())?.status,
+        ItemStatus::Updated
+    );
+    for (old, new, expected) in &moves {
+        assert!(!root.join(old).exists());
+        assert_eq!(identity(&root, new)?, *expected);
+        assert_eq!(fs::read(root.join(new))?, b"literal lyric");
+    }
+    let directory = open_directory(&root, "in")?;
+    assert_eq!(
+        super::super::lyrics::lyric_names(&directory, "Track.FLAC")?,
+        ["TRACK.LrC"]
+    );
+    proof.verify(&root, target, true)?;
+
+    let replacement = root.join("out/Release/replacement");
+    fs::write(&replacement, b"literal lyric")?;
+    fs::rename(replacement, root.join(&moves[1].1))?;
+    let error = proof.verify(&root, target, true).unwrap_err();
+    assert!(
+        error.is::<crate::infrastructure::discovery::ReadChanged>(),
+        "{error:#}"
+    );
+    Ok(())
+}
+
+#[test]
 fn preserves_identical_audio_and_selects_one_free_stem_for_the_pair() -> Result<()> {
     let (_temp, root) = fixture()?;
     fs::write(root.join("out/Release/Track.FLAC"), b"audio")?;

@@ -459,6 +459,33 @@ describe('why a job result came out as it did', () => {
     expect(panel.getByText('Library/Album already holds other files')).toBeInTheDocument();
   });
 
+  it.each([
+    {
+      status: 'failed' as const,
+      reason: 'lyrics_conflict',
+      evidence: { archive_conflicting_paths: ['Inbox/a.LRC', 'Inbox/a.lrc'] },
+      paths: ['Inbox/a.LRC', 'Inbox/a.lrc'],
+    },
+    {
+      status: 'skipped' as const,
+      reason: 'archive_dependency_failed',
+      evidence: { archive_blocked_by: ['Inbox/b.flac'] },
+      paths: ['Inbox/b.flac'],
+    },
+  ])('lists the archive evidence for $reason', async ({ status, reason, evidence, paths }) => {
+    const user = userEvent.setup();
+    renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'archive_music', failed: 1, skipped: 1 })],
+      files: [file],
+      items: { 'job-1': [makeJobFile(1, { current: file }, { ...failedRead, status, reason })] },
+      fileDetails: { 'job-1/row-1': { file_errors: [{ stage: 'read', message: 'Archive evidence unavailable' }], sources: [], ...evidence } },
+    });
+    const panel = await openRow(user, 'View a.flac');
+    for (const path of paths) {
+      expect(await panel.findByText(path)).toBeInTheDocument();
+    }
+  });
+
   it('shows why a whole job failed on its page', async () => {
     const failure = { stage: 'discover' as const, message: 'open /music/Inbox: No such file or directory (os error 2)' };
     renderApp('/jobs/job-1', {

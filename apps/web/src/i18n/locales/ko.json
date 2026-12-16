@@ -430,6 +430,7 @@
     "archive_copy_moved": "다른 사본을 이동함",
     "archive_copy_deleted": "다른 사본을 영구 삭제함",
     "archive_selection_changed": "비교 후 사본이 변경됨",
+    "archive_dependency_failed": "관련 파일 오류로 차단됨",
     "archive_fingerprint_unavailable": "오디오 지문을 사용할 수 없음",
     "archive_disposition_directory": "다른 사본을 둘 폴더가 이번 정리와 충돌함",
     "archive_units_combined": "트랙 내용을 병합함",

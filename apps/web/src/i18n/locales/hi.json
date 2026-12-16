@@ -430,6 +430,7 @@
     "archive_copy_moved": "अन्य प्रति स्थानांतरित की गई",
     "archive_copy_deleted": "अन्य प्रति स्थायी रूप से हटाई गई",
     "archive_selection_changed": "तुलना के बाद एक प्रति बदल गई",
+    "archive_dependency_failed": "संबंधित फ़ाइल की त्रुटि के कारण रुका हुआ",
     "archive_fingerprint_unavailable": "ऑडियो फ़िंगरप्रिंट उपलब्ध नहीं हैं",
     "archive_disposition_directory": "अन्य प्रतियों का फ़ोल्डर इस आर्काइव प्रक्रिया से टकराता है",
     "archive_units_combined": "ट्रैक की सामग्री मिला दी गई",

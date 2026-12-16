@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-pub(super) use album::AlbumMetadata;
+pub(super) use album::{AlbumMetadata, Prepared};
 use inputs::FrozenInput;
 
 use super::NamingMember;
@@ -64,7 +64,7 @@ impl Observed {
         let mut native = native::read(root, path, identity)?;
         let (mut sidecars, mut protected) = lyric_files::observe(root, path)?;
         sidecars.retain(|lyric| {
-            let excluded = ignored(&lyric.path);
+            let excluded = !lyric.in_scope(&ignored);
             protected |= excluded;
             !excluded
         });

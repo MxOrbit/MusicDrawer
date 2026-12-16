@@ -119,6 +119,7 @@ impl Application {
                     &previous.link_path,
                     false,
                     published_only,
+                    None,
                 )
                 .await?;
             match step {

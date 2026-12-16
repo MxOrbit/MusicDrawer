@@ -81,6 +81,7 @@ const ARCHIVE_REASONS = [
   'archive_disposition_directory',
   'archive_units_combined',
   'archive_selection_changed',
+  'archive_dependency_failed',
   'archive_fingerprint_unavailable',
   'directory_unavailable',
   'filename_preserved',

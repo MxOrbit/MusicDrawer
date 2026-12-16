@@ -21,9 +21,10 @@ use crate::{
     },
     infrastructure::{
         filesystem::{
-            self, FileIdentity,
+            self, FileIdentity, PinnedDirectory,
             activity::{MoveBusy, entry_stamp},
             links::{self, Intent, Preparation, Receipt, Step, Target},
+            lyrics::{self, AliasProof},
             merge_audio,
         },
         storage::ManagedLink,
@@ -98,6 +99,8 @@ pub(in crate::application) struct LinkWork {
     album_folders: Vec<FolderPlan>,
     link_output: bool,
     scope_source: super::GroupSource,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lyric_aliases: Option<Vec<AliasProof>>,
 }
 
 impl LinkWork {
@@ -459,7 +462,7 @@ impl Application {
         mut alternate_links: AlternateLinks,
     ) -> Result<()> {
         let MovedFile {
-            item,
+            mut item,
             identity,
             others,
             link_output,
@@ -521,14 +524,36 @@ impl Application {
                 );
             }
         }
-        if matches!(item.status, ItemStatus::Updated | ItemStatus::Unchanged) {
-            let lyrics = if !others.is_empty() {
-                let music_root = self.root.clone();
-                let track = item.actual_path.clone();
-                let expected = identity.clone();
-                spawn_blocking(move || matching_lyrics(&music_root, &track, &expected)).await??
-            } else {
-                Vec::new()
+        let mut lyric_aliases = None;
+        if matches!(item.status, ItemStatus::Updated | ItemStatus::Unchanged) && !others.is_empty()
+        {
+            let music_root = self.root.clone();
+            let track = item.actual_path.clone();
+            let expected = identity.clone();
+            let observed = queue::spawn_publication(move || {
+                let (directory, _) = filesystem::open_parent(&music_root, &track)?;
+                let (names, aliases) = lyrics::select(&music_root, &track, &directory, &|_| false)?;
+                let lyrics = matching_lyrics(&music_root, &track, &expected, &directory, names)?;
+                anyhow::Ok((lyrics, aliases))
+            })
+            .await?;
+            let (lyrics, others) = match observed {
+                Ok((lyrics, aliases)) => {
+                    lyric_aliases = Some(aliases);
+                    (lyrics, others)
+                }
+                Err(error) if error.is::<lyrics::Conflict>() => {
+                    let issue = super::music::failures::Issue::read(&item.actual_path, error)?;
+                    let failed = issue.item(item.actual_path.clone());
+                    let details = failed.details.expect("lyric conflict details");
+                    item.status = ItemStatus::Failed;
+                    item.reason = failed.reason;
+                    let recorded = item.details.get_or_insert_with(Box::default);
+                    recorded.archive_conflicting_paths = details.archive_conflicting_paths;
+                    recorded.file_errors.extend(details.file_errors);
+                    (Vec::new(), Vec::new())
+                }
+                Err(error) => return Err(error),
             };
             for request in others {
                 if ignored(&request.path) {
@@ -583,6 +608,7 @@ impl Application {
             album_folders,
             link_output,
             scope_source,
+            lyric_aliases,
         };
         self.checkpoint_links(&job.id, &work)
             .await
@@ -708,8 +734,19 @@ impl Application {
             }
             let reconcile_only = published_only && task.anchor.is_some();
             let next = if let Some(intent) = &work.current {
-                self.advance_link(intent.clone(), link, reconcile_only, published_only)
-                    .await
+                let aliases = work
+                    .lyric_aliases
+                    .as_ref()
+                    .filter(|_| task.anchor.is_some())
+                    .map(|saved| (work.item.actual_path.clone(), saved.clone()));
+                self.advance_link(
+                    intent.clone(),
+                    link,
+                    reconcile_only,
+                    published_only,
+                    aliases,
+                )
+                .await
             } else if reconcile_only {
                 Ok(Progress::Unpublished)
             } else {
@@ -878,7 +915,15 @@ impl Application {
                     Some(("album_link_failed", error, true))
                 }
             };
-            if let Some((reason, error, replace_reason)) = failure {
+            if let Some((mut reason, error, replace_reason)) = failure {
+                if let Some(conflict) = error.downcast_ref::<lyrics::Conflict>() {
+                    work.item
+                        .details
+                        .get_or_insert_with(Box::default)
+                        .archive_conflicting_paths
+                        .clone_from(&conflict.paths);
+                    reason = "lyrics_conflict";
+                }
                 if replace_reason || work.error.is_none() {
                     work.error = Some(reason.into());
                 }
@@ -941,6 +986,7 @@ impl Application {
         path: &str,
         reconcile_only: bool,
         terminal: bool,
+        aliases: Option<(String, Vec<AliasProof>)>,
     ) -> Result<Progress> {
         let root = self.root.clone();
         let path = path.to_owned();
@@ -954,7 +1000,13 @@ impl Application {
             let step = if reconcile_only {
                 links::reconcile(&root, &intent)
             } else {
-                links::advance(&root, &intent).map(Some)
+                links::advance_verified(&root, &intent, || {
+                    if let Some((audio, saved)) = &aliases {
+                        lyrics::verify_aliases(&root, audio, saved)?;
+                    }
+                    Ok(())
+                })
+                .map(Some)
             };
             Ok(match step {
                 Ok(Some(Step::Checkpoint(intent))) => Progress::Advance(intent),
@@ -1118,7 +1170,9 @@ pub(super) fn capture_assembly_targets(
 ) -> Result<BTreeMap<String, Target>> {
     let audio = &moved.item.actual_path;
     if in_place {
-        moved.lyric_moves = matching_lyrics(root, audio, &moved.identity)?
+        let (directory, name) = filesystem::open_parent(root, audio)?;
+        let names = lyrics::lyric_names(&directory, name)?;
+        moved.lyric_moves = matching_lyrics(root, audio, &moved.identity, &directory, names)?
             .into_iter()
             .map(|lyric| (lyric.source, lyric.target, lyric.identity))
             .collect();
@@ -1137,19 +1191,24 @@ pub(super) fn capture_assembly_targets(
     Ok(before)
 }
 
-fn matching_lyrics(root: &Path, audio: &str, expected: &FileIdentity) -> Result<Vec<LyricLink>> {
-    let (parent, name) = parts(audio);
-    let (directory, _) = filesystem::open_parent(root, audio)?;
+fn matching_lyrics(
+    root: &Path,
+    audio: &str,
+    expected: &FileIdentity,
+    directory: &PinnedDirectory,
+    names: Vec<String>,
+) -> Result<Vec<LyricLink>> {
+    let (parent, _) = parts(audio);
     anyhow::ensure!(
         filesystem::identity(root, audio)? == *expected,
         "Link source changed"
     );
     let mut lyrics = Vec::new();
-    for lyric in filesystem::lyrics::lyric_names(&directory, name)? {
+    for lyric in names {
         let source = joined(parent, &lyric);
         // Do not turn a lyric alias (or a nonregular entry) into a link chain.
         let entry = rustix::fs::statat(
-            &directory,
+            directory,
             lyric.as_str(),
             rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
         );

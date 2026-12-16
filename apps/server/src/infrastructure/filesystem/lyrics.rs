@@ -1,18 +1,76 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
+use std::io;
+use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::Mutex;
 
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use rustix::fs::{self, Dir, FileType};
+use serde::{Deserialize, Serialize};
 
+use super::activity::{self, EntryStamp, FileGuard, GuardResult, MoveBusy};
 use super::directory::{PinnedDirectory, stat};
-use crate::domain::music_unit::{is_lyric, language_base, lyric_suffix, stem, stem_key};
+use super::{FileIdentity, open_parent, relative_path, split_path};
+use crate::domain::music_unit::{
+    is_lyric, language_base, lyric_suffix, lyric_suffix_key, stem, stem_key,
+};
 use crate::infrastructure::audio::is_music;
+use crate::infrastructure::discovery::{ReadChanged, physical_identity};
 
 pub(crate) mod archive;
 
+#[derive(Debug)]
+pub(crate) struct Conflict {
+    pub(crate) paths: Vec<String>,
+}
+
+impl fmt::Display for Conflict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Conflicting lyric contents in {:?}", self.paths)
+    }
+}
+
+impl std::error::Error for Conflict {}
+
+pub(crate) type Groups = BTreeMap<String, Vec<String>>;
+
+/// Group paths already associated by the ownership index. Each group is
+/// ordered by its physical name to make publication choices repeatable.
+pub(crate) fn groups(audio: &str, paths: impl IntoIterator<Item = String>) -> Result<Groups> {
+    let mut groups = Groups::new();
+    for path in paths {
+        let suffix = lyric_suffix_key(audio, &path)
+            .with_context(|| format!("Unrecognized lyric suffix for {path:?}"))?;
+        groups.entry(suffix).or_default().push(path);
+    }
+    for group in groups.values_mut() {
+        group.sort_unstable();
+    }
+    Ok(groups)
+}
+
+pub(crate) fn check_groups(groups: &Groups, equal: impl Fn(&str, &str) -> bool) -> Result<()> {
+    let mut paths = Vec::new();
+    for group in groups.values() {
+        if group[1..].iter().any(|path| !equal(&group[0], path)) {
+            paths.extend(group.iter().cloned());
+        }
+    }
+    paths.sort_unstable();
+    ensure!(paths.is_empty(), Conflict { paths });
+    Ok(())
+}
+
 pub(crate) fn matches(audio: &str, lyric: &str) -> bool {
     lyric_suffix(audio, lyric).is_some()
+}
+
+/// Once a literal language-stem owner moves away, its bare lyrics would be
+/// claimed as translations by the shorter stem.
+pub(super) fn literal_bare_lyric(audio: &str, lyric: &str) -> bool {
+    let audio = stem(audio);
+    language_base(audio).is_some() && stem_key(stem(lyric)) == stem_key(audio)
 }
 
 pub(super) fn for_target(lyric: &str, audio: &str, target: &str) -> Option<String> {
@@ -23,6 +81,161 @@ pub(super) fn for_target(lyric: &str, audio: &str, target: &str) -> Option<Strin
         suffix
     };
     Some(format!("{}{suffix}", stem(target)))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct AliasProof {
+    pub(super) name: String,
+    pub(super) identity: FileIdentity,
+    physical: String,
+    changed: (i64, i64),
+    ancestors: Vec<super::DirectoryId>,
+    digest: [u8; 32],
+}
+
+impl AliasProof {
+    pub(super) fn verify(&self, root: &Path, path: &str, moved: bool) -> Result<FileGuard> {
+        let guard = open_guard(root, path, &self.identity)?;
+        ensure!(
+            (moved
+                || (guard.stamp().change_time() == self.changed
+                    && open_parent(root, path)?.0.ancestors == self.ancestors))
+                && physical_identity(guard.file(), &self.identity)? == self.physical
+                && guarded_digest(&guard)? == self.digest,
+            ReadChanged
+        );
+        Ok(guard)
+    }
+}
+
+fn open_guard(root: &Path, path: &str, identity: &FileIdentity) -> Result<FileGuard> {
+    match activity::try_guard(root, path, Some(identity))? {
+        GuardResult::Ready(guard) => Ok(guard),
+        GuardResult::Changed => Err(ReadChanged.into()),
+        GuardResult::Busy => Err(MoveBusy::at(path)),
+    }
+}
+
+pub(crate) fn guarded_digest(guard: &FileGuard) -> Result<[u8; 32]> {
+    let size = guard.file().metadata()?.len();
+    let mut hash = blake3::Hasher::new();
+    let mut buffer = vec![0; 64 * 1024];
+    let limit = size.saturating_add(1);
+    while hash.count() < limit {
+        crate::application::queue::check_cancelled()?;
+        let length = (limit - hash.count()).min(buffer.len() as u64) as usize;
+        let read = match guard.file().read_at(&mut buffer[..length], hash.count()) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if read == 0 {
+            break;
+        }
+        hash.update(&buffer[..read]);
+    }
+    ensure!(hash.count() == size && guard.recheck()?, ReadChanged);
+    Ok(*hash.finalize().as_bytes())
+}
+
+/// Choose one physical input per suffix for publication. Build proofs for all
+/// members of repeated groups, including names which will stay at the source.
+pub(crate) fn select(
+    root: &Path,
+    path: &str,
+    directory: &PinnedDirectory,
+    ignored: &dyn Fn(&str) -> bool,
+) -> Result<(Vec<String>, Vec<AliasProof>)> {
+    let (parent, audio) = split_path(path).context("Invalid lyric owner path")?;
+    let before = EntryStamp::of(&fs::fstat(directory)?);
+    let names = lyric_names(directory, audio)?;
+    let groups = groups(audio, names.iter().cloned())?;
+    let mut guarded = BTreeMap::new();
+    for name in groups.values().filter(|group| group.len() > 1).flatten() {
+        let relative = relative_path(parent, name);
+        let entry = stat(directory, name)?.ok_or(ReadChanged)?;
+        let identity = FileIdentity::of(&entry)
+            .with_context(|| format!("Expected a regular lyric file at {relative:?}"))?;
+        let guard = open_guard(root, &relative, &identity)
+            .with_context(|| format!("Inspect lyric {relative:?}"))?;
+        ensure!(*guard.stamp() == EntryStamp::of(&entry), ReadChanged);
+        guarded.insert(name.clone(), (identity, guard));
+    }
+    ensure!(
+        EntryStamp::of(&fs::fstat(directory)?) == before && attached(root, path, directory)?,
+        ReadChanged
+    );
+    let mut proofs = BTreeMap::new();
+    for (name, (identity, guard)) in &guarded {
+        let physical = physical_identity(guard.file(), identity)?;
+        let digest = guarded_digest(guard)
+            .with_context(|| format!("Read lyric {:?}", relative_path(parent, name)))?;
+        proofs.insert(
+            name.clone(),
+            AliasProof {
+                name: name.clone(),
+                changed: guard.stamp().change_time(),
+                ancestors: directory.ancestors.clone(),
+                identity: identity.clone(),
+                physical,
+                digest,
+            },
+        );
+    }
+    for (_, guard) in guarded.values() {
+        ensure!(guard.recheck()?, ReadChanged);
+    }
+    if !proofs.is_empty() {
+        ensure!(
+            lyric_names(directory, audio)? == names
+                && EntryStamp::of(&fs::fstat(directory)?) == before
+                && attached(root, path, directory)?,
+            ReadChanged
+        );
+    }
+    if let Err(error) = check_groups(&groups, |a, b| proofs[a].digest == proofs[b].digest) {
+        let mut conflict = error.downcast::<Conflict>()?;
+        for name in &mut conflict.paths {
+            *name = relative_path(parent, name);
+        }
+        return Err(conflict.into());
+    }
+
+    let mut selected = groups
+        .values()
+        .filter_map(|group| {
+            group
+                .iter()
+                .filter(|name| !ignored(&relative_path(parent, name)))
+                .min_by_key(|name| (for_target(name, audio, audio).as_ref() != Some(name), *name))
+                .cloned()
+        })
+        .collect::<Vec<_>>();
+    selected.sort_unstable();
+    Ok((selected, proofs.into_values().collect()))
+}
+
+fn attached(root: &Path, path: &str, directory: &PinnedDirectory) -> Result<bool> {
+    match open_parent(root, path) {
+        Ok((current, _)) => Ok(current.ancestors == directory.ancestors),
+        Err(error) if super::denied_path(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn representatives(
+    root: &Path,
+    audio: &str,
+    ignored: &dyn Fn(&str) -> bool,
+) -> Result<Vec<String>> {
+    let (directory, _) = open_parent(root, audio)?;
+    Ok(select(root, audio, &directory, ignored)?.0)
+}
+
+pub(crate) fn verify_aliases(root: &Path, audio: &str, saved: &[AliasProof]) -> Result<()> {
+    let (directory, _) = open_parent(root, audio)?;
+    let (_, current) = select(root, audio, &directory, &|_| false)?;
+    ensure!(current == saved, ReadChanged);
+    Ok(())
 }
 
 fn matching_audio(

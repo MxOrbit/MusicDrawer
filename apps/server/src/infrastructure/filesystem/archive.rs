@@ -335,6 +335,7 @@ fn prepare_move(
     let parent = resolved_parent.as_str();
     let target = (anchor == parent).then_some(&dest);
     if !displace && target.is_some_and(|dir| dir.id() == directory.id()) && name == source {
+        super::lyrics::select(root, path, &directory, &|_| false)?;
         return done(path, ItemStatus::Unchanged, None);
     }
     if !matches!(purpose, Purpose::Output)
@@ -350,7 +351,7 @@ fn prepare_move(
     };
     let max_name = MAX_PATH_BYTES.saturating_sub(root.join(parent).as_os_str().len() + 1);
     let decision = merge_audio::plan_move(
-        path,
+        (root, path),
         media,
         &directory,
         target,

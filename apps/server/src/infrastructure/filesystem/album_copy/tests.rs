@@ -153,6 +153,69 @@ fn archive_assembly_replaces_only_the_proven_copy_of_a_lyric() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn copy_publishes_one_identical_lyric_and_replay_binds_both_sources() -> Result<()> {
+    use std::io::{ErrorKind, Write};
+
+    let fixture = Fixture::new()?;
+    let alias = fixture.root.join("Primary/01 - Song.lrc");
+    let mut file = match fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&alias)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            eprintln!("fixture requires a case-sensitive filesystem");
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let lyrics = fs::read(fixture.root.join(LYRIC_SOURCE))?;
+    file.write_all(&lyrics)?;
+    drop(file);
+
+    let mut saved: Option<CopyProof> = None;
+    verified(
+        fixture.recorded(context(None, &mut |proof| {
+            saved = Some(serde_json::from_slice(&serde_json::to_vec(proof)?)?);
+            Ok(())
+        }))?,
+        true,
+    );
+    let proof = saved.context("missing saved copy proof")?;
+    assert_eq!(proof.source_aliases.len(), 2);
+    assert_eq!(proof.lyrics.len(), 1);
+    assert!(
+        proof
+            .copied_lyric("08 - Song.lrc", "Primary/01 - Song.lrc")
+            .is_some()
+    );
+    assert_eq!(fs::read(fixture.root.join(LYRIC_TARGET))?, lyrics);
+    assert_eq!(fs::read(fixture.root.join(LYRIC_SOURCE))?, lyrics);
+    assert_eq!(fs::read(&alias)?, lyrics);
+    verified(fixture.reconcile(&proof)?, false);
+
+    let replacement = fixture.root.join("Primary/foreign");
+    fs::write(&replacement, &lyrics)?;
+    fs::rename(replacement, fixture.root.join(LYRIC_SOURCE))?;
+    assert!(
+        matches!(fixture.recorded(context(Some(&proof), &mut |_| unreachable!())),
+        Err(error) if error.is::<discovery::ReadChanged>())
+    );
+    assert_eq!(fs::read(fixture.root.join(LYRIC_TARGET))?, lyrics);
+    fs::write(fixture.root.join(LYRIC_SOURCE), b"changed")?;
+    let Err(error) = fixture.copy() else {
+        anyhow::bail!("expected lyric conflict")
+    };
+    assert_eq!(
+        error.downcast::<lyrics::Conflict>()?.paths,
+        [LYRIC_SOURCE, "Primary/01 - Song.lrc"]
+    );
+    assert_eq!(fs::read(fixture.root.join(LYRIC_TARGET))?, lyrics);
+    Ok(())
+}
+
 fn context<'a>(
     previous: Option<&'a CopyProof>,
     save: &'a mut dyn FnMut(&CopyProof) -> Result<()>,

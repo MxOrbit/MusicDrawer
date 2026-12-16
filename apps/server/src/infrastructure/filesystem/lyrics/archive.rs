@@ -25,6 +25,8 @@ pub(crate) struct Input {
     #[serde(with = "base64_bytes")]
     bytes: Vec<u8>,
     proof: Proof,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    aliases: Vec<AliasProof>,
 }
 
 impl Input {
@@ -41,7 +43,17 @@ impl Input {
             path: self.path.clone(),
             suffix: self.suffix.clone(),
             proof: self.proof.clone(),
+            aliases: self.aliases.clone(),
         }
+    }
+
+    pub(crate) fn in_scope(&self, ignored: &dyn Fn(&str) -> bool) -> bool {
+        let parent = self.path.rsplit_once('/').map_or("", |(parent, _)| parent);
+        !ignored(&self.path)
+            && self
+                .aliases
+                .iter()
+                .all(|alias| !ignored(&relative_path(parent, &alias.name)))
     }
 }
 
@@ -50,21 +62,45 @@ pub(crate) struct SourceProof {
     path: String,
     suffix: String,
     proof: Proof,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    aliases: Vec<AliasProof>,
 }
 
 impl SourceProof {
     pub(crate) fn verify(&self, root: &Path, audio: &str, relocated: bool) -> Result<()> {
         let (directory, audio_name) = open_parent(root, audio)?;
+        let (source_parent, source) = split_path(&self.path).ok_or(ReadChanged)?;
+        let (names, aliases) = select(root, audio, &directory, &|_| false)?;
+        let suffix = stem_key(&self.suffix);
+        let aliases = aliases_for(audio_name, &suffix, &aliases);
         let name = if relocated {
-            lyric_names(&directory, audio_name)?
-                .into_iter()
-                .find(|name| {
-                    lyric_suffix(audio_name, name)
-                        .is_some_and(|suffix| suffix.eq_ignore_ascii_case(&self.suffix))
-                })
-                .ok_or(ReadChanged)?
+            if aliases.is_empty() {
+                for alias in self.aliases.iter().filter(|alias| alias.name != source) {
+                    alias.verify(root, &relative_path(source_parent, &alias.name), false)?;
+                }
+                names
+                    .into_iter()
+                    .find(|name| lyric_suffix_key(audio_name, name).as_ref() == Some(&suffix))
+                    .ok_or(ReadChanged)?
+            } else {
+                ensure!(aliases.len() == self.aliases.len(), ReadChanged);
+                let parent = split_path(audio).ok_or(ReadChanged)?.0;
+                for saved in &self.aliases {
+                    let current = aliases
+                        .iter()
+                        .find(|alias| alias.identity == saved.identity)
+                        .ok_or(ReadChanged)?;
+                    saved.verify(root, &relative_path(parent, &current.name), true)?;
+                }
+                aliases
+                    .iter()
+                    .find(|alias| &alias.identity == self.proof.identity())
+                    .map(|alias| alias.name.clone())
+                    .ok_or(ReadChanged)?
+            }
         } else {
-            self.path.rsplit('/').next().ok_or(ReadChanged)?.to_owned()
+            ensure!(aliases == self.aliases, ReadChanged);
+            source.to_owned()
         };
         ensure!(owners(&directory, &name)? == [audio_name], ReadChanged);
         ensure!(
@@ -80,9 +116,10 @@ pub(crate) fn observe(root: &Path, path: &str) -> Result<(Vec<Input>, bool)> {
     let (directory, audio) = open_parent(root, path)?;
     let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
     let names = lyric_names(&directory, audio)?;
+    let (representatives, aliases) = select(root, path, &directory, &|_| false)?;
     let mut inputs = Vec::new();
     let mut protected = false;
-    for name in &names {
+    for name in &representatives {
         let Some(entry) = stat(&directory, name)? else {
             return Err(ReadChanged.into());
         };
@@ -98,11 +135,13 @@ pub(crate) fn observe(root: &Path, path: &str) -> Result<(Vec<Input>, bool)> {
         let suffix = lyric_suffix(audio, name)
             .context("invalid archive lyric suffix")?
             .to_owned();
+        let aliases = aliases_for(audio, &stem_key(&suffix), &aliases);
         inputs.push(Input {
             path: relative_path(parent, name),
             suffix,
             bytes,
             proof: opened.proof,
+            aliases,
         });
     }
     ensure!(
@@ -110,6 +149,9 @@ pub(crate) fn observe(root: &Path, path: &str) -> Result<(Vec<Input>, bool)> {
             && lyric_names(&directory, audio)? == names,
         ReadChanged
     );
+    for alias in &aliases {
+        alias.verify(root, &relative_path(parent, &alias.name), false)?;
+    }
     Ok((inputs, protected))
 }
 
@@ -118,6 +160,8 @@ pub(crate) struct WriteLyric {
     name: String,
     input: Input,
     state: State,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    aliases: Vec<AliasProof>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -155,7 +199,7 @@ impl WriteLyric {
             owners(&directory, &name)? == [audio_name],
             "archive lyric destination is shared"
         );
-        let name = existing_name(&directory, audio_name, &name)?;
+        let (name, aliases) = existing_name(root, &directory, audio, audio_name, &name)?;
         let state = match stat(&directory, &name)? {
             None => State::Planned(None),
             Some(entry) => {
@@ -167,6 +211,10 @@ impl WriteLyric {
                 if current.digest == selected.proof.digest {
                     State::Present(current)
                 } else {
+                    ensure!(
+                        aliases.is_empty(),
+                        "A lyric replacement would leave other physical names with the old content"
+                    );
                     let old = replaced.context("archive lyric destination is occupied")?;
                     let authorized = if let Some(copy) = copied {
                         copy.copied_lyric(&name, &old.path).is_some_and(|output| {
@@ -190,6 +238,7 @@ impl WriteLyric {
             name,
             input: selected.clone(),
             state,
+            aliases,
         })
     }
 
@@ -214,7 +263,8 @@ impl WriteLyric {
                         .as_ref()
                         == Some(audio_identity)
                     && owners(&directory, &self.name)? == [audio_name]
-                    && existing_name(&directory, audio_name, &self.name)? == self.name,
+                    && existing_name(root, &directory, audio, audio_name, &self.name)?
+                        == (self.name.clone(), self.aliases.clone()),
                 ReadChanged
             );
             Ok(())
@@ -318,21 +368,33 @@ impl WriteLyric {
             proof: proof.clone(),
             changed,
             replaced,
+            aliases: self.aliases.clone(),
         })
     }
 }
 
-fn existing_name(directory: &PinnedDirectory, audio: &str, proposed: &str) -> Result<String> {
-    let expected = stem_key(proposed);
-    let mut matching = lyric_names(directory, audio)?
+fn aliases_for(audio: &str, suffix: &str, aliases: &[AliasProof]) -> Vec<AliasProof> {
+    aliases
+        .iter()
+        .filter(|alias| lyric_suffix_key(audio, &alias.name).as_deref() == Some(suffix))
+        .cloned()
+        .collect()
+}
+
+fn existing_name(
+    root: &Path,
+    directory: &PinnedDirectory,
+    path: &str,
+    audio: &str,
+    proposed: &str,
+) -> Result<(String, Vec<AliasProof>)> {
+    let suffix = lyric_suffix_key(audio, proposed).context("invalid archive lyric suffix")?;
+    let (names, aliases) = select(root, path, directory, &|_| false)?;
+    let name = names
         .into_iter()
-        .filter(|name| stem_key(name) == expected);
-    let name = matching.next().unwrap_or_else(|| proposed.to_owned());
-    ensure!(
-        matching.next().is_none(),
-        "multiple lyrics occupy the archive destination"
-    );
-    Ok(name)
+        .find(|name| lyric_suffix_key(audio, name).as_ref() == Some(&suffix))
+        .unwrap_or_else(|| proposed.to_owned());
+    Ok((name, aliases_for(audio, &suffix, &aliases)))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -341,6 +403,8 @@ pub(crate) struct Receipt {
     proof: Proof,
     pub changed: bool,
     replaced: Option<FileIdentity>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    aliases: Vec<AliasProof>,
 }
 
 impl Receipt {
@@ -359,7 +423,8 @@ impl Receipt {
         let (directory, audio_name) = open_parent(root, audio)?;
         ensure!(
             owners(&directory, &self.name)? == [audio_name]
-                && existing_name(&directory, audio_name, &self.name)? == self.name
+                && existing_name(root, &directory, audio, audio_name, &self.name)?
+                    == (self.name.clone(), self.aliases.clone())
                 && open_exact(&directory, &self.name, &self.proof, false)?.is_some(),
             ReadChanged
         );

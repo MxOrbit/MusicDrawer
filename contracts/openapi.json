@@ -6690,6 +6690,20 @@
               }
             ]
           },
+          "archive_blocked_by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Original inputs whose failed evidence prevents this archive decision."
+          },
+          "archive_conflicting_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Physical sidecar paths with conflicting contents."
+          },
           "archive_deletion_previews": {
             "type": "array",
             "items": {

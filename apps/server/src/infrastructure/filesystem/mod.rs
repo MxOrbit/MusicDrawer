@@ -80,13 +80,18 @@ impl Intent {
             .collect()
     }
 
-    /// Paths actually moved by this operation, including all paired lyrics.
+    /// Publication paths and the source lyric names on which the plan depends.
     pub(crate) fn affected_paths(&self, destination_parent: &str) -> Vec<String> {
         let source_parent = self.path.rsplit_once('/').map_or("", |(p, _)| p);
         let mut paths = vec![
             self.path.clone(),
             relative_path(destination_parent, &self.audio.destination),
         ];
+        paths.extend(
+            self.merge
+                .retained_alias_names(self)
+                .map(|name| relative_path(source_parent, name)),
+        );
         if self.merge.has_shared_lyrics() {
             for (source, destination) in self.merge.shared_paths() {
                 paths.push(relative_path(source_parent, source));
@@ -326,9 +331,11 @@ fn capture_lyrics(
     directory: &PinnedDirectory,
     audio: &FileMove,
     names: &[String],
+    (representatives, move_literal_aliases): (&[String], bool),
 ) -> Result<Result<Vec<FileMove>>> {
     let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
-    let mut entries = Vec::with_capacity(names.len());
+    let mut entries = Vec::with_capacity(representatives.len());
+    let mut literal_aliases = Vec::new();
     let mut identities = std::collections::HashSet::from([audio.identity.inode_key()]);
     let mut destinations = std::collections::HashSet::new();
     for name in names {
@@ -338,30 +345,43 @@ fn capture_lyrics(
         else {
             return Ok(Err(anyhow::anyhow!("Invalid lyric mapping for {source:?}")));
         };
-        let entry =
-            stat(directory, name).with_context(|| format!("Inspect lyric source {source:?}"))?;
-        let Some((entry, identity)) = entry
-            .as_ref()
-            .and_then(|entry| FileIdentity::of(entry).map(|id| (entry, id)))
-        else {
+        let entry = stat(directory, name)
+            .with_context(|| format!("Inspect lyric source {source:?}"))?
+            .ok_or(crate::infrastructure::discovery::ReadChanged)?;
+        let Some(identity) = FileIdentity::of(&entry) else {
             return Ok(Err(anyhow::anyhow!(
-                "Lyric source {source:?} is missing or is not a regular file"
+                "Lyric source {source:?} is not a regular file"
             )));
         };
-        if !identities.insert(identity.inode_key())
-            || !destinations.insert(merge_audio::normalized(&destination))
-        {
+        if !identities.insert(identity.inode_key()) {
             return Ok(Err(anyhow::anyhow!(
-                "Ambiguous lyric identity or destination for {source:?}"
+                "Ambiguous lyric identity for {source:?}"
             )));
         }
-        entries.push(FileMove {
+        let representative = representatives.binary_search(name).is_ok();
+        if !representative
+            && !(move_literal_aliases && lyrics::literal_bare_lyric(&audio.source, name))
+        {
+            continue;
+        }
+        if representative && !destinations.insert(merge_audio::normalized(&destination)) {
+            return Ok(Err(anyhow::anyhow!(
+                "Ambiguous lyric destination for {source:?}"
+            )));
+        }
+        let movement = FileMove {
             source: name.clone(),
             destination,
             identity,
-            changed: Some(merge_audio::ctime(entry)),
-        });
+            changed: Some(merge_audio::ctime(&entry)),
+        };
+        if representative {
+            entries.push(movement);
+        } else {
+            literal_aliases.push(movement);
+        }
     }
+    entries.extend(literal_aliases);
     Ok(Ok(entries))
 }
 
@@ -383,27 +403,47 @@ fn validate_move(intent: &Intent, same_directory: bool) -> Result<()> {
         "invalid audio move"
     );
     let mut identities = std::collections::HashSet::from([intent.audio.identity.inode_key()]);
-    let mut targets = std::collections::HashSet::new();
+    let mut destinations = std::collections::HashSet::new();
+    let mut normalized_targets = std::collections::HashMap::new();
     intent.merge.validate(intent)?;
     for (index, lyric) in intent.lyrics.iter().enumerate() {
         ensure!(lyric.changed.is_some(), "missing lyric change stamp");
         let original = intent.merge.original(index).unwrap_or(&lyric.source);
+        let variant = intent.merge.verified_literal_alias(source, lyric);
+        let normalized = merge_audio::normalized(&lyric.destination);
         ensure!(
             valid_name(&lyric.source)
                 && valid_name(&lyric.destination)
                 && (!same_directory || lyric.source != lyric.destination)
                 && identities.insert(lyric.identity.inode_key())
-                && targets.insert(merge_audio::normalized(&lyric.destination))
-                && valid_lyric_target(
+                && destinations.insert(&lyric.destination)
+                && normalized_targets
+                    .insert(normalized, variant)
+                    .is_none_or(|prior| variant && prior)
+                && (valid_lyric_target(
                     original,
                     source,
                     &intent.audio.destination,
                     &lyric.destination
-                ),
+                ) || (variant
+                    && valid_lyric_variant(
+                        original,
+                        source,
+                        &intent.audio.destination,
+                        &lyric.destination
+                    ))),
             "invalid lyric move"
         );
     }
     Ok(())
+}
+
+fn valid_lyric_variant(original: &str, audio: &str, target: &str, destination: &str) -> bool {
+    use crate::domain::music_unit::{lyric_suffix_key, stem, stem_key};
+
+    stem_key(stem(target)) == stem_key(stem(destination))
+        && lyric_suffix_key(audio, original)
+            .is_some_and(|suffix| lyric_suffix_key(target, destination).as_ref() == Some(&suffix))
 }
 
 fn valid_lyric_target(original: &str, audio: &str, target: &str, destination: &str) -> bool {
@@ -559,6 +599,10 @@ fn apply_move(
                 observed.position = Position::Moved;
             }
         }
+        if audio.position == Position::Ready {
+            self::lyrics::select(root, &intent.path, directory, &|_| false)?;
+        }
+        self::lyrics::select(root, &dest_path, target, &|_| false)?;
         let complete = audio.position == Position::Moved
             && lyrics.iter().all(|entry| entry.position == Position::Moved);
         let all_at_source = audio.source_matches
@@ -660,6 +704,7 @@ fn apply_move(
                     error.context(format!("Verify merge destination {dest_path:?}")),
                 ));
             }
+            merge.guard_aliases(root, parent, intent, &lyrics, true)?;
             if !published_only {
                 sync()?;
             }
@@ -777,6 +822,7 @@ fn apply_move(
                 error.context(format!("Verify merge destination {dest_path:?}")),
             ));
         }
+        let alias_guards = merge.guard_aliases(root, parent, intent, &lyrics, false)?;
         for guard in &original_guards {
             if !guard.recheck()? {
                 return Ok(blocked(
@@ -787,6 +833,12 @@ fn apply_move(
         }
         if let Some(conflict) = directory_conflict()? {
             return Ok(conflict);
+        }
+        for guard in &alias_guards {
+            ensure!(
+                guard.recheck()?,
+                crate::infrastructure::discovery::ReadChanged
+            );
         }
         for ((file, entry), guard) in entries().zip(&input_guards) {
             if entry.position == Position::Ready && !file.locked_input_matches(guard)? {

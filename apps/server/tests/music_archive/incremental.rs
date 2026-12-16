@@ -1,6 +1,6 @@
 use std::{
     fs,
-    os::unix::fs::{MetadataExt, symlink},
+    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::Path,
 };
 
@@ -718,6 +718,107 @@ async fn strict_scan_aligns_catalogued_and_uncatalogued_copies_but_checks_compan
     assert_eq!(database.failed, 0);
     assert_eq!(fs::read_dir(lib.root.join("Singles"))?.count(), 7);
     assert_eq!(inode(&lib, "Singles/D.wav")?, d);
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_target_read_keeps_an_unrelated_exact_scan_mapping_available() -> Result<()> {
+    for include_extras in [false, true] {
+        let lib = library()?;
+        let aligned = "Singles/Aligned.wav";
+        let broken = "Singles/broken.wav";
+        Song::loose("Aligned").write(&lib, "Inbox/aligned.wav")?;
+        fs::copy(lib.root.join("Inbox/aligned.wav"), lib.root.join(aligned))?;
+        let retained = Song::loose("Outside").write(&lib, broken)?;
+        let lyrics = lib.root.join("Singles/broken.lrc");
+        fs::write(&lyrics, b"[00:01.00]Synthetic lyrics")?;
+        fs::set_permissions(&lyrics, fs::Permissions::from_mode(0o000))?;
+        if fs::File::open(&lyrics).is_ok() {
+            return Ok(());
+        }
+        let inode_before = inode(&lib, aligned)?;
+        let app = lib.start().await?;
+        let mut rules = tracks("Singles", "scan", "copy");
+        rules["include_target_extras"] = json!(include_extras);
+        let job = app.submit(archive("Inbox", rules)).await?;
+        let job = until("scan with an unreadable target to finish", || async {
+            let current = app.job(&job.id).await?;
+            Ok(current.status.is_terminal().then_some(current))
+        })
+        .await?;
+        let rows = app.rows(&job).await?;
+        assert_eq!(
+            result(&rows, "Inbox/aligned.wav")?.result.reason.as_deref(),
+            Some("archive_already_mapped"),
+            "{rows:?}"
+        );
+        assert_eq!(job.failed, i64::from(include_extras), "{rows:?}");
+        if include_extras {
+            let failure = result(&rows, broken)?;
+            assert_eq!(failure.result.reason.as_deref(), Some("read_failed"));
+            let details: JobFileDetails = app
+                .get(&format!(
+                    "/api/jobs/{}/items/{}/details",
+                    job.id, failure.id
+                ))
+                .await?;
+            assert!(!details.file_errors.is_empty(), "{details:?}");
+        } else {
+            assert!(rows.iter().all(|row| row.result.path != broken), "{rows:?}");
+        }
+        retained.check(&lib, broken)?;
+        assert_eq!(inode(&lib, aligned)?, inode_before);
+        assert!(!lib.root.join("Singles/Aligned (2).wav").exists());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unreadable_album_keeps_independent_scan_mappings_available() -> Result<()> {
+    let lib = library()?;
+    let app = lib.start().await?;
+    Song::album("Record", "Broken").write(&lib, "Inbox/Record/broken.wav")?;
+    let lyrics = lib.root.join("Inbox/Record/broken.lrc");
+    fs::write(&lyrics, b"[00:01.00]Synthetic lyrics")?;
+    fs::set_permissions(&lyrics, fs::Permissions::from_mode(0o000))?;
+    if fs::File::open(&lyrics).is_ok() {
+        return Ok(());
+    }
+    Song::loose("Aligned").write(&lib, "Inbox/aligned.wav")?;
+    fs::copy(
+        lib.root.join("Inbox/aligned.wav"),
+        lib.root.join("Singles/Aligned.wav"),
+    )?;
+    Song::album("Different Album", "Song").write(&lib, "Inbox/Other/raw.wav")?;
+    fs::create_dir_all(lib.root.join("Albums/Different Album"))?;
+    fs::copy(
+        lib.root.join("Inbox/Other/raw.wav"),
+        lib.root.join("Albums/Different Album/Song.wav"),
+    )?;
+
+    let mut rules = tracks("Singles", "scan", "copy");
+    rules["albums"] = album_rule();
+    rules["albums"]["output"] = json!("copy");
+    rules["albums"]["filename_template"] = json!("{title}");
+    let job = app.submit(archive("Inbox", rules)).await?;
+    let job = app.finished(&job, JobStatus::PartiallyFailed).await?;
+    let rows = app.rows(&job).await?;
+    for path in ["Inbox/aligned.wav", "Inbox/Other/raw.wav"] {
+        assert_eq!(
+            result(&rows, path)?.result.reason.as_deref(),
+            Some("archive_already_mapped"),
+            "{rows:?}"
+        );
+    }
+    assert_eq!(
+        result(&rows, "Inbox/Record/broken.wav")?
+            .result
+            .reason
+            .as_deref(),
+        Some("read_failed"),
+        "{rows:?}"
+    );
+    assert_eq!(fs::read_dir(lib.root.join("Singles"))?.count(), 1);
     Ok(())
 }
 

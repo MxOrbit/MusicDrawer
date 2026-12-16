@@ -36,16 +36,15 @@ pub(crate) fn same_output_name(path: &str, proposed: &str) -> bool {
 /// An existing audio alias can only be reused when its whole lyric stem
 /// is free or already points to the corresponding files at the source.
 pub(crate) fn compatible_link_lyrics(root: &Path, source: &str, alias: &str) -> Result<bool> {
-    let (source_dir, audio) = open_parent(root, source)?;
     let (target_dir, name) = open_parent(root, alias)?;
-    let from = split_path(source).context("invalid link source")?.0;
+    let (from, audio) = split_path(source).context("invalid link source")?;
     let to = split_path(alias).context("invalid link path")?.0;
     let names = Names::read(&target_dir)?;
     if names.other_audio(name, name).is_some() {
         return Ok(false);
     }
     let mut existing = names.lyrics(name);
-    for lyric in super::lyrics::lyric_names(&source_dir, audio)? {
+    for lyric in super::lyrics::representatives(root, source, &|_| false)? {
         let Some(target) = super::lyrics::for_target(&lyric, audio, name) else {
             return Ok(false);
         };
@@ -159,7 +158,10 @@ pub(crate) fn owned_link_gap(
         changed: None,
     };
     let lyrics = Names::read(&source_dir)?.lyrics(audio);
-    let Ok(lyrics) = super::capture_lyrics(source, &source_dir, &movement, &lyrics)? else {
+    let (selected, _) = super::lyrics::select(root, source, &source_dir, &|_| false)?;
+    let Ok(lyrics) =
+        super::capture_lyrics(source, &source_dir, &movement, &lyrics, (&selected, false))?
+    else {
         return Ok(false);
     };
     let mut owned = 0;
@@ -463,10 +465,17 @@ pub(super) struct Settings {
     renamed: bool,
     shared: Vec<shared::SharedLyrics>,
     proof: Vec<shared::StageProof>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    aliases: Vec<super::lyrics::AliasProof>,
 }
 
 impl Settings {
-    pub(super) fn new(anchor: &str, renamed: bool, originals: Vec<FileMove>) -> Self {
+    pub(super) fn new(
+        anchor: &str,
+        renamed: bool,
+        originals: Vec<FileMove>,
+        aliases: Vec<super::lyrics::AliasProof>,
+    ) -> Self {
         Self {
             source_stamp: None,
             destination_anchor: anchor.to_owned(),
@@ -476,7 +485,67 @@ impl Settings {
                 .map(shared::SharedLyrics::new)
                 .collect(),
             proof: Vec::new(),
+            aliases,
         }
+    }
+
+    pub(super) fn retained_alias_names<'a>(
+        &'a self,
+        plan: &'a super::Intent,
+    ) -> impl Iterator<Item = &'a String> {
+        self.aliases.iter().filter_map(|alias| {
+            let selected = if self.has_shared_lyrics() {
+                self.shared.iter().any(|shared| shared.name == alias.name)
+            } else {
+                plan.lyrics.iter().any(|lyric| lyric.source == alias.name)
+            };
+            (!selected).then_some(&alias.name)
+        })
+    }
+
+    pub(super) fn verified_literal_alias(&self, audio: &str, lyric: &FileMove) -> bool {
+        !self.has_shared_lyrics()
+            && super::lyrics::literal_bare_lyric(audio, &lyric.source)
+            && self
+                .aliases
+                .iter()
+                .any(|alias| alias.name == lyric.source && alias.identity == lyric.identity)
+    }
+
+    pub(super) fn guard_aliases(
+        &self,
+        root: &Path,
+        target_parent: &str,
+        plan: &super::Intent,
+        observations: &[Observation],
+        complete: bool,
+    ) -> Result<Vec<activity::FileGuard>> {
+        let (source_parent, _) = split_path(&plan.path).context("invalid move source")?;
+        let mut guards = Vec::new();
+        for alias in &self.aliases {
+            let moved = (!self.has_shared_lyrics())
+                .then(|| {
+                    plan.lyrics.iter().enumerate().find(|(index, lyric)| {
+                        lyric.source == alias.name
+                            && (complete || observations[*index].position == Position::Moved)
+                    })
+                })
+                .flatten();
+            let path = if let Some((_, lyric)) = moved {
+                relative_path(target_parent, &lyric.destination)
+            } else if complete {
+                // Current source aliases are independent after publication.
+                continue;
+            } else {
+                relative_path(source_parent, &alias.name)
+            };
+            guards.push(
+                alias
+                    .verify(root, &path, moved.is_some())
+                    .with_context(|| format!("Verify archive lyric {path:?}"))?,
+            );
+        }
+        Ok(guards)
     }
 
     pub(super) fn original(&self, index: usize) -> Option<&str> {
@@ -502,6 +571,14 @@ impl Settings {
         }
         let mut stages = std::collections::HashSet::new();
         let mut targets = std::collections::HashSet::new();
+        for alias in &self.aliases {
+            ensure!(
+                super::valid_name(&alias.name)
+                    && super::lyrics::matches(&plan.audio.source, &alias.name)
+                    && !alias.identity.same_file(&plan.audio.identity),
+                "invalid archive lyric alias"
+            );
+        }
         for (index, shared) in self.shared.iter().enumerate() {
             ensure!(
                 shared.valid_stage_name()
@@ -631,7 +708,15 @@ impl Settings {
             )));
         }
         let target_lyrics = target_names.lyrics(&audio.destination);
-        let mut expected = Vec::new();
+        let mut expected = plan
+            .lyrics
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| {
+                observations.is_none_or(|entries| entries[*index].position == Position::Moved)
+            })
+            .map(|(_, lyric)| &lyric.destination)
+            .collect::<Vec<_>>();
         for (index, lyric) in plan.lyrics.iter().enumerate() {
             if target_names.shadows(&audio.destination, &lyric.destination) {
                 return Ok(Some((
@@ -643,7 +728,6 @@ impl Settings {
                 )));
             }
             if observations.is_none_or(|entries| entries[index].position == Position::Moved) {
-                expected.push(&lyric.destination);
                 if let Some(proof) = self.proof.get(index)
                     && !proof.matches(target, &lyric.destination, true)?
                 {
@@ -655,7 +739,7 @@ impl Settings {
                         ),
                     )));
                 }
-            } else if target_names.normalized_entry(&lyric.destination) {
+            } else if target_names.normalized_entry_outside(&lyric.destination, &expected) {
                 return Ok(Some((
                     "destination_exists",
                     anyhow!("Lyric destination {:?} is occupied", lyric.destination),
@@ -688,9 +772,16 @@ impl Settings {
         if let Err(error) = super::reopen_observed(root, parent, &target.ancestors)? {
             return Ok(Err(error));
         }
+        super::lyrics::select(
+            root,
+            &relative_path(parent, &plan.audio.destination),
+            target,
+            &|_| false,
+        )?;
         if let Some((_, error)) = self.verify_target(target, plan, true, None)? {
             return Ok(Err(error));
         }
+        self.guard_aliases(root, parent, plan, &[], true)?;
         for entry in std::iter::once(&plan.audio).chain(&plan.lyrics) {
             // With no access to the old pathname, a remaining hard link could
             // be a second name for an entry that never moved.
@@ -727,7 +818,7 @@ impl Settings {
         }
         let source_names = Names::read(source)?;
         let observed = source_names.lyrics(&audio.source);
-        let expected = if self.has_shared_lyrics() {
+        let mut expected = if self.has_shared_lyrics() {
             if audio_moved {
                 return Ok(None);
             }
@@ -751,6 +842,8 @@ impl Settings {
             }
             remaining
         };
+        expected.extend(self.retained_alias_names(plan));
+        expected.sort_unstable();
         if !observed.iter().eq(expected) {
             return Ok(Some((
                 "lyrics_conflict",
@@ -867,17 +960,22 @@ fn incomplete_error(
     stage: FileErrorStage,
     error: &anyhow::Error,
 ) -> anyhow::Error {
-    Incomplete {
-        item: item(
-            intent.source_path(),
-            &intent.target_path(),
-            ItemStatus::Failed,
-            Some("archive_incomplete"),
-            &intent.0.movement.media,
-        )
-        .with_file_error(stage, error_message(error)),
+    let mut item = item(
+        intent.source_path(),
+        &intent.target_path(),
+        ItemStatus::Failed,
+        Some("archive_incomplete"),
+        &intent.0.movement.media,
+    )
+    .with_file_error(stage, error_message(error));
+    if let Some(conflict) = error.downcast_ref::<super::lyrics::Conflict>() {
+        item.details
+            .as_mut()
+            .expect("file error details")
+            .archive_conflicting_paths
+            .clone_from(&conflict.paths);
     }
-    .into()
+    Incomplete { item }.into()
 }
 
 fn completed_or_pending(item: JobItem) -> Result<JobItem> {
@@ -887,8 +985,56 @@ fn completed_or_pending(item: JobItem) -> Result<JobItem> {
     Ok(item)
 }
 
+fn render_lyric_targets(source: &str, target: &str, entries: &mut [FileMove]) -> Option<()> {
+    use crate::domain::music_unit::{lyric_suffix, stem};
+    use std::collections::HashSet;
+
+    let mut normalized_names = HashSet::new();
+    let mut used = HashSet::new();
+    for entry in entries {
+        let standard = super::lyrics::for_target(&entry.source, source, target)?;
+        let name = if normalized_names.insert(normalized(&standard)) {
+            standard
+        } else {
+            // A verified repeat keeps its original spelling where it still
+            // belongs to the new stem. Renaming the stem can consume those
+            // spellings, so try the original extension and then case variants.
+            let suffix = lyric_suffix(source, &entry.source)?;
+            let available = |name: &str| {
+                !used.contains(name)
+                    && super::valid_lyric_variant(&entry.source, source, target, name)
+            };
+            let with_suffix = format!("{}{suffix}", stem(target));
+            [entry.source.clone(), with_suffix]
+                .into_iter()
+                .chain((1..=used.len()).map_while(|index| ascii_case_variant(&standard, index)))
+                .find(|name| available(name))?
+        };
+        used.insert(name.clone());
+        entry.destination = name;
+    }
+    Some(())
+}
+
+fn ascii_case_variant(name: &str, mut bits: usize) -> Option<String> {
+    let mut spelling = name.as_bytes().to_vec();
+    for byte in spelling
+        .iter_mut()
+        .filter(|byte| byte.is_ascii_alphabetic())
+    {
+        if bits & 1 != 0 {
+            *byte ^= 0x20;
+        }
+        bits >>= 1;
+        if bits == 0 {
+            return String::from_utf8(spelling).ok();
+        }
+    }
+    None
+}
+
 pub(super) fn plan_move(
-    path: &str,
+    (root, path): (&Path, &str),
     media: &Media,
     source: &PinnedDirectory,
     target: Option<&PinnedDirectory>,
@@ -906,11 +1052,27 @@ pub(super) fn plan_move(
     let same_directory = target.is_some_and(|target| source.id() == target.id());
     let source_names = Names::read(source)?;
     let names = source_names.lyrics(&audio.source);
-    let mut lyrics = match super::capture_lyrics(path, source, &audio, &names)? {
-        Ok(entries) => entries,
-        Err(error) => return done(ItemStatus::Skipped, Some("lyrics_conflict"), Some(error)),
-    };
-    let shared = !lyrics.is_empty() && super::lyrics::has_other_audio(source, &audio.source)?;
+    let (selected, aliases) = super::lyrics::select(root, path, source, &|_| false)?;
+    ensure!(
+        Names::read(source)?.lyrics(&audio.source) == names,
+        crate::infrastructure::discovery::ReadChanged
+    );
+    let shared = !names.is_empty() && super::lyrics::has_other_audio(source, &audio.source)?;
+    let mut lyrics =
+        match super::capture_lyrics(path, source, &audio, &names, (&selected, !shared))? {
+            Ok(entries) => entries,
+            Err(error) => return done(ItemStatus::Skipped, Some("lyrics_conflict"), Some(error)),
+        };
+    if render_lyric_targets(&audio.source, &audio.destination, &mut lyrics).is_none() {
+        return done(
+            ItemStatus::Skipped,
+            Some("invalid_filename"),
+            Some(anyhow!(
+                "No distinct lyric spellings for {:?}",
+                audio.destination
+            )),
+        );
+    }
     let extra = lyrics
         .iter()
         .map(|entry| {
@@ -939,11 +1101,15 @@ pub(super) fn plan_move(
             let Some(candidate) = numbered(proposed, index, max_name) else {
                 return done(ItemStatus::Skipped, Some("invalid_filename"), None);
             };
+            if render_lyric_targets(&audio.source, &candidate, &mut lyrics).is_none() {
+                return done(
+                    ItemStatus::Skipped,
+                    Some("invalid_filename"),
+                    Some(anyhow!("No distinct lyric spellings for {candidate:?}")),
+                );
+            }
             let mut available = true;
-            for lyric in &mut lyrics {
-                lyric.destination =
-                    super::lyrics::for_target(&lyric.source, &audio.source, &candidate)
-                        .context("cannot render the selected lyric suffix")?;
+            for lyric in &lyrics {
                 if same_directory && super::lyrics::matches(&candidate, &lyric.source)
                     || names.shadows(&candidate, &lyric.destination)
                     || names.normalized_entry(&lyric.destination)
@@ -994,7 +1160,7 @@ pub(super) fn plan_move(
         ancestors: source.ancestors.clone(),
         audio,
         lyrics,
-        merge: Settings::new(destination_anchor, renamed, originals),
+        merge: Settings::new(destination_anchor, renamed, originals, aliases),
         media: media.clone(),
     }))
 }

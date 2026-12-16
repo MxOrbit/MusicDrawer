@@ -430,6 +430,7 @@
     "archive_copy_moved": "已移动其他副本",
     "archive_copy_deleted": "已永久删除其他副本",
     "archive_selection_changed": "副本在比较后发生变化",
+    "archive_dependency_failed": "关联文件失败，归档受阻",
     "archive_fingerprint_unavailable": "音频指纹不可用",
     "archive_disposition_directory": "其他副本的文件夹与本次归档冲突",
     "archive_units_combined": "已合并曲目内容",

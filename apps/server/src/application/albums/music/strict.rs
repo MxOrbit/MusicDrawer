@@ -8,14 +8,14 @@ use std::{
 
 use anyhow::Result;
 
-use super::Input;
+use super::{Input, failures::Issue};
 use crate::{
     application::queue::check_cancelled,
     domain::organization::{ArchiveReleaseTrack, MusicBranch, ReleaseIdentity, music_releases},
 };
-use evidence::{Album, Unit, UnitKey};
+use evidence::{Album, Digest, Unit, UnitKey};
 
-pub(super) use evidence::{LinkEvidence, digest, stamp, stamp_in_scope};
+pub(super) use evidence::{LinkEvidence, digest, stamp, stamp_in_scope, verify_lyrics};
 
 const AMBIGUOUS: &str = "archive_mapping_ambiguous";
 const UNVERIFIED: &str = "archive_mapping_unverified";
@@ -24,10 +24,17 @@ const DIFFERENT: &str = "archive_mapping_different";
 type Inputs = BTreeMap<String, Arc<Input>>;
 type Pairs<'a> = Vec<(&'a str, &'a str)>;
 
+pub(super) enum Unobserved {
+    Unknown(Option<Digest>),
+    Track(Digest),
+    Album(Vec<ReleaseIdentity>),
+}
+
 #[derive(Default, Debug)]
 pub(super) struct Comparison {
     pub pairs: BTreeMap<String, String>,
     pub issues: BTreeMap<String, &'static str>,
+    pub failures: BTreeMap<String, Issue>,
     pub peers: BTreeMap<String, String>,
     /// Stamps captured by the reads that established each pair.
     pub stamps: BTreeMap<String, String>,
@@ -40,7 +47,7 @@ fn compare(
     targets: &Inputs,
     merge_albums: bool,
 ) -> Result<Comparison> {
-    compare_in_scope(root, sources, targets, merge_albums, &|_| false)
+    compare_in_scope(root, sources, targets, merge_albums, &|_| false, &[])
 }
 
 pub(super) fn compare_in_scope(
@@ -49,13 +56,14 @@ pub(super) fn compare_in_scope(
     targets: &Inputs,
     merge_albums: bool,
     ignored: &dyn Fn(&str) -> bool,
+    unobserved: &[Unobserved],
 ) -> Result<Comparison> {
     if targets.is_empty() {
         return Ok(Comparison::default());
     }
-    let sources = Observed::read(root, sources, ignored)?;
-    let targets = Observed::read(root, targets, ignored)?;
     let mut result = Comparison::default();
+    let sources = Observed::read(root, sources, ignored, &mut result.failures)?;
+    let targets = Observed::read(root, targets, ignored, &mut result.failures)?;
     for (&path, target) in &targets.tracks {
         let reason = if target.unit.is_some()
             && (target.input.branch != Some(MusicBranch::Album) || target.release().is_some())
@@ -66,13 +74,21 @@ pub(super) fn compare_in_scope(
         };
         result.issues.insert(path.to_owned(), reason);
     }
-    compare_tracks(root, &sources, &targets, &mut result)?;
-    compare_albums(root, &sources, &targets, merge_albums, &mut result)?;
+    compare_tracks(root, &sources, &targets, unobserved, &mut result)?;
+    compare_albums(
+        root,
+        &sources,
+        &targets,
+        merge_albums,
+        unobserved,
+        &mut result,
+    )?;
     Ok(result)
 }
 
 struct Track<'a> {
     input: &'a Input,
+    audio: Option<Digest>,
     unit: Option<Unit>,
 }
 
@@ -127,7 +143,12 @@ struct AlbumTracks<'a> {
 }
 
 impl<'a> Observed<'a> {
-    fn read(root: &Path, inputs: &'a Inputs, ignored: &'a dyn Fn(&str) -> bool) -> Result<Self> {
+    fn read(
+        root: &Path,
+        inputs: &'a Inputs,
+        ignored: &'a dyn Fn(&str) -> bool,
+        failures: &mut BTreeMap<String, Issue>,
+    ) -> Result<Self> {
         let mut tracks = BTreeMap::new();
         let mut containers = BTreeMap::<&str, Vec<&str>>::new();
         for (path, input) in inputs {
@@ -138,20 +159,33 @@ impl<'a> Observed<'a> {
             if input.branch == Some(MusicBranch::Album) {
                 containers.entry(&input.album).or_default().push(path);
             }
-            let unit = available(Unit::read(root, input, ignored))?;
-            tracks.insert(path.as_str(), Track { input, unit });
+            let (audio, proof) = match Unit::read(root, input, ignored) {
+                Ok((digest, proof)) => (Some(digest), proof),
+                Err(error) => (None, Err(error)),
+            };
+            let unit = match proof {
+                Ok(unit) => Some(unit),
+                Err(error) => {
+                    failures.insert(path.clone(), Issue::read(&input.member.path, error)?);
+                    None
+                }
+            };
+            tracks.insert(path.as_str(), Track { input, audio, unit });
         }
         let mut albums = BTreeMap::new();
         for (name, members) in containers {
             check_cancelled()?;
-            let evidence = available(Album::read(
-                root,
+            let evidence = available(
                 name,
-                members
-                    .iter()
-                    .map(|path| tracks[path].input.member.path.as_str()),
-                ignored,
-            ))?;
+                Album::read(
+                    root,
+                    name,
+                    members
+                        .iter()
+                        .map(|path| tracks[path].input.member.path.as_str()),
+                    ignored,
+                ),
+            )?;
             albums.insert(name, AlbumTracks { members, evidence });
         }
         Ok(Self {
@@ -169,27 +203,36 @@ impl<'a> Observed<'a> {
             .collect()
     }
 
-    fn current<'b>(&self, root: &Path, members: impl IntoIterator<Item = &'b str>) -> Result<bool> {
+    fn current<'b>(
+        &self,
+        root: &Path,
+        members: impl IntoIterator<Item = &'b str>,
+        failures: &mut BTreeMap<String, Issue>,
+    ) -> Result<bool> {
+        let mut current = true;
         for path in members {
             check_cancelled()?;
             let track = &self.tracks[path];
             let Some(unit) = &track.unit else {
-                return Ok(false);
+                current = false;
+                continue;
             };
-            if available(unit.verify(root, &track.input.member.path, self.ignored))?.is_none() {
-                return Ok(false);
+            let actual = &track.input.member.path;
+            if let Err(error) = unit.verify(root, actual, self.ignored) {
+                failures.insert(path.to_owned(), Issue::read(actual, error)?);
+                current = false;
             }
         }
-        Ok(true)
+        Ok(current)
     }
 }
 
-fn available<T>(proof: Result<T>) -> Result<Option<T>> {
+fn available<T>(path: &str, proof: Result<T>) -> Result<Option<T>> {
     match proof {
         Ok(value) => Ok(Some(value)),
         Err(error) => {
-            check_cancelled()?;
-            tracing::debug!(%error, "archive mapping evidence could not be verified");
+            tracing::debug!(%error, %path, "archive album evidence could not be verified");
+            Issue::read(path, error)?;
             Ok(None)
         }
     }
@@ -205,16 +248,26 @@ fn compare_tracks(
     root: &Path,
     sources: &Observed<'_>,
     targets: &Observed<'_>,
+    unobserved: &[Unobserved],
     result: &mut Comparison,
 ) -> Result<()> {
     let mut groups = BTreeMap::<&UnitKey, Copies<'_>>::new();
-    // Until both sides have been read, a missing digest could compete with
-    // any apparent singleton. Track paths and display tags cannot exclude it.
-    let incomplete = sources
+    // Full bytes include the tags. A lyric failure can only compete with
+    // otherwise identical audio, even if the display metadata is the same.
+    let incomplete: BTreeSet<_> = sources
         .tracks
         .values()
         .chain(targets.tracks.values())
-        .any(|track| track.input.branch == Some(MusicBranch::Track) && track.unit.is_none());
+        .filter(|track| track.input.branch == Some(MusicBranch::Track) && track.unit.is_none())
+        .map(|track| track.audio)
+        .chain(unobserved.iter().filter_map(|input| match input {
+            Unobserved::Unknown(digest) => Some(*digest),
+            Unobserved::Track(digest) => Some(Some(*digest)),
+            Unobserved::Album(_) => None,
+        }))
+        .collect();
+    let uncertain =
+        |track: &Track<'_>| incomplete.contains(&None) || incomplete.contains(&track.audio);
     for (&path, track) in &sources.tracks {
         if track.input.branch == Some(MusicBranch::Track)
             && let Some(unit) = &track.unit
@@ -227,7 +280,7 @@ fn compare_tracks(
             if let Some(unit) = &track.unit {
                 groups.entry(&unit.key).or_default().targets.push(path);
             }
-            if incomplete {
+            if uncertain(track) {
                 result.issues.insert(path.to_owned(), UNVERIFIED);
             }
         }
@@ -237,10 +290,14 @@ fn compare_tracks(
             (&[source], &[target])
                 if !sources.tracks[source].same_file(&targets.tracks[target]) =>
             {
-                if !incomplete
-                    && sources.current(root, [source])?
-                    && targets.current(root, [target])?
-                {
+                let verified = if uncertain(&targets.tracks[target]) {
+                    false
+                } else {
+                    let source_current = sources.current(root, [source], &mut result.failures)?;
+                    let target_current = targets.current(root, [target], &mut result.failures)?;
+                    source_current && target_current
+                };
+                if verified {
                     result.pairs.insert(source.to_owned(), target.to_owned());
                     result
                         .stamps
@@ -285,11 +342,31 @@ struct AlbumMatch<'a> {
     anchor: &'a str,
 }
 
+fn has_unobserved_album(
+    side: &Observed<'_>,
+    album: &AlbumTracks<'_>,
+    missing: &[Unobserved],
+) -> bool {
+    missing.iter().any(|input| match input {
+        Unobserved::Unknown(_) => true,
+        Unobserved::Track(_) => false,
+        Unobserved::Album(releases) => {
+            releases.is_empty()
+                || album
+                    .members
+                    .iter()
+                    .filter_map(|path| side.tracks[path].release())
+                    .any(|known| releases.iter().any(|unknown| unknown.same_release(known)))
+        }
+    })
+}
+
 fn compare_albums(
     root: &Path,
     sources: &Observed<'_>,
     targets: &Observed<'_>,
     merge_albums: bool,
+    missing: &[Unobserved],
     result: &mut Comparison,
 ) -> Result<()> {
     let mut index = BTreeMap::<String, Vec<&str>>::new();
@@ -309,7 +386,11 @@ fn compare_albums(
             .flatten()
             .copied()
             .collect::<BTreeSet<_>>();
-        let mut issue = DIFFERENT;
+        let mut issue = if has_unobserved_album(targets, target, missing) {
+            UNVERIFIED
+        } else {
+            DIFFERENT
+        };
         let mut proposals = Vec::new();
         for source_name in candidates {
             if source_name == target_name {
@@ -361,12 +442,13 @@ fn compare_albums(
             set_issues(result, &target.members, AMBIGUOUS);
             continue;
         }
-        if unverified.contains(source_name) {
+        if unverified.contains(source_name) || has_unobserved_album(sources, source, missing) {
             set_issues(result, &target.members, UNVERIFIED);
             continue;
         }
         let verified = |album: &AlbumTracks<'_>, name| {
             available(
+                name,
                 album
                     .evidence
                     .as_ref()
@@ -374,8 +456,12 @@ fn compare_albums(
                     .verify(root, name, sources.ignored),
             )
         };
-        if !sources.current(root, source.members.iter().copied())?
-            || !targets.current(root, target.members.iter().copied())?
+        let source_current =
+            sources.current(root, source.members.iter().copied(), &mut result.failures)?;
+        let target_current =
+            targets.current(root, target.members.iter().copied(), &mut result.failures)?;
+        if !source_current
+            || !target_current
             || verified(source, source_name)?.is_none()
             || verified(target, target_name)?.is_none()
         {

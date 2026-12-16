@@ -401,6 +401,13 @@ impl Application {
             Err(error) if error.is::<discovery::ReadChanged>() => {
                 return Err(Deferred::new("file_busy", Duration::from_secs(1)).into());
             }
+            Err(error) if error.is::<filesystem::lyrics::Conflict>() => {
+                let mut item = music::failures::Issue::read(&path, error)?.item(path);
+                music.annotate(&mut item);
+                return self
+                    .put_observed_item(&job.id, &original, file_id.as_deref(), item)
+                    .await;
+            }
             Err(error) => {
                 let error = error.context(format!(
                     "Plan primary album move from {path:?} to {:?}",

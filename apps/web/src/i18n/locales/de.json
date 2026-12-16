@@ -430,6 +430,7 @@
     "archive_copy_moved": "Weitere Kopie verschoben",
     "archive_copy_deleted": "Weitere Kopie dauerhaft gelöscht",
     "archive_selection_changed": "Eine Kopie wurde nach dem Vergleich geändert",
+    "archive_dependency_failed": "Durch einen Fehler bei einer zugehörigen Datei blockiert",
     "archive_fingerprint_unavailable": "Audiofingerabdrücke nicht verfügbar",
     "archive_disposition_directory": "Ordner für weitere Kopien steht im Konflikt mit diesem Archivierungslauf",
     "archive_units_combined": "Titelinhalte zusammengeführt",

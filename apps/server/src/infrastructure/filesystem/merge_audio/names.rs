@@ -53,8 +53,14 @@ impl Names {
     }
 
     pub(super) fn normalized_entry(&self, proposed: &str) -> bool {
+        self.normalized_entry_outside(proposed, &[])
+    }
+
+    pub(super) fn normalized_entry_outside(&self, proposed: &str, allowed: &[&String]) -> bool {
         let key = normalized(proposed);
-        self.names.iter().any(|name| normalized(name) == key)
+        self.names
+            .iter()
+            .any(|name| normalized(name) == key && !allowed.contains(&name))
     }
 
     pub(super) fn lyrics(&self, audio: &str) -> Vec<String> {

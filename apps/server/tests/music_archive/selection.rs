@@ -1,4 +1,4 @@
-use std::{fs, io::Cursor, path::Path, time::Duration};
+use std::{fs, io::Cursor, os::unix::fs::PermissionsExt, path::Path, time::Duration};
 
 use anyhow::{Context, Result};
 use lofty::{
@@ -17,7 +17,9 @@ use rustix::fs::{FlockOperation, flock};
 use serde_json::json;
 
 use super::{
-    Library, album_rule, archive, library,
+    Library, album_rule, archive,
+    fixture::until,
+    library,
     media::{FIRST, Original, SECOND, Song},
     result, selected,
 };
@@ -29,6 +31,244 @@ fn rules(strategy: &str, disposition: &str) -> serde_json::Value {
         "disposition": disposition
     });
     json!({"albums": rule, "mode": "full"})
+}
+
+#[tokio::test]
+async fn unavailable_winner_protects_its_copies_and_leaves_other_tracks_runnable() -> Result<()> {
+    let library = library()?;
+    let winner_path = "Inbox/A/Song.wav";
+    let other_path = "Inbox/B/Song.wav";
+    let independent_path = "Inbox/A/Second.wav";
+    let track = Song {
+        release: Some(FIRST),
+        track: Some(1),
+        disc: Some(1),
+        ..Song::album("Record", "Song")
+    };
+    let winner = track.write(&library, winner_path)?;
+    let other = track.write(&library, other_path)?;
+    let second = Song {
+        title: Some("Second"),
+        track: Some(2),
+        ..track
+    };
+    let independent = second.write(&library, independent_path)?;
+    for (name, offset) in [(winner_path, 1), (other_path, 0)] {
+        fs::File::open(library.root.join(name))?
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + offset))?;
+    }
+    let lyric = library.root.join("Inbox/A/Song.lrc");
+    let bytes = b"[00:01.00]Synthetic lyrics";
+    fs::write(&lyric, bytes)?;
+    let app = library.start().await?;
+    app.scan("Inbox").await?;
+    fs::set_permissions(&lyric, fs::Permissions::from_mode(0o000))?;
+    if fs::File::open(&lyric).is_ok() {
+        return Ok(()); // The test process can bypass file mode checks.
+    }
+
+    let request = rules("best", "delete");
+    let first = app.submit(archive("Inbox", request.clone())).await?;
+    let first = until("archive failure isolation", || async {
+        let job = app.job(&first.id).await?;
+        Ok(job.status.is_terminal().then_some(job))
+    })
+    .await?;
+    let rows = app.rows(&first).await?;
+    assert_eq!(first.status, JobStatus::PartiallyFailed, "{rows:?}");
+    assert_eq!(
+        (first.updated, first.skipped, first.failed),
+        (1, 1, 1),
+        "{rows:?}"
+    );
+    let failure = result(&rows, winner_path)?;
+    assert_eq!(failure.result.reason.as_deref(), Some("read_failed"));
+    let blocked = result(&rows, other_path)?;
+    assert_eq!(
+        blocked.result.reason.as_deref(),
+        Some("archive_dependency_failed")
+    );
+    let details: JobFileDetails = app
+        .get(&format!(
+            "/api/jobs/{}/items/{}/details",
+            first.id, blocked.id
+        ))
+        .await?;
+    assert_eq!(details.archive_blocked_by, [winner_path]);
+    winner.check(&library, winner_path)?;
+    other.check(&library, other_path)?;
+    independent.check(&library, "Albums/Record/Second.wav")?;
+    fs::set_permissions(&lyric, fs::Permissions::from_mode(0o600))?;
+    assert_eq!(fs::read(&lyric)?, bytes);
+
+    let ids = [failure, blocked]
+        .into_iter()
+        .map(|row| row.file_id.clone().context("missing bound music input"))
+        .collect::<Result<Vec<_>>>()?;
+    let repaired = app.run(selected(&ids, request)).await?;
+    let repaired_rows = app.rows(&repaired).await?;
+    assert_eq!(repaired_rows.len(), 2, "{repaired_rows:?}");
+    independent.check(&library, "Albums/Record/Second.wav")?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn best_keep_archives_verified_better_audio_when_a_lower_copys_lyric_cannot_be_read()
+-> Result<()> {
+    let library = library()?;
+    let older = "Inbox/A/Song.wav";
+    let newer = "Inbox/B/Song.wav";
+    let track = Song {
+        release: Some(FIRST),
+        track: Some(1),
+        disc: Some(1),
+        ..Song::album("Record", "Song")
+    };
+    let retained = track.write(&library, older)?;
+    let winner = track.write(&library, newer)?;
+    for (path, offset) in [(older, 0), (newer, 1)] {
+        fs::File::open(library.root.join(path))?
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + offset))?;
+    }
+    let lyric = library.root.join("Inbox/A/Song.lrc");
+    fs::write(&lyric, b"[00:01.00]Lyrics")?;
+    fs::set_permissions(&lyric, fs::Permissions::from_mode(0o000))?;
+    if fs::File::open(&lyric).is_ok() {
+        return Ok(());
+    }
+    let app = library.start().await?;
+    let job = app
+        .run_with_status(
+            archive("Inbox", rules("best", "keep")),
+            JobStatus::PartiallyFailed,
+        )
+        .await?;
+    let rows = app.rows(&job).await?;
+    assert_eq!(
+        (job.updated, job.skipped, job.failed),
+        (1, 0, 1),
+        "{rows:?}"
+    );
+    assert_eq!(
+        result(&rows, older)?.result.reason.as_deref(),
+        Some("read_failed")
+    );
+    assert_eq!(result(&rows, newer)?.result.status, ItemStatus::Updated);
+    winner.check(&library, "Albums/Record/Song.wav")?;
+    retained.check(&library, older)?;
+    fs::set_permissions(&lyric, fs::Permissions::from_mode(0o600))?;
+    assert_eq!(fs::read(lyric)?, b"[00:01.00]Lyrics");
+    Ok(())
+}
+
+#[tokio::test]
+async fn identical_lyric_aliases_produce_one_managed_link_and_replay() -> Result<()> {
+    use std::io::{ErrorKind, Write};
+
+    let library = library()?;
+    let audio = "Inbox/Song.wav";
+    let song = Song::loose("Song").write(&library, audio)?;
+    let words = b"[00:01.00]Lyrics";
+    fs::write(library.root.join("Inbox/Song.lrc"), words)?;
+    match fs::File::options()
+        .write(true)
+        .create_new(true)
+        .open(library.root.join("Inbox/Song.LRC"))
+    {
+        Ok(mut alias) => alias.write_all(words)?,
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => return Ok(()),
+        Err(error) => return Err(error.into()),
+    }
+    let app = library.start().await?;
+    let request = archive(
+        "Inbox",
+        json!({
+            "mode": "scan",
+            "tracks": { "destination": "Singles", "output": "link", "filename_template": "{title}" }
+        }),
+    );
+    let initial = app.run(request.clone()).await?;
+    assert_eq!((initial.updated, initial.failed), (1, 0));
+    let target = library.root.join("Singles/Singer/Song.lrc");
+    let link = fs::read_link(&target)?;
+    assert_eq!(fs::read(&target)?, words);
+    assert_eq!(
+        fs::read_dir(target.parent().context("link parent")?)?.count(),
+        2
+    );
+    let repeated = app.run(request).await?;
+    assert_eq!((repeated.updated, repeated.failed), (0, 0));
+    assert_eq!(fs::read_link(target)?, link);
+    for path in ["Inbox/Song.lrc", "Inbox/Song.LRC"] {
+        assert_eq!(fs::read(library.root.join(path))?, words);
+    }
+    song.check(&library, audio)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn moving_the_literal_language_owner_does_not_give_its_alias_to_the_shorter_stem()
+-> Result<()> {
+    use std::{
+        io::{ErrorKind, Write},
+        os::unix::fs::MetadataExt,
+    };
+
+    let library = library()?;
+    let short = Song::loose("Song").write(&library, "Inbox/Song.flac")?;
+    let literal = Song::loose("Song.en").write(&library, "Inbox/Song.en.flac")?;
+    let root = &library.root;
+    let bare_lyric = b"[00:00.01]Short stem lyric";
+    let literal_lyric = b"[00:00.01]Literal stem lyric";
+    fs::write(root.join("Inbox/Song.lrc"), bare_lyric)?;
+    fs::write(root.join("Inbox/Song.en.lrc"), literal_lyric)?;
+    let alias = root.join("Inbox/Song.EN.LRC");
+    let mut file = match fs::File::options().write(true).create_new(true).open(alias) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    file.write_all(literal_lyric)?;
+    let alias_inode = file.metadata()?.ino();
+    drop(file);
+
+    let lock = fs::File::open(root.join("Inbox/Song.flac"))?;
+    flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
+    let app = library.start().await?;
+    let job = app
+        .submit(archive(
+            "Inbox",
+            json!({"mode": "full", "tracks": {"destination": "Singles", "filename_template": "{title}"}}),
+        ))
+        .await?;
+    let target = root.join("Singles/Singer");
+    until(
+        "literal audio and lyric move while the shorter stem is busy",
+        || async {
+            Ok(
+                (target.join("Song.en.flac").exists() && target.join("Song.en.lrc").exists())
+                    .then_some(()),
+            )
+        },
+    )
+    .await?;
+    flock(lock, FlockOperation::Unlock)?;
+
+    let job = app.finished(&job, JobStatus::Completed).await?;
+    assert_eq!(job.updated, 2);
+    short.check(&library, "Singles/Singer/Song.flac")?;
+    literal.check(&library, "Singles/Singer/Song.en.flac")?;
+    assert_eq!(fs::read(target.join("Song.lrc"))?, bare_lyric);
+    assert_eq!(fs::read(target.join("Song.en.lrc"))?, literal_lyric);
+    assert!(
+        fs::read_dir(&target)?
+            .filter_map(|entry| entry.ok())
+            .any(|entry| entry
+                .metadata()
+                .is_ok_and(|metadata| metadata.ino() == alias_inode)),
+        "literal lyric alias was not preserved with its owner"
+    );
+    Ok(())
 }
 
 async fn check_best_links(

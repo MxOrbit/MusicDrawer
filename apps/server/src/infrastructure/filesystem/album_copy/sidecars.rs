@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
-use std::os::unix::fs::FileExt;
 
 use super::*;
 use crate::domain::music_unit::{stem, stem_key};
+
+type SourceInputs = Vec<(String, CheckedFile)>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct LyricProof {
@@ -14,20 +15,9 @@ pub(super) struct LyricProof {
 }
 
 fn digest(file: &CheckedFile) -> Result<String> {
-    let mut hasher = blake3::Hasher::new();
-    let mut offset = 0;
-    let mut buffer = [0; 16 * 1024];
-    while offset < file.identity.size {
-        let length = (file.identity.size - offset).min(buffer.len() as u64) as usize;
-        file.guard
-            .file()
-            .read_exact_at(&mut buffer[..length], offset)
-            .with_context(|| format!("Verify lyric bytes at {:?}", file.path))?;
-        hasher.update(&buffer[..length]);
-        offset += length as u64;
-    }
-    file.recheck()?;
-    Ok(hasher.finalize().to_hex().to_string())
+    let digest = lyrics::guarded_digest(&file.guard)
+        .with_context(|| format!("Verify lyric bytes at {:?}", file.path))?;
+    Ok(blake3::Hash::from_bytes(digest).to_hex().to_string())
 }
 
 impl LyricProof {
@@ -64,10 +54,24 @@ impl CopyProof {
         let Some((parent, _)) = split_path(target) else {
             return Vec::new();
         };
-        self.lyrics
+        let mut paths = self
+            .lyrics
             .iter()
             .flat_map(|lyric| [lyric.source.clone(), relative_path(parent, &lyric.name)])
-            .collect()
+            .collect::<Vec<_>>();
+        if let Some((source, _)) = self
+            .lyrics
+            .first()
+            .and_then(|lyric| split_path(&lyric.source))
+        {
+            for alias in &self.source_aliases {
+                let path = relative_path(source, &alias.name);
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+        }
+        paths
     }
 
     pub(crate) fn copied_lyric(&self, name: &str, source: &str) -> Option<&CopyFileProof> {
@@ -154,14 +158,20 @@ impl SourceLyrics {
     pub(super) fn open(
         &self,
         root: &Path,
-        source_parent: &str,
-        source: &str,
-        target_parent: &str,
-        target: &str,
-    ) -> Result<Vec<(String, CheckedFile)>> {
-        let mut inputs = Vec::with_capacity(self.names.len());
+        source_path: &str,
+        target_path: &str,
+    ) -> Result<(SourceInputs, Vec<AliasProof>)> {
+        let (source_parent, source) = split_path(source_path).context("invalid copy source")?;
+        let (target_parent, target) = split_path(target_path).context("invalid copy target")?;
+        let directory = open_directory(root, source_parent)?;
+        let (selected, aliases) = lyrics::select(root, source_path, &directory, &|_| false)?;
+        ensure!(
+            Self::inspect(&directory, source)? == *self,
+            discovery::ReadChanged
+        );
+        let mut inputs = Vec::with_capacity(selected.len());
         let mut targets = BTreeSet::new();
-        for name in &self.names {
+        for name in &selected {
             let destination = for_target(name, source, target)
                 .ok_or_else(|| CopyConflict(anyhow!("Cannot map lyric {name:?} to {target:?}")))?;
             ensure!(
@@ -175,8 +185,18 @@ impl SourceLyrics {
             let file = CheckedFile::open(root, &relative_path(source_parent, name), None)?;
             inputs.push((destination, file));
         }
-        Ok(inputs)
+        Ok((inputs, aliases))
     }
+}
+
+pub(super) fn recheck_aliases(root: &Path, parent: &str, aliases: &[AliasProof]) -> Result<()> {
+    for alias in aliases {
+        let path = relative_path(parent, &alias.name);
+        alias
+            .verify(root, &path, false)
+            .with_context(|| format!("Verify lyric {path:?}"))?;
+    }
+    Ok(())
 }
 
 pub(super) fn inspect_targets(
@@ -184,11 +204,12 @@ pub(super) fn inspect_targets(
     directory: &PinnedDirectory,
     parent: &str,
     audio: &str,
-    mut inputs: Vec<(String, CheckedFile)>,
+    mut inputs: SourceInputs,
     previous: Option<&CopyProof>,
     verified_audio: bool,
 ) -> Result<Vec<CopyEntry>> {
     let existing = lyric_names(directory, audio)?;
+    lyrics::select(root, &relative_path(parent, audio), directory, &|_| false)?;
     if let Some(bare) = existing.iter().find(|name| bare_lrc(audio, name))
         && let Some((name, _)) = inputs.iter_mut().find(|(name, _)| bare_lrc(audio, name))
     {
@@ -238,11 +259,14 @@ pub(super) fn inspect_targets(
 }
 
 pub(super) fn recheck(
+    root: &Path,
     directory: &PinnedDirectory,
-    audio: &str,
+    audio_path: &str,
     lyrics: &[CopyEntry],
 ) -> Result<()> {
+    let (_, audio) = split_path(audio_path).context("invalid copy target")?;
     let names = lyric_names(directory, audio)?;
+    lyrics::select(root, audio_path, directory, &|_| false)?;
     let visible = lyrics
         .iter()
         .filter(|entry| entry.output.is_some())
@@ -265,5 +289,9 @@ pub(super) fn recheck(
             );
         }
     }
+    ensure!(
+        lyric_names(directory, audio)? == names,
+        discovery::ReadChanged
+    );
     Ok(())
 }

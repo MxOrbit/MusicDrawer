@@ -15,7 +15,7 @@ use crate::infrastructure::{audio::is_music, discovery};
 use super::activity::{
     EntryStamp, FileGuard, GuardResult, MoveBusy, WriteEvidence, publishing, try_guard,
 };
-use super::lyrics::{for_target, has_other_audio, lyric_names};
+use super::lyrics::{self, AliasProof, for_target, has_other_audio, lyric_names};
 use super::{
     FileIdentity, PinnedDirectory, archive, denied_path, lock_move_path, open_directory,
     relative_path, reopen_observed, split_path, stat, valid_name,
@@ -73,6 +73,8 @@ impl CopyProof {
 pub(crate) struct CopyProof {
     pub audio: CopyFileProof,
     lyrics: Vec<LyricProof>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    source_aliases: Vec<AliasProof>,
     // Terminal reconciliation verified the audio and this many ordered lyrics.
     // An explicit resume may only extend that prefix, never recreate it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,7 +106,10 @@ pub(crate) fn matches_output(
             return Ok(false);
         }
         let sidecars = SourceLyrics::inspect(&source_dir, source_name)?;
-        let inputs = sidecars.open(root, from, source_name, to, target_name)?;
+        let (inputs, aliases) = sidecars.open(root, source, target)?;
+        if aliases != proof.source_aliases {
+            return Ok(false);
+        }
         let entries = sidecars::inspect_targets(
             root,
             &target_dir,
@@ -117,8 +122,9 @@ pub(crate) fn matches_output(
         if entries.iter().any(|entry| entry.output.is_none()) {
             return Ok(false);
         }
-        sidecars::recheck(&target_dir, target_name, &entries)?;
+        sidecars::recheck(root, &target_dir, target, &entries)?;
         copy.recheck()?;
+        sidecars::recheck_aliases(root, from, &aliases)?;
         Ok(SourceLyrics::inspect(&source_dir, source_name)? == sidecars)
     };
     match verify() {
@@ -203,7 +209,10 @@ pub(crate) fn reconcile(
         );
 
         let names = lyric_names(&target, name)?;
-        let lyrics = proof.verify_lyrics(root, parent, name, &names);
+        let lyrics = (|| {
+            lyrics::select(root, destination, &target, &|_| false)?;
+            proof.verify_lyrics(root, parent, name, &names)
+        })();
         fs::fsync(&target).with_context(|| format!("Sync album copy directory {parent:?}"))?;
         reopen_observed(root, parent, &target.ancestors)?.map_err(CopyConflict)?;
         let verified = lyrics.and_then(|files| {
@@ -230,11 +239,13 @@ pub(crate) fn reconcile(
                     error,
                 }),
             },
-            Err(error) if error.is::<CopyConflict>() => Ok(Outcome::Incomplete {
-                identity: audio.identity,
-                verified_prefix: None,
-                error,
-            }),
+            Err(error) if error.is::<CopyConflict>() || error.is::<lyrics::Conflict>() => {
+                Ok(Outcome::Incomplete {
+                    identity: audio.identity,
+                    verified_prefix: None,
+                    error,
+                })
+            }
             Err(error) => Err(error),
         }
     })())
@@ -259,7 +270,10 @@ fn ensure_with(
         lock_move_path(&source_dir, source_parent)?;
         let audio = CheckedFile::open(root, source, Some(expected))?;
         let sidecars = SourceLyrics::inspect(&source_dir, source_name)?;
-        let inputs = sidecars.open(root, source_parent, source_name, target_parent, target_name)?;
+        let (inputs, aliases) = sidecars.open(root, source, destination)?;
+        if let Some(previous) = receipt.previous {
+            ensure!(aliases == previous.source_aliases, discovery::ReadChanged);
+        }
         let target_dir = open_target(root, anchor, parts, &source_dir, evidence.as_deref_mut())?;
         if target_dir.id() != source_dir.id() {
             lock_move_path(&target_dir, target_parent)?;
@@ -308,7 +322,8 @@ fn ensure_with(
                 SourceLyrics::inspect(&source_dir, source_name)? == sidecars,
                 CopyConflict(anyhow!("Lyric ownership changed at {source:?}"))
             );
-            sidecars::recheck(&target_dir, target_name, lyrics)
+            sidecars::recheck_aliases(root, source_parent, &aliases)?;
+            sidecars::recheck(root, &target_dir, destination, lyrics)
         };
         check(&audio_copy, &lyrics)?;
         let changed =
@@ -333,6 +348,7 @@ fn ensure_with(
                 acknowledged_lyrics: receipt.previous.and_then(|proof| proof.acknowledged_lyrics),
                 audio: audio_copy.ready_proof(&stage, audio_stage)?,
                 lyrics: entries,
+                source_aliases: aliases.clone(),
                 stages: {
                     let mut abandoned = receipt
                         .previous
@@ -382,6 +398,7 @@ fn ensure_with(
                     .iter()
                     .map(|lyric| LyricProof::capture(lyric, lyric.output_proof()?))
                     .collect::<Result<_>>()?,
+                source_aliases: aliases.clone(),
                 stages: Vec::new(),
             };
             (receipt.save)(&proof).context("Save verified existing album copy proof")?;

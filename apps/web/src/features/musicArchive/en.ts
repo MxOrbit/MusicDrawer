@@ -155,6 +155,7 @@ export const archiveSelectionReasons = {
   archive_copy_moved: 'Other copy moved',
   archive_copy_deleted: 'Other copy permanently deleted',
   archive_selection_changed: 'A copy changed after comparison',
+  archive_dependency_failed: 'Blocked by a related file failure',
   archive_fingerprint_unavailable: 'Audio fingerprints unavailable',
   archive_disposition_directory: 'Folder for other copies conflicts with this archive',
   archive_units_combined: 'Track content combined',

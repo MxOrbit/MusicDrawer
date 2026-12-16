@@ -430,6 +430,7 @@
     "archive_copy_moved": "他のコピーを移動済み",
     "archive_copy_deleted": "他のコピーを完全に削除済み",
     "archive_selection_changed": "比較後にコピーが変更された",
+    "archive_dependency_failed": "関連ファイルのエラーにより処理できません",
     "archive_fingerprint_unavailable": "音声フィンガープリントを取得できない",
     "archive_disposition_directory": "他のコピー用のフォルダーが今回の整理と競合しています",
     "archive_units_combined": "トラックの内容を統合済み",

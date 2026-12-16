@@ -430,6 +430,7 @@
     "archive_copy_moved": "Salinan lain dipindahkan",
     "archive_copy_deleted": "Salinan lain dihapus permanen",
     "archive_selection_changed": "Salinan berubah setelah perbandingan",
+    "archive_dependency_failed": "Terhalang oleh kegagalan berkas terkait",
     "archive_fingerprint_unavailable": "Sidik jari audio tidak tersedia",
     "archive_disposition_directory": "Folder untuk salinan lain bertentangan dengan pengarsipan ini",
     "archive_units_combined": "Isi trek digabungkan",

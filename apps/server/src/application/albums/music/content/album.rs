@@ -1,8 +1,9 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{Result, ensure};
 
 use super::{Plan, field_key, native, queue, set_field};
+use crate::application::albums::music::failures::Issue;
 use crate::{
     application::{Application, album_naming::NamingMember},
     domain::{
@@ -24,6 +25,12 @@ pub(in crate::application::albums::music) struct AlbumMetadata {
     contributions: BTreeMap<&'static str, String>,
 }
 
+pub(in crate::application::albums::music) enum Prepared {
+    Ready(Arc<AlbumMetadata>),
+    Unavailable(String, Issue),
+    Inapplicable,
+}
+
 impl AlbumMetadata {
     pub(in crate::application::albums::music) async fn prepare(
         app: &Application,
@@ -31,12 +38,12 @@ impl AlbumMetadata {
         rule: &AlbumRule,
         target: &[&NamingMember],
         source: &[&NamingMember],
-    ) -> Result<Option<Self>> {
+    ) -> Result<Prepared> {
         if !rule.unify_album_metadata
             || rule.unit_selection.strategy != UnitStrategy::Merge
             || rule.output == ArchiveOutput::Link
         {
-            return Ok(None);
+            return Ok(Prepared::Inapplicable);
         }
         let members = if rule.album_metadata_preference == MetadataPreference::Source {
             source.iter().chain(target).copied().collect::<Vec<_>>()
@@ -44,7 +51,7 @@ impl AlbumMetadata {
             target.iter().chain(source).copied().collect::<Vec<_>>()
         };
         let Some(first) = members.first() else {
-            return Ok(None);
+            return Ok(Prepared::Inapplicable);
         };
         let tracks = members
             .iter()
@@ -53,7 +60,7 @@ impl AlbumMetadata {
         if tracks.iter().any(|track| !track.release().usable())
             || !ReleaseIdentity::compatible_set(tracks.iter().map(|track| track.release()))
         {
-            return Ok(None);
+            return Ok(Prepared::Inapplicable);
         }
         let album = archive_album(&tracks)
             .map_err(|error| anyhow::anyhow!("incompatible archive album: {error:?}"))?;
@@ -158,6 +165,7 @@ impl AlbumMetadata {
         for member in cover_inputs {
             let _permit = app.queue.active_slot().await?;
             let root = app.root.clone();
+            let path = member.path.clone();
             let cover = queue::interruptible(tokio::task::spawn_blocking(move || {
                 ensure!(
                     discovery::observe_file(&root, &member.path, &member.identity)?
@@ -176,7 +184,16 @@ impl AlbumMetadata {
                         .map(|(cover, quality)| (cover, quality, member.path)),
                 )
             }))
-            .await???;
+            .await??;
+            let cover = match cover {
+                Ok(cover) => cover,
+                Err(error) => {
+                    return Ok(Prepared::Unavailable(
+                        path.clone(),
+                        Issue::read(&path, error)?,
+                    ));
+                }
+            };
             if let Some((cover, quality, path)) = cover
                 && plan.cover.as_ref().is_none_or(|(_, current, _)| {
                     quality
@@ -187,7 +204,7 @@ impl AlbumMetadata {
                 plan.cover = Some((cover, quality, path));
             }
         }
-        Ok(Some(plan))
+        Ok(Prepared::Ready(Arc::new(plan)))
     }
 }
 

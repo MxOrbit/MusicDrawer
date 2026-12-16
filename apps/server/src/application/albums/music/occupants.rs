@@ -14,7 +14,7 @@ use crate::{
     infrastructure::{
         audio::is_music,
         discovery::{AudioStamp, ReadChanged, ScanPath, ScanRoot},
-        filesystem::{lyrics, merge_audio, open_parent},
+        filesystem::{activity::MoveBusy, lyrics, merge_audio, open_parent},
     },
 };
 
@@ -57,7 +57,9 @@ pub(super) async fn permits(
     })
     .await?;
     let blockers = match blockers {
-        Err(error) if error.is::<ReadChanged>() => return Err(Deferred::busy_path(original)),
+        Err(error) if error.is::<ReadChanged>() || error.is::<MoveBusy>() => {
+            return Err(Deferred::busy_path(original));
+        }
         other => other?,
     };
     let Some(blockers) = blockers else {

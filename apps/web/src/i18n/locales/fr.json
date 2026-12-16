@@ -431,6 +431,7 @@
     "archive_copy_moved": "Autre copie déplacée",
     "archive_copy_deleted": "Autre copie supprimée définitivement",
     "archive_selection_changed": "Une copie a changé après la comparaison",
+    "archive_dependency_failed": "Bloqué par une erreur sur un fichier associé",
     "archive_fingerprint_unavailable": "Empreintes audio indisponibles",
     "archive_disposition_directory": "Le dossier des autres copies est en conflit avec cet archivage",
     "archive_units_combined": "Contenu de la piste fusionné",

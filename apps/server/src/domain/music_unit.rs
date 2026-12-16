@@ -122,13 +122,17 @@ pub fn lyric_suffix<'a>(audio: &str, lyric: &'a str) -> Option<&'a str> {
     name.strip_prefix(base)
 }
 
+pub(crate) fn lyric_suffix_key(audio: &str, lyric: &str) -> Option<String> {
+    lyric_suffix(audio, lyric).map(stem_key)
+}
+
 /// Content evidence for a strict, location-independent comparison. A verified
 /// whole-file digest covers audio, private tags, embedded art and every lyric
 /// track, including fields omitted from the media projection.
 #[derive(Debug)]
 pub struct MusicUnit {
     file: Option<blake3::Hash>,
-    // Two entries claiming the same language/format cannot establish a mapping.
+    // Only verified, content-equivalent aliases share a suffix in this mapping.
     sidecars: Option<std::collections::BTreeMap<String, blake3::Hash>>,
 }
 
@@ -151,9 +155,12 @@ impl MusicUnit {
         let sidecars = lyrics.and_then(|entries| {
             let mut by_suffix = std::collections::BTreeMap::new();
             for (path, digest) in entries {
-                let key = stem_key(lyric_suffix(audio, path)?);
+                let key = lyric_suffix_key(audio, path)?;
                 let hash = blake3::Hash::from_hex(digest).ok()?;
-                if by_suffix.insert(key, hash).is_some() {
+                if by_suffix
+                    .insert(key, hash)
+                    .is_some_and(|prior| prior != hash)
+                {
                     return None;
                 }
             }

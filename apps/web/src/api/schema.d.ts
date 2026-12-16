@@ -1566,6 +1566,10 @@ export interface components {
         };
         JobFileDetails: {
             album_plan?: null | components["schemas"]["AlbumPlan"];
+            /** @description Original inputs whose failed evidence prevents this archive decision. */
+            archive_blocked_by?: string[];
+            /** @description Physical sidecar paths with conflicting contents. */
+            archive_conflicting_paths?: string[];
             /** @description Verified deletion checkpoints for this losing copy or for the copies this file won against. */
             archive_deletion_previews?: components["schemas"]["ArchiveDeletionPreview"][];
             archive_selection?: null | components["schemas"]["ArchiveSelectionReport"];

@@ -431,6 +431,7 @@
     "archive_copy_moved": "Outra cópia movida",
     "archive_copy_deleted": "Outra cópia excluída permanentemente",
     "archive_selection_changed": "Uma cópia foi alterada após a comparação",
+    "archive_dependency_failed": "Bloqueado por um erro em um arquivo relacionado",
     "archive_fingerprint_unavailable": "Impressões digitais de áudio indisponíveis",
     "archive_disposition_directory": "A pasta para outras cópias entra em conflito com este arquivamento",
     "archive_units_combined": "Conteúdo da faixa combinado",

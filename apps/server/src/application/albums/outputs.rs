@@ -426,6 +426,14 @@ impl Application {
                 {
                     return Err(Deferred::busy_path(&input.path));
                 }
+                Err(error) if error.is::<crate::infrastructure::filesystem::lyrics::Conflict>() => {
+                    let mut item =
+                        super::music::failures::Issue::read(&input.path, error)?.item(input.path);
+                    report.annotate(&mut item);
+                    return self
+                        .put_observed_item(&job.id, &original, input.file_id.as_deref(), item)
+                        .await;
+                }
                 Err(error) => {
                     let detail = error_message(&error.context(format!(
                         "Plan output from {:?} to {:?}",

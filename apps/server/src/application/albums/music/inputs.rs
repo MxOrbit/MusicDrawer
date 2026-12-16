@@ -1,27 +1,122 @@
 use std::{collections::BTreeMap, sync::Arc};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use futures_util::{FutureExt, StreamExt, stream};
 use tokio::task::spawn_blocking;
 
-use super::{Evidence, Input, MusicRun, NamingMember};
+use super::{
+    Evidence, Input, MusicRun, NamingMember, failures::Issue, groups,
+    selection::ranks_above_without_lyrics,
+};
 use crate::{
     application::{
         Application,
-        albums::read_album_media,
         queue::{self, Deferred},
     },
     domain::{
+        admission::normalized_path,
         diagnostics::FileErrorStage,
-        inventory::Publish,
+        duplicates::matching::Candidate,
+        inventory::{FileVersion, Publish},
         jobs::{Job, JobItem, JobPhase, TagSelection},
+        media::Media,
         organization::{
-            MusicArchiveOptions, MusicBranch, ReleaseIdentity, UnitStrategy, album_root_for,
-            music_releases,
+            LoserDisposition, MusicArchiveOptions, MusicBranch, ReleaseIdentity, UnitStrategy,
+            album_root_for, music_releases, normalize, normalized_artist,
         },
     },
-    infrastructure::{discovery, filesystem::FileIdentity},
+    infrastructure::{
+        audio::duplicates as audio,
+        discovery::{self, AudioStamp},
+        filesystem::{
+            FileIdentity,
+            activity::{self, GuardResult},
+        },
+    },
 };
+
+struct UnreadableInput {
+    path: String,
+    before: Option<FileVersion>,
+    issue: Issue,
+    hint: Option<(Route, Media, AudioStamp)>,
+    file_id: Option<String>,
+}
+
+struct Route {
+    branch: Option<MusicBranch>,
+    release: Option<ReleaseIdentity>,
+    slot: usize,
+    album: String,
+    registered: bool,
+}
+
+pub(super) enum CopySlot<'a> {
+    Release(&'a ReleaseIdentity, u32, u32),
+    Single(String, String),
+}
+
+pub(super) fn copy_slot<'a>(
+    branch: MusicBranch,
+    media: &Media,
+    release: Option<&'a ReleaseIdentity>,
+    slot: usize,
+) -> Option<CopySlot<'a>> {
+    let (Some(release), Some(cache)) = (release, &media.cache) else {
+        if branch != MusicBranch::Track
+            || media
+                .album
+                .as_ref()
+                .is_some_and(|name| !name.trim().is_empty())
+        {
+            return None;
+        }
+        let title = normalize(media.title.as_deref()?);
+        let artist = normalized_artist(media.artist.as_deref()?);
+        return (!title.is_empty() && !artist.is_empty())
+            .then_some(CopySlot::Single(title, artist));
+    };
+    if !release.usable() {
+        return None;
+    }
+    let track = music_releases(&cache.albums)
+        .ok()?
+        .into_iter()
+        .find(|track| track.slot() == slot)?;
+    let disc = track
+        .disc()
+        .or_else(|| (!track.multi_disc()).then_some(1))?;
+    let track = track.track()?;
+    (disc > 0 && track > 0).then_some(CopySlot::Release(release, disc, track))
+}
+
+impl CopySlot<'_> {
+    fn matches(&self, other: Self, branch: MusicBranch) -> bool {
+        match (self, other) {
+            (Self::Single(title, artist), Self::Single(other_title, other_artist)) => {
+                *title == other_title && *artist == other_artist
+            }
+            (
+                Self::Release(release, disc, track),
+                Self::Release(other, other_disc, other_track),
+            ) => {
+                *disc == other_disc
+                    && *track == other_track
+                    && match branch {
+                        MusicBranch::Album => release.same_release(other),
+                        MusicBranch::Track => release.key() == other.key(),
+                    }
+            }
+            _ => false,
+        }
+    }
+}
+
+pub(super) fn compares_copies(options: &MusicArchiveOptions, branch: MusicBranch) -> bool {
+    options
+        .unit_selection(branch)
+        .is_some_and(|selection| selection.strategy != UnitStrategy::Independent)
+}
 
 impl Application {
     pub(in crate::application) async fn run_music_archive(&self, job: &Job) -> Result<()> {
@@ -62,6 +157,7 @@ impl Application {
         } else if capturing {
             let Some(batch) = self
                 .capture_archive_scope(job, options, &mut evidence)
+                .boxed()
                 .await?
             else {
                 return Ok(());
@@ -97,6 +193,7 @@ impl Application {
         paths.retain(|path| !ignored(path));
         let mut inputs = inputs;
         self.resolve_comparison_inputs(job, options, &paths, &mut inputs)
+            .boxed()
             .await?;
         let mut hints = self.unsettled_releases(job, &paths, &inputs).await?;
         for (path, proof) in &evidence {
@@ -168,11 +265,7 @@ impl Application {
     ) -> Result<()> {
         if [MusicBranch::Album, MusicBranch::Track]
             .into_iter()
-            .all(|branch| {
-                options
-                    .unit_selection(branch)
-                    .is_none_or(|selection| selection.strategy == UnitStrategy::Independent)
-            })
+            .all(|branch| !compares_copies(options, branch))
             || !self.store.archive_selections(&job.id).await?.is_empty()
         {
             return Ok(());
@@ -189,65 +282,261 @@ impl Application {
         }
         let start = std::time::Instant::now();
         let timeout = self.queue.file_busy_timeout;
+        let mut unreadable = BTreeMap::new();
+        let mut timed_out = Vec::new();
         while !pending.is_empty() {
             queue::check_cancelled()?;
-            // Excluded or missing entries can be terminal immediately.
             let mut retry = Vec::new();
             for path in pending {
-                match self.resolve_job_path(job, &path).await {
+                queue::check_cancelled()?;
+                let _permit = self.queue.active_slot().await?;
+                let resolved = match self.resolve_job_path(job, &path).await {
+                    Ok(Ok(resolved)) => resolved,
                     Ok(Err(issue)) => {
                         let item = crate::application::changed_input_with(path.clone(), issue);
                         self.put_input_item(&job.id, &path, item).await?;
+                        continue;
                     }
-                    Err(error) if !error.is::<Deferred>() => return Err(error),
-                    _ => retry.push(path),
+                    Err(error) if error.is::<Deferred>() => {
+                        retry.push(path);
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                if options.is_disposition_path(&resolved.path)
+                    || !self.source_path_owned(job, &resolved.path).await?
+                {
+                    continue;
+                }
+                match self
+                    .observe_music_input(job, options, &path, resolved.path, resolved.identity)
+                    .await
+                {
+                    Ok(Ok(input)) => {
+                        inputs.insert(path, Arc::new(input));
+                    }
+                    Ok(Err(failure)) => {
+                        unreadable.insert(path, failure);
+                    }
+                    Err(error) if error.is::<Deferred>() => retry.push(path),
+                    Err(error) => return Err(error),
                 }
             }
             if retry.is_empty() {
                 break;
             }
-            inputs.extend(
-                self.inspect_music_inputs(job, options, &retry, false)
-                    .await?,
-            );
-            pending = Vec::new();
-            for path in retry {
-                if !inputs.contains_key(&path) && !self.store.has_input_item(&job.id, &path).await?
-                {
-                    pending.push(path);
-                }
-            }
-            if pending.is_empty() {
-                break;
-            }
             if !timeout.is_zero() && start.elapsed() >= timeout {
-                // There is no release or audio evidence for at least one
-                // input. Preserve the matching branch until the user can
-                // compare a complete set.
-                for (path, input) in inputs.iter() {
-                    if input
-                        .branch
-                        .and_then(|branch| options.unit_selection(branch))
-                        .is_some_and(|selection| selection.strategy != UnitStrategy::Independent)
-                    {
-                        pending.push(path.clone());
-                    }
-                }
-                for path in pending {
-                    let item = JobItem::failed(path.clone(), "external_busy").with_file_error(
-                        FileErrorStage::Read,
-                        "An archive candidate could not be read before the file wait expired"
-                            .into(),
-                    );
-                    self.put_input_item(&job.id, &path, item).await?;
-                    inputs.remove(&path);
-                }
+                timed_out = retry;
                 break;
             }
+            pending = retry;
             let _pause = self.telemetry.pause_progress(&job.id);
             queue::interruptible(tokio::time::sleep(std::time::Duration::from_millis(200))).await?;
         }
+        if unreadable.is_empty() && timed_out.is_empty() {
+            return Ok(());
+        }
+
+        let assignments = groups::group(inputs, &job.directory, options);
+        let mut blocked = Vec::new();
+        let mut unavailable_audio = BTreeMap::new();
+        for (path, input) in inputs.iter() {
+            let Some(branch) = input.branch else { continue };
+            if !compares_copies(options, branch) {
+                continue;
+            }
+            let slot = copy_slot(
+                branch,
+                &input.member.media,
+                input.release.as_ref(),
+                input.member.slot,
+            );
+            let unify = branch == MusicBranch::Album
+                && options
+                    .albums
+                    .as_ref()
+                    .is_some_and(|rule| rule.unify_album_metadata);
+            let container = match assignments.get(path) {
+                Some(groups::Assignment::Album(edition)) if branch == MusicBranch::Album => edition
+                    .container
+                    .as_deref()
+                    .filter(|dir| *dir != job.directory)
+                    .map(normalized_path),
+                _ => None,
+            };
+            let possible = |path: &str| {
+                container
+                    .as_ref()
+                    .is_none_or(|directory| normalized_path(path).starts_with(directory))
+            };
+            let mut roots = unreadable
+                .iter()
+                .filter(|(_, root)| {
+                    if !possible(&root.path) {
+                        return false;
+                    }
+                    let Some((route, media, _)) = &root.hint else {
+                        return slot.is_some() || unify;
+                    };
+                    if route.branch != Some(branch) {
+                        return false;
+                    }
+                    if unify
+                        && input
+                            .release
+                            .as_ref()
+                            .zip(route.release.as_ref())
+                            .is_some_and(|(left, right)| left.same_release(right))
+                    {
+                        return true;
+                    }
+                    slot.as_ref()
+                        .zip(copy_slot(branch, media, route.release.as_ref(), route.slot))
+                        .is_some_and(|(slot, other)| slot.matches(other, branch))
+                })
+                .map(|(name, _)| name.clone())
+                .chain(
+                    timed_out
+                        .iter()
+                        .filter(|name| (slot.is_some() || unify) && possible(name))
+                        .cloned(),
+                )
+                .collect::<Vec<_>>();
+            let keep_other = options.unit_selection(branch).is_some_and(|rule| {
+                rule.strategy == UnitStrategy::Best && rule.disposition == LoserDisposition::Keep
+            });
+            if keep_other
+                && !unify
+                && roots
+                    .iter()
+                    .any(|name| unreadable.get(name).is_some_and(|root| root.hint.is_some()))
+            {
+                let member = &input.member;
+                if let Some(known) = self
+                    .archive_audio_evidence(
+                        &member.path,
+                        (
+                            &member.identity,
+                            &member.observed.identity,
+                            member.observed.changed,
+                        ),
+                    )
+                    .await?
+                {
+                    let mut still_blocked = Vec::new();
+                    for name in roots {
+                        if let Some(root) = unreadable.get(&name)
+                            && let Some((_, _, stamp)) = &root.hint
+                        {
+                            let audio = match unavailable_audio.entry(name.clone()) {
+                                std::collections::btree_map::Entry::Occupied(entry) => {
+                                    entry.into_mut()
+                                }
+                                std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
+                                    self.archive_audio_evidence(
+                                        &root.path,
+                                        (
+                                            stamp.file_identity(),
+                                            &stamp.physical_identity(),
+                                            stamp.changed(),
+                                        ),
+                                    )
+                                    .await?,
+                                ),
+                            };
+                            if audio
+                                .as_ref()
+                                .is_some_and(|other| ranks_above_without_lyrics(&known, other))
+                            {
+                                continue;
+                            }
+                        }
+                        still_blocked.push(name);
+                    }
+                    roots = still_blocked;
+                }
+            }
+            if !roots.is_empty() {
+                blocked.push((path.clone(), input.clone(), Issue::blocked(roots)));
+            }
+        }
+
+        // A restart must still see an unresolved root until its dependent
+        // results are recorded. Completing the roots first could admit a
+        // replacement winner from an incomplete comparison.
+        for (path, input, issue) in blocked {
+            queue::check_cancelled()?;
+            self.put_observed_item(
+                &job.id,
+                &path,
+                input.member.file_id.as_deref(),
+                issue.item(input.member.path.clone()),
+            )
+            .await?;
+            inputs.remove(&path);
+        }
+        for (original, failure) in unreadable {
+            queue::check_cancelled()?;
+            self.record_archive_read_failure(job, &original, failure)
+                .await?;
+        }
+        for path in timed_out {
+            queue::check_cancelled()?;
+            let issue = Issue::read(&path, discovery::ScanReadBusy.into())?;
+            self.put_input_item(&job.id, &path, issue.item(path.clone()))
+                .await?;
+        }
         Ok(())
+    }
+
+    async fn archive_audio_evidence(
+        &self,
+        path: &str,
+        expected: (&FileIdentity, &str, (i64, i64)),
+    ) -> Result<Option<Candidate>> {
+        let _slot = self.queue.active_slot().await?;
+        let root = self.root.clone();
+        let source = path.to_owned();
+        let expected = (expected.0.clone(), expected.1.to_owned(), expected.2);
+        let read = queue::interruptible(queue::spawn_publication(move || {
+            use discovery::{ReadChanged, ScanPath, ScanRoot};
+            let scan = ScanRoot::open(&root)?;
+            let ScanPath::Audio(before) = scan.exact(&source)? else {
+                return Err(ReadChanged.into());
+            };
+            ensure!(
+                before.file_identity() == &expected.0
+                    && before.physical_identity() == expected.1
+                    && before.changed() == expected.2,
+                ReadChanged
+            );
+            let GuardResult::Ready(guard) = activity::try_guard(&root, &source, Some(&expected.0))?
+            else {
+                return Err(ReadChanged.into());
+            };
+            let read = audio::inspect(&root, &source, false)?;
+            ensure!(
+                read.identity == expected.0
+                    && guard.recheck()?
+                    && matches!(scan.exact(&source)?, ScanPath::Audio(after) if after == before),
+                ReadChanged
+            );
+            Ok(Candidate {
+                file: read.file,
+                bytes: read.bytes,
+                pcm: read.pcm,
+                fingerprint: read.fingerprint,
+                modified_nanos: read.modified_nanos,
+            })
+        }))
+        .await??;
+        match read {
+            Ok(audio) => Ok(Some(audio)),
+            Err(error) => {
+                Issue::read(path, error)?;
+                Ok(None)
+            }
+        }
     }
 
     // A cooperative writer owns the file. A readable tag can postpone other
@@ -361,34 +650,109 @@ impl Application {
             }
             return Ok(None);
         }
+        match self
+            .observe_music_input(job, options, original, path, identity)
+            .await?
+        {
+            Ok(input) => Ok(Some(input)),
+            Err(failure) => {
+                if report {
+                    self.record_archive_read_failure(job, original, failure)
+                        .await?;
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    async fn record_archive_read_failure(
+        &self,
+        job: &Job,
+        original: &str,
+        failure: UnreadableInput,
+    ) -> Result<()> {
+        let item = failure.issue.item(failure.path);
+        if failure.hint.is_some() {
+            // The sidecar failure leaves the existing audio record usable.
+            self.put_observed_item(&job.id, original, failure.file_id.as_deref(), item)
+                .await
+        } else {
+            self.record_unreadable_input(&job.id, original, failure.before, item)
+                .await
+        }
+    }
+
+    async fn observe_music_input(
+        &self,
+        job: &Job,
+        options: &MusicArchiveOptions,
+        original: &str,
+        path: String,
+        identity: FileIdentity,
+    ) -> Result<Result<Input, UnreadableInput>> {
         let root = self.root.clone();
         let key = self.inventory_root_key()?;
         let (before, cached) = self.store.inventory_read(key, &path).await?;
         let source = path.clone();
         let expected = identity.clone();
-        let read =
-            spawn_blocking(move || read_album_media(&root, &source, &expected, cached.as_ref()));
-        let (media, observed) = match self
+        let read = queue::spawn_publication(move || {
+            use discovery::{ReadChanged, ScanPath, ScanReadBusy, ScanRoot};
+            let scan = ScanRoot::open(&root)?;
+            let ScanPath::Audio(initial) = scan.exact(&source)? else {
+                return Err(ReadChanged.into());
+            };
+            ensure!(*initial.file_identity() == expected, ReadChanged);
+            let observed = scan.read_cached(&source, &initial, cached.as_ref());
+            let hint = match &observed {
+                Err(error) if !error.is::<ReadChanged>() && !error.is::<ScanReadBusy>() => {
+                    match scan.read_audio_tags(&source, &initial) {
+                        Ok(media) => Some((media, initial)),
+                        Err(error) if error.is::<ReadChanged>() || error.is::<ScanReadBusy>() => {
+                            return Err(error);
+                        }
+                        Err(error) => {
+                            Issue::read(&source, error)?;
+                            None
+                        }
+                    }
+                }
+                _ => None,
+            };
+            Ok((observed, hint))
+        });
+        let (observed, hint) = self
             .telemetry
             .track(&job.id, original)
             .stage(crate::application::telemetry::Stage::Read, read)
             .await?
-        {
+            .unwrap_or_else(|error| (Err(error), None));
+        let (media, observed) = match observed {
             Ok(value) => value,
             Err(e) if e.is::<discovery::ReadChanged>() || e.is::<discovery::ScanReadBusy>() => {
                 return Err(Deferred::busy_path(&path));
             }
             Err(e) => {
-                if report {
-                    let message = crate::application::diagnostics::error_message(
-                        &e.context(format!("Read music tags from {path:?}")),
-                    );
-                    let item = JobItem::failed(path, "read_failed")
-                        .with_file_error(FileErrorStage::Read, message);
-                    self.record_unreadable_input(&job.id, original, before, item)
-                        .await?;
-                }
-                return Ok(None);
+                let issue =
+                    Issue::read(&path, e.context(format!("Read music tags from {path:?}")))?;
+                let mut file_id = None;
+                let hint = if let Some((media, stamp)) = hint {
+                    let physical = stamp.physical_identity();
+                    file_id = before
+                        .as_ref()
+                        .filter(|file| file.identity == physical && !physical.ends_with(":-"))
+                        .map(|file| file.id.clone());
+                    let route = self.describe_music_route(options, &path, &media).await?;
+                    Some((route, media, stamp))
+                } else {
+                    None
+                };
+                return Ok(Err(UnreadableInput {
+                    path,
+                    before,
+                    issue,
+                    hint,
+                    file_id,
+                }));
             }
         };
         queue::check_cancelled()?;
@@ -407,7 +771,7 @@ impl Application {
         };
         self.describe_music_input(options, path, identity, media, observed, file_id)
             .await
-            .map(Some)
+            .map(Ok)
     }
 
     pub(super) async fn describe_music_input(
@@ -415,17 +779,41 @@ impl Application {
         options: &MusicArchiveOptions,
         path: String,
         identity: FileIdentity,
-        media: crate::domain::media::Media,
+        media: Media,
         observed: discovery::FileObservation,
         file_id: Option<String>,
     ) -> Result<Input> {
+        let route = self.describe_music_route(options, &path, &media).await?;
+        Ok(Input {
+            member: NamingMember {
+                path,
+                identity,
+                observed,
+                media,
+                file_id,
+                slot: route.slot,
+            },
+            album: route.album,
+            branch: route.branch,
+            release: route.release,
+            peer_source: None,
+            registered: route.registered,
+        })
+    }
+
+    async fn describe_music_route(
+        &self,
+        options: &MusicArchiveOptions,
+        path: &str,
+        media: &Media,
+    ) -> Result<Route> {
         let tags = &media
             .cache
             .as_ref()
             .context("Music input is missing native tags")?
             .albums;
-        let branch = options.branch(&media, tags);
-        let mut album = album_root_for(&path);
+        let branch = options.branch(media, tags);
+        let mut album = album_root_for(path);
         let mut registered = false;
         let mut slot = 0;
         let mut release = None;
@@ -433,7 +821,7 @@ impl Application {
             && let Ok(tracks) = music_releases(tags)
         {
             let mut track = tracks.first();
-            if let Some(row) = self.music_registration(&path).await?
+            if let Some(row) = self.music_registration(path).await?
                 && let Some(selected) = tracks.iter().find(|t| t.release().key() == row.release_key)
             {
                 album = row.directory;
@@ -445,20 +833,12 @@ impl Application {
                 release = Some(track.release().clone());
             }
         }
-        Ok(Input {
-            member: NamingMember {
-                path,
-                identity,
-                observed,
-                media,
-                file_id,
-                slot,
-            },
+        Ok(Route {
             album,
             branch,
             release,
-            peer_source: None,
             registered,
+            slot,
         })
     }
 }

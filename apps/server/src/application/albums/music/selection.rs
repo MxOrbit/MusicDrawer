@@ -7,7 +7,9 @@ use anyhow::{Context, Result, ensure};
 use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 
-use super::{Application, Assignment, Input, Job, JobItem, MusicRun, content, strict, wait};
+use super::{
+    Application, Assignment, Input, Job, JobItem, MusicRun, content, failures::Issue, strict, wait,
+};
 use crate::{
     application::queue,
     domain::{
@@ -15,12 +17,13 @@ use crate::{
             ArchiveSelectionDifference, ArchiveSelectionPeer, ArchiveSelectionRejection,
             ArchiveSelectionReport,
         },
-        duplicates::matching::{ArchiveIdentity, ArchiveMismatch, Candidate},
+        duplicates::matching::{ArchiveIdentity, ArchiveMismatch, Candidate, archive_evidence},
         jobs::ItemStatus,
         organization::{
-            ArchiveOutput, MusicArchiveOptions, MusicBranch, UnitStrategy, archive_selection,
-            music_releases, normalize, normalized_artist,
+            ArchiveOutput, LoserDisposition, MusicArchiveOptions, MusicBranch, UnitStrategy,
+            archive_selection, music_releases, normalize, normalized_artist,
         },
+        quality::AudioQualityReason,
     },
     infrastructure::{audio::duplicates as audio, discovery, filesystem::FileIdentity},
 };
@@ -29,6 +32,14 @@ use crate::{
 pub(super) struct Selections {
     winners: BTreeMap<String, Cohort>,
     losers: HashMap<String, String>,
+    withheld: BTreeMap<String, Issue>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Decision {
+    Selection(Box<Cohort>),
+    Withheld(Issue),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -36,8 +47,6 @@ struct Cohort {
     report: ArchiveSelectionReport,
     stamps: BTreeMap<String, Stamp>,
     content: Option<content::Plan>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    incomplete: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -72,7 +81,7 @@ impl Stamp {
             && self.changed == observation.changed
     }
 
-    fn current(&self, root: &std::path::Path) -> Result<bool> {
+    fn current(&self, root: &std::path::Path, ignored: &dyn Fn(&str) -> bool) -> Result<bool> {
         let observation = discovery::observe_file(root, &self.path, &self.file)?;
         if self.identity != observation.identity
             || self.version != observation.version
@@ -81,7 +90,7 @@ impl Stamp {
             return Ok(false);
         }
         self.contents.as_ref().map_or(Ok(true), |contents| {
-            Ok(super::strict::stamp(root, &self.path, None)? == *contents)
+            Ok(strict::stamp_in_scope(root, &self.path, None, ignored)? == *contents)
         })
     }
 }
@@ -105,12 +114,21 @@ fn rejection_reason(reason: ArchiveMismatch) -> &'static str {
 }
 
 struct Inspection {
-    audio: Candidate,
-    contents: String,
-    link: Option<strict::LinkEvidence>,
+    audio: Option<Candidate>,
+    evidence: Result<Assets, Issue>,
 }
 
-fn link_differences(winner: &Inspection, other: &Inspection) -> Vec<ArchiveSelectionDifference> {
+struct Assets {
+    contents: String,
+    link: Option<strict::LinkEvidence>,
+    merge: Option<content::Observed>,
+}
+
+fn link_differences(
+    path: &str,
+    winner: &Assets,
+    other: &Assets,
+) -> Vec<ArchiveSelectionDifference> {
     let first = winner.link.as_ref().expect("link winner evidence");
     let second = other.link.as_ref().expect("link candidate evidence");
     [
@@ -124,7 +142,7 @@ fn link_differences(winner: &Inspection, other: &Inspection) -> Vec<ArchiveSelec
     .into_iter()
     .filter(|(_, differs)| *differs)
     .map(|(difference, _)| ArchiveSelectionDifference {
-        path: other.audio.file.path.clone(),
+        path: path.to_owned(),
         difference: difference.into(),
     })
     .collect()
@@ -223,50 +241,117 @@ fn slot(
 async fn inspect(
     app: &Application,
     input: Arc<Input>,
-    link_job: Option<&Job>,
-) -> Result<Option<Inspection>> {
+    job: &Job,
+    output: ArchiveOutput,
+    strategy: UnitStrategy,
+) -> Result<Inspection> {
     let _permit = app.queue.active_slot().await?;
     let root = app.root.clone();
-    let ignored = link_job.map(Job::output_ignore);
-    queue::interruptible(tokio::task::spawn_blocking(move || {
+    let ignored = job.output_ignore();
+    let path = input.member.path.clone();
+    let result = queue::interruptible(queue::spawn_publication(move || {
         let member = &input.member;
         let before = discovery::observe_file(&root, &member.path, &member.identity)?;
         ensure!(before == member.observed, discovery::ReadChanged);
-        let read = audio::inspect(&root, &member.path, true)?;
-        let (contents, link) = if let Some(ignored) = ignored {
-            let Some((stamp, evidence)) = strict::LinkEvidence::read(&root, &input, &ignored)?
-            else {
-                return Ok(None);
-            };
-            (stamp, Some(evidence))
-        } else {
-            (strict::stamp(&root, &member.path, None)?, None)
+        let mut read = audio::inspect(&root, &member.path, true)?;
+        let audio = Candidate {
+            file: read.file,
+            bytes: read.bytes,
+            pcm: read.pcm,
+            fingerprint: read.fingerprint,
+            modified_nanos: read.modified_nanos,
         };
+        let evidence = (|| {
+            if !audio.quality().decodable {
+                return Err(read
+                    .diagnostics
+                    .drain(..)
+                    .find(|(stage, _)| {
+                        *stage != crate::domain::diagnostics::FileErrorStage::Fingerprint
+                    })
+                    .map(|(_, error)| error)
+                    .unwrap_or_else(|| anyhow::anyhow!("Audio quality could not be verified")));
+            }
+            let (contents, link) = if output == ArchiveOutput::Link {
+                let (stamp, evidence) = strict::LinkEvidence::read(&root, &input, &ignored)?
+                    .context("Archive link metadata could not be verified")?;
+                (stamp, Some(evidence))
+            } else {
+                (
+                    strict::stamp_in_scope(&root, &member.path, None, &ignored)?,
+                    None,
+                )
+            };
+            let merge = (strategy == UnitStrategy::Merge)
+                .then(|| {
+                    content::Observed::read(
+                        &root,
+                        &member.path,
+                        &member.identity,
+                        &member.observed,
+                        &ignored,
+                    )
+                })
+                .transpose()?;
+            Ok(Assets {
+                contents,
+                link,
+                merge,
+            })
+        })();
         ensure!(
             read.identity == member.identity
                 && discovery::observe_file(&root, &member.path, &member.identity)? == before,
             discovery::ReadChanged
         );
-        Ok(Some(Inspection {
-            audio: Candidate {
-                file: read.file,
-                bytes: read.bytes,
-                pcm: read.pcm,
-                fingerprint: read.fingerprint,
-                modified_nanos: read.modified_nanos,
-            },
-            contents,
-            link,
-        }))
+        anyhow::Ok((audio, evidence))
     }))
-    .await?
-    .unwrap_or_else(|error| {
-        if error.is_panic() {
-            Err(error.into())
-        } else {
-            Ok(None)
-        }
+    .await??;
+    let (audio, evidence) = match result {
+        Ok((audio, evidence)) => (Some(audio), evidence),
+        Err(error) => (None, Err(error)),
+    };
+    Ok(Inspection {
+        audio,
+        evidence: match evidence {
+            Ok(assets) => Ok(assets),
+            Err(error) => Err(Issue::read(&path, error)?),
+        },
     })
+}
+
+fn could_compete(
+    input: &Input,
+    audio: &Candidate,
+    other: &Input,
+    other_audio: Option<&Candidate>,
+    keep_other: bool,
+) -> bool {
+    other_audio.is_none_or(|candidate| {
+        if keep_other && ranks_above_without_lyrics(audio, candidate) {
+            return false;
+        }
+        !matches!(
+            archive_evidence(audio, identity(input), candidate, identity(other)),
+            Err(ArchiveMismatch::DifferentAudio
+                | ArchiveMismatch::DifferentRelease
+                | ArchiveMismatch::TrackIdentity)
+        )
+    })
+}
+
+pub(super) fn ranks_above_without_lyrics(audio: &Candidate, other: &Candidate) -> bool {
+    let (audio, other) = (audio.quality(), other.quality());
+    let (order, reason) = audio.compare(&other);
+    // Both reads must establish decodable audio. Neither the missing lyric
+    // nor an arbitrary tie-break can resolve a withheld decision.
+    audio.decodable
+        && other.decodable
+        && order.is_gt()
+        && !matches!(
+            reason,
+            AudioQualityReason::ValidLyrics | AudioQualityReason::StableOrder
+        )
 }
 
 impl Selections {
@@ -276,7 +361,13 @@ impl Selections {
             if path.is_empty() {
                 continue;
             }
-            let cohort: Cohort = serde_json::from_str(&payload)?;
+            let cohort = match serde_json::from_str(&payload)? {
+                Decision::Selection(cohort) => *cohort,
+                Decision::Withheld(issue) => {
+                    result.withheld.insert(path, issue);
+                    continue;
+                }
+            };
             result.losers.extend(
                 cohort
                     .report
@@ -300,7 +391,11 @@ impl Selections {
     pub(super) fn matches_winner(&self, path: &str, input: &Input) -> bool {
         self.winners
             .get(path)
-            .is_none_or(|group| !group.incomplete && group.stamps[path].matches(input))
+            .is_none_or(|group| group.stamps[path].matches(input))
+    }
+
+    pub(super) fn issue(&self, path: &str) -> Option<&Issue> {
+        self.withheld.get(path)
     }
 
     pub(super) fn stamps(&self, winner: &str) -> Vec<Stamp> {
@@ -316,28 +411,30 @@ pub(super) async fn check_stamps(
     job: &Job,
     winner: &str,
     stamps: &[Stamp],
-) -> Result<bool> {
+) -> Result<Vec<String>> {
     if stamps.is_empty() {
-        return Ok(true);
+        return Ok(vec![]);
     }
     let root = app.root.clone();
     let stamps = stamps.to_vec();
-    let changed = queue::interruptible(tokio::task::spawn_blocking(move || {
+    let ignored = job.output_ignore();
+    let changed = queue::interruptible(queue::spawn_publication(move || {
         stamps
             .into_iter()
-            .filter(|stamp| !stamp.current(&root).unwrap_or(false))
+            .filter(|stamp| !stamp.current(&root, &ignored).unwrap_or(false))
             .collect::<Vec<_>>()
     }))
     .await??;
+    let mut invalid = Vec::new();
     for stamp in changed {
         if !app
             .archive_loser_disposed(job, winner, &stamp.path, &stamp.file)
             .await?
         {
-            return Ok(false);
+            invalid.push(stamp.path);
         }
     }
-    Ok(true)
+    Ok(invalid)
 }
 
 impl MusicRun {
@@ -346,7 +443,7 @@ impl MusicRun {
         app: &Application,
         job: &Job,
         winner: &str,
-    ) -> Result<bool> {
+    ) -> Result<Vec<String>> {
         check_stamps(app, job, winner, &self.selections.stamps(winner)).await
     }
     pub(super) async fn freeze_selections(&mut self, app: &Application, job: &Job) -> Result<()> {
@@ -363,7 +460,12 @@ impl MusicRun {
         }
         let mut rows = app.store.archive_selections(&job.id).await?;
         if rows.is_empty() {
-            rows = self.inspect_selections(app, job, options).await?;
+            rows = self
+                .inspect_selections(app, job, options)
+                .await?
+                .into_iter()
+                .map(|(path, decision)| Ok((path, serde_json::to_string(&decision)?)))
+                .collect::<Result<_>>()?;
             queue::check_cancelled()?;
             app.store.save_archive_selections(&job.id, &rows).await?;
             rows = app.store.archive_selections(&job.id).await?;
@@ -411,13 +513,16 @@ impl MusicRun {
         app: &Application,
         job: &Job,
         options: &MusicArchiveOptions,
-    ) -> Result<Vec<(String, String)>> {
-        let synchronized = self.album_metadata(app, job, options).await?;
+    ) -> Result<BTreeMap<String, Decision>> {
+        let mut rows = BTreeMap::new();
+        let synchronized = self.album_metadata(app, job, options, &mut rows).await?;
         let buckets = {
             let state = self.state.lock().unwrap();
             let mut buckets = BTreeMap::<Slot, Vec<(String, Arc<Input>)>>::new();
             for (name, input) in &state.inputs {
-                if let Some(key) = slot(input, state.assignments.get(name), options) {
+                if !rows.contains_key(name)
+                    && let Some(key) = slot(input, state.assignments.get(name), options)
+                {
                     buckets
                         .entry(key)
                         .or_default()
@@ -426,14 +531,13 @@ impl MusicRun {
             }
             buckets
         };
-        let mut rows = Vec::new();
         for members in buckets.into_values().filter(|members| members.len() > 1) {
             queue::check_cancelled()?;
             let branch = members[0].1.branch.expect("routed archive bucket");
-            let strategy = options
-                .unit_selection(branch)
-                .expect("active archive rule")
-                .strategy;
+            let selection = options.unit_selection(branch).expect("active archive rule");
+            let strategy = selection.strategy;
+            let keep_other =
+                strategy == UnitStrategy::Best && selection.disposition == LoserDisposition::Keep;
             let (output, destination, preference) = match branch {
                 MusicBranch::Album => {
                     let rule = options.albums.as_ref().expect("album rule");
@@ -448,74 +552,43 @@ impl MusicRun {
                     (rule.output, rule.destination.as_deref(), None)
                 }
             };
-            let expected = members.clone();
-            let link_job = (output == ArchiveOutput::Link).then_some(job);
             let reads = stream::iter(members)
                 .map(|(path, input)| async move {
-                    let candidate = inspect(app, input.clone(), link_job).await;
-                    let assets =
-                        if strategy == UnitStrategy::Merge && matches!(candidate, Ok(Some(_))) {
-                            let root = app.root.clone();
-                            let read = input.clone();
-                            let ignored = job.output_ignore();
-                            let _permit = app.queue.active_slot().await?;
-                        let captured = queue::interruptible(tokio::task::spawn_blocking(move || {
-                                    let member = &read.member;
-                                    content::Observed::read(
-                                        &root,
-                                        &member.path,
-                                        &member.identity,
-                                        &member.observed,
-                                        ignored,
-                                    )
-                            })).await??;
-                        match captured {
-                            Ok(content) => Some(content),
-                            Err(error) => {
-                                queue::check_cancelled()?;
-                                tracing::debug!(path=%path, %error, "Archive content comparison unavailable for input");
-                                return anyhow::Ok((path, input, Ok(None), None));
-                            }
-                        }
-                        } else {
-                            None
-                        };
-                    anyhow::Ok((path, input, candidate, assets))
+                    let evidence = inspect(app, input.clone(), job, output, strategy).await?;
+                    anyhow::Ok((path, input, evidence))
                 })
                 .buffered(queue::ACTIVE_FILES);
             tokio::pin!(reads);
-            let mut observed = Vec::new();
+            let mut available = Vec::new();
+            let mut unavailable = Vec::new();
             while let Some(entry) = reads.next().await {
-                let (path, input, read, assets) = entry?;
-                match read {
-                    Ok(Some(candidate)) => observed.push((path, input, candidate, assets)),
-                    Ok(None) => {}
-                    Err(error) if error.is::<discovery::ReadChanged>() => {}
-                    Err(error) => return Err(error),
+                let (path, input, read) = entry?;
+                match read.evidence {
+                    Ok(assets) => {
+                        available.push((path, input, read.audio.expect("verified audio"), assets))
+                    }
+                    Err(issue) => {
+                        rows.insert(path.clone(), Decision::Withheld(issue));
+                        unavailable.push((path, input, read.audio));
+                    }
                 }
                 app.telemetry.advance_progress(&job.id, 1);
             }
-            if observed.len() != expected.len() {
-                // A changed or unreadable track can still be the best copy.
-                // Freeze the withheld decisions together before any placement.
-                for (name, input) in expected {
-                    let cohort = Cohort {
-                        report: ArchiveSelectionReport {
-                            winner: name.clone(),
-                            quality: None,
-                            candidates: vec![],
-                            fingerprint_unavailable: false,
-                            contributions: BTreeMap::new(),
-                            rejected: vec![],
-                            unapplied: vec![],
-                        },
-                        stamps: BTreeMap::from([(name.clone(), Stamp::new(&input))]),
-                        content: None,
-                        incomplete: true,
-                    };
-                    rows.push((name, serde_json::to_string(&cohort)?));
+            let mut observed = Vec::new();
+            for entry in available {
+                let (name, input, audio, _) = &entry;
+                let blockers = unavailable
+                    .iter()
+                    .filter(|(_, other, read)| {
+                        could_compete(input, audio, other, read.as_ref(), keep_other)
+                    })
+                    .map(|(path, _, _)| path.clone())
+                    .collect::<Vec<_>>();
+                if blockers.is_empty() {
+                    observed.push(entry);
+                } else {
+                    rows.insert(name.clone(), Decision::Withheld(Issue::blocked(blockers)));
                 }
-                continue;
             }
             while observed.len() > 1 {
                 let lyrics = observed
@@ -523,6 +596,7 @@ impl MusicRun {
                     .map(|entry| {
                         entry
                             .3
+                            .merge
                             .as_ref()
                             .map(content::Observed::lyrics)
                             .unwrap_or_default()
@@ -531,13 +605,9 @@ impl MusicRun {
                 let candidates = observed
                     .iter()
                     .enumerate()
-                    .map(|(index, (_, input, read, assets))| match assets {
-                        Some(assets) => {
-                            assets.candidate(&read.audio, identity(input), &lyrics[index])
-                        }
-                        None => {
-                            archive_selection::ArchiveCandidate::new(&read.audio, identity(input))
-                        }
+                    .map(|(index, (_, input, audio, assets))| match &assets.merge {
+                        Some(assets) => assets.candidate(audio, identity(input), &lyrics[index]),
+                        None => archive_selection::ArchiveCandidate::new(audio, identity(input)),
                     })
                     .collect::<Vec<_>>();
                 let in_target = |index: usize| {
@@ -592,9 +662,9 @@ impl MusicRun {
                     .collect::<Vec<_>>();
                 if !peers.is_empty() || fingerprint_unavailable || !rejected.is_empty() {
                     let make_stamp = |index: usize| {
-                        let (_, input, read, _) = &observed[index];
+                        let (_, input, _, assets) = &observed[index];
                         let mut stamp = Stamp::new(input);
-                        stamp.contents = Some(read.contents.clone());
+                        stamp.contents = Some(assets.contents.clone());
                         stamp
                     };
                     let mut stamps = BTreeMap::from([(name.clone(), make_stamp(decision.winner))]);
@@ -606,7 +676,7 @@ impl MusicRun {
                     }
                     let observed_assets = observed
                         .iter()
-                        .map(|entry| entry.3.as_ref())
+                        .map(|entry| entry.3.merge.as_ref())
                         .collect::<Option<Vec<_>>>();
                     let content = content::Plan::prepare(
                         output,
@@ -625,8 +695,9 @@ impl MusicRun {
                             .filter(|peer| peer.evidence.is_ok())
                             .flat_map(|peer| {
                                 link_differences(
-                                    &observed[decision.winner].2,
-                                    &observed[peer.candidate].2,
+                                    &observed[peer.candidate].0,
+                                    &observed[decision.winner].3,
+                                    &observed[peer.candidate].3,
                                 )
                             })
                             .collect()
@@ -645,9 +716,8 @@ impl MusicRun {
                         },
                         stamps,
                         content,
-                        incomplete: false,
                     };
-                    rows.push((name.clone(), serde_json::to_string(&cohort)?));
+                    rows.insert(name.clone(), Decision::Selection(Box::new(cohort)));
                 }
                 let mut index = 0;
                 observed.retain(|_| {
@@ -663,16 +733,12 @@ impl MusicRun {
         }
         if !synchronized.is_empty() {
             let mut represented = std::collections::HashSet::new();
-            for (name, payload) in &rows {
+            for (name, decision) in &rows {
                 represented.insert(name.clone());
-                let group: Cohort = serde_json::from_str(payload)?;
-                represented.extend(
-                    group
-                        .report
-                        .candidates
-                        .into_iter()
-                        .map(|candidate| candidate.path),
-                );
+                if let Decision::Selection(group) = decision {
+                    represented
+                        .extend(group.report.candidates.iter().map(|peer| peer.path.clone()));
+                }
             }
             let inputs = self.state.lock().unwrap().inputs.clone();
             let output = options.albums.as_ref().expect("album rule").output;
@@ -698,9 +764,8 @@ impl MusicRun {
                     },
                     stamps: BTreeMap::from([(name.clone(), Stamp::new(input))]),
                     content: Some(plan),
-                    incomplete: false,
                 };
-                rows.push((name, serde_json::to_string(&cohort)?));
+                rows.insert(name, Decision::Selection(Box::new(cohort)));
             }
         }
         Ok(rows)
@@ -711,6 +776,7 @@ impl MusicRun {
         app: &Application,
         job: &Job,
         options: &MusicArchiveOptions,
+        rows: &mut BTreeMap<String, Decision>,
     ) -> Result<BTreeMap<String, Arc<content::AlbumMetadata>>> {
         let Some(rule) = options
             .albums
@@ -745,12 +811,30 @@ impl MusicRun {
                     !std::path::Path::new(&member.path).starts_with(&job.directory)
                         && std::path::Path::new(&member.path).starts_with(destination)
                 });
-            let Some(metadata) =
-                content::AlbumMetadata::prepare(app, job, rule, &targets, &sources).await?
-            else {
-                continue;
+            let metadata = match Box::pin(content::AlbumMetadata::prepare(
+                app, job, rule, &targets, &sources,
+            ))
+            .await?
+            {
+                content::Prepared::Ready(metadata) => metadata,
+                content::Prepared::Unavailable(path, issue) => {
+                    let root = edition
+                        .members
+                        .iter()
+                        .find(|(_, input)| input.member.path == path)
+                        .map_or(path.as_str(), |(name, _)| name);
+                    for (name, _) in &edition.members {
+                        let issue = if name == root {
+                            issue.clone()
+                        } else {
+                            Issue::blocked(vec![root.to_owned()])
+                        };
+                        rows.insert(name.clone(), Decision::Withheld(issue));
+                    }
+                    continue;
+                }
+                content::Prepared::Inapplicable => continue,
             };
-            let metadata = Arc::new(metadata);
             synchronized.extend(
                 edition
                     .members
@@ -907,31 +991,47 @@ async fn put_other_copy(
             None,
         ),
     };
+    let mut failed_evidence = None;
     if status == ItemStatus::Skipped {
         let root = app.root.clone();
         let stamp = saved.clone();
-        let current = queue::interruptible(tokio::task::spawn_blocking(move || {
-            stamp.current(&root).unwrap_or(false)
+        let ignored = job.output_ignore();
+        let current = queue::interruptible(queue::spawn_publication(move || {
+            stamp.current(&root, &ignored)
         }))
         .await??;
-        if !current {
-            reason = "archive_selection_changed";
-            file_id = None;
+        match current {
+            Ok(true) => {}
+            Err(error) if error.is::<crate::infrastructure::filesystem::lyrics::Conflict>() => {
+                failed_evidence = Some(Issue::read(&saved.path, error)?);
+            }
+            _ => {
+                reason = "archive_selection_changed";
+                file_id = None;
+            }
         }
     }
-    let mut item = JobItem::failed(path, reason);
-    item.status = status;
+    let winner_succeeded = app
+        .store
+        .archive_disposition_winner(&job.id, &group.report.winner)
+        .await?
+        .is_some_and(|(_, status, pending)| {
+            !pending && matches!(status.as_str(), "updated" | "unchanged")
+        });
+    let mut item = if let Some(issue) = failed_evidence {
+        issue.item(path)
+    } else if reason == "archive_other_copy" && !winner_succeeded {
+        Issue::blocked(vec![group.report.winner.clone()]).item(path)
+    } else {
+        let mut item = JobItem::failed(path, reason);
+        item.status = status;
+        item
+    };
     if let Outcome::Protected(issue) = outcome {
         item = item.with_file_error(issue.stage, issue.message);
     }
     let mut report = group.report.clone();
-    if !report.contributions.is_empty()
-        && !app
-            .store
-            .archive_disposition_winner(&job.id, &report.winner)
-            .await?
-            .is_some_and(|(_, status, _)| matches!(status.as_str(), "updated" | "unchanged"))
-    {
+    if !winner_succeeded {
         report.contributions.clear();
     }
     item.details
@@ -953,7 +1053,9 @@ pub(super) async fn repair_other_copy(
         .archived_selection(&job.id, winner)
         .await?
         .context("missing frozen archive selection for disposition repair")?;
-    let group: Cohort = serde_json::from_str(&payload)?;
+    let Decision::Selection(group) = serde_json::from_str(&payload)? else {
+        anyhow::bail!("disposition repair requires a frozen archive winner");
+    };
     let peer = group
         .report
         .candidates

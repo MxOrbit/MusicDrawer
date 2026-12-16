@@ -807,9 +807,21 @@ fn sync_staging(
 
 /// Advance one durable step. Replay the last stored checkpoint after a crash.
 pub fn advance(root: &Path, intent: &Intent) -> Result<Step> {
-    advance_with(root, intent, false, |from, source, to, dest, flags| {
-        fs::renameat_with(from, source, to, dest, flags)
-    })
+    advance_verified(root, intent, || Ok(()))
+}
+
+pub(crate) fn advance_verified(
+    root: &Path,
+    intent: &Intent,
+    verify: impl Fn() -> Result<()>,
+) -> Result<Step> {
+    advance_with_verification(
+        root,
+        intent,
+        false,
+        |from, source, to, dest, flags| fs::renameat_with(from, source, to, dest, flags),
+        verify,
+    )
 }
 
 /// Finish a witnessed publication without starting an unpublished one.
@@ -868,6 +880,22 @@ fn advance_with(
         &str,
         RenameFlags,
     ) -> rustix::io::Result<()>,
+) -> Result<Step> {
+    advance_with_verification(root, intent, published_only, rename, || Ok(()))
+}
+
+fn advance_with_verification(
+    root: &Path,
+    intent: &Intent,
+    published_only: bool,
+    rename: impl Fn(
+        &PinnedDirectory,
+        &str,
+        &PinnedDirectory,
+        &str,
+        RenameFlags,
+    ) -> rustix::io::Result<()>,
+    verify: impl Fn() -> Result<()>,
 ) -> Result<Step> {
     let path = &intent.link_path;
     let target_path = &intent.target.path;
@@ -937,6 +965,12 @@ fn advance_with(
         if let Err(error) = check_target()? {
             return Ok(Step::Conflict(error));
         }
+        if let Err(error) = verify() {
+            if error.is::<super::activity::MoveBusy>() {
+                return Err(error);
+            }
+            return Ok(Step::Conflict(error));
+        }
         let next_path = relative_path(&intent.prefix, part);
         let publication = publishing(&next_path);
         let created = match fs::mkdirat(&dir, part, Mode::from_raw_mode(0o777)) {
@@ -998,6 +1032,12 @@ fn advance_with(
             return Ok(Step::Conflict(error));
         }
         if let Err(error) = check_target()? {
+            return Ok(Step::Conflict(error));
+        }
+        if let Err(error) = verify() {
+            if error.is::<super::activity::MoveBusy>() {
+                return Err(error);
+            }
             return Ok(Step::Conflict(error));
         }
         return stage_link(&dir, intent, &relative, &temp);
@@ -1132,6 +1172,12 @@ fn advance_with(
         } else {
             RenameFlags::NOREPLACE
         };
+        if let Err(error) = verify() {
+            if error.is::<super::activity::MoveBusy>() {
+                return Err(error);
+            }
+            return discard_replacement(error, false);
+        }
         match rename(staged_dir, SLOT, &dir, name, flags) {
             Ok(()) => sync_staging(staged_dir, &dir, &staging_path, parent)?,
             Err(errno) => {

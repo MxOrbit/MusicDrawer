@@ -31,6 +31,12 @@ pub struct JobFileDetails {
     pub units_combined: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_selection: Option<ArchiveSelectionReport>,
+    /// Physical sidecar paths with conflicting contents.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub archive_conflicting_paths: Vec<String>,
+    /// Original inputs whose failed evidence prevents this archive decision.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub archive_blocked_by: Vec<String>,
     /// Verified deletion checkpoints for this losing copy or for the copies this file won against.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub archive_deletion_previews: Vec<ArchiveDeletionPreview>,

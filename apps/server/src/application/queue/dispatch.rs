@@ -25,7 +25,10 @@ use crate::{
         admission::QueueNode,
         jobs::{JobRecovery, JobStatus},
     },
-    infrastructure::{discovery::ReadChanged, filesystem::activity::MoveBusy},
+    infrastructure::{
+        discovery::ReadChanged,
+        filesystem::{activity::MoveBusy, lyrics},
+    },
 };
 
 const TASK_SLOTS: NonZeroUsize = NonZeroUsize::new(4).unwrap();
@@ -525,7 +528,7 @@ fn failure_kind(error: &anyhow::Error) -> FailureKind {
         if cause.is::<MoveBusy>() || cause.downcast_ref::<TagBusy>() == Some(&TagBusy::Locked) {
             return Retry(RetryClass::FileIo);
         }
-        if cause.is::<diagnostics::ConflictingLyrics>() || cause.is::<lofty::error::LoftyError>() {
+        if cause.is::<lyrics::Conflict>() || cause.is::<lofty::error::LoftyError>() {
             return Permanent;
         }
         if cause.is::<serde_json::Error>() {

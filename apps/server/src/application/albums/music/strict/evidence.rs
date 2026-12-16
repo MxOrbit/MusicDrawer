@@ -1,28 +1,31 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{self, Read},
     path::Path,
 };
 
 use anyhow::{Context, Result, ensure};
+use rustix::{
+    fs::{self, AtFlags, FileType},
+    io::Errno,
+};
 use serde::Serialize;
 
 use super::Input;
 use crate::{
-    application::{diagnostics::ConflictingLyrics, queue::check_cancelled},
-    domain::music_unit::{lyric_suffix, stem_key},
+    application::queue::check_cancelled,
+    domain::music_unit::stem_key,
     infrastructure::{
         audio::{is_music, tagging::archive::LinkMetadata},
         discovery::{ReadChanged, physical_identity},
         filesystem::{
-            DirectoryId, FileIdentity,
-            activity::{self, FileGuard, GuardResult, MoveBusy},
-            attachments, lyrics, open_directory, open_parent,
+            DirectoryId, FileIdentity, PinnedDirectory,
+            activity::{self, EntryStamp, FileGuard, GuardResult, MoveBusy},
+            attachments, denied_path, lyrics, open_directory, open_parent,
         },
     },
 };
 
-type Digest = [u8; 32];
+pub(super) type Digest = [u8; 32];
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct UnitKey {
@@ -41,7 +44,7 @@ struct Version {
 impl Version {
     #[allow(clippy::unnecessary_cast)] // Stat field widths differ by architecture.
     fn read(root: &Path, path: &str, guard: &FileGuard) -> Result<Self> {
-        let (parent, _) = open_parent(root, path)?;
+        let (parent, _) = open_parent(root, path).map_err(changed_path)?;
         let file = FileIdentity::from_file(guard.file())?;
         let stat = rustix::fs::fstat(guard.file())?;
         let physical = physical_identity(guard.file(), &file)?;
@@ -64,23 +67,7 @@ fn guard(root: &Path, path: &str, expected: Option<&FileIdentity>) -> Result<Fil
 }
 
 pub(in crate::application::albums::music) fn digest(guard: &FileGuard) -> Result<Digest> {
-    let size = guard.file().metadata()?.len();
-    let mut hasher = blake3::Hasher::new();
-    let mut reader = guard.file().take(size.saturating_add(1));
-    let mut buffer = vec![0; 64 * 1024];
-    loop {
-        check_cancelled()?;
-        let length = match reader.read(&mut buffer) {
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            other => other?,
-        };
-        if length == 0 {
-            break;
-        }
-        hasher.update(&buffer[..length]);
-    }
-    ensure!(hasher.count() == size && guard.recheck()?, ReadChanged);
-    Ok(*hasher.finalize().as_bytes())
+    lyrics::guarded_digest(guard)
 }
 
 pub(super) struct Unit {
@@ -90,7 +77,11 @@ pub(super) struct Unit {
 }
 
 impl Unit {
-    pub(super) fn read(root: &Path, input: &Input, ignored: &dyn Fn(&str) -> bool) -> Result<Self> {
+    pub(super) fn read(
+        root: &Path,
+        input: &Input,
+        ignored: &dyn Fn(&str) -> bool,
+    ) -> Result<(Digest, Result<Self>)> {
         let member = &input.member;
         let path = &member.path;
         let guard = guard(root, path, Some(&member.identity))?;
@@ -99,20 +90,18 @@ impl Unit {
             audio.physical == member.observed.identity && audio.changed == member.observed.changed,
             ReadChanged
         );
-        let paths = sidecar_paths(root, path, ignored)?;
         let audio_key = digest(&guard)?;
-        let (versions, sidecars) = read_sidecars(root, paths, &|_| true)?;
-        let unit = Self {
+        let sidecars = read_sidecars(root, path, ignored, true);
+        ensure!(Version::read(root, path, &guard)? == audio, ReadChanged);
+        let unit = sidecars.map(|(versions, sidecars)| Self {
             key: UnitKey {
                 audio: audio_key,
                 sidecars,
             },
             audio,
             sidecars: versions,
-        };
-        ensure!(guard.recheck()?, ReadChanged);
-        unit.verify(root, path, ignored)?;
-        Ok(unit)
+        });
+        Ok((audio_key, unit))
     }
 
     pub(super) fn verify(
@@ -144,19 +133,97 @@ type Files = BTreeMap<String, Version>;
 
 fn read_sidecars(
     root: &Path,
-    paths: BTreeMap<String, String>,
-    hash: &dyn Fn(&str) -> bool,
+    path: &str,
+    ignored: &dyn Fn(&str) -> bool,
+    hash_all: bool,
 ) -> Result<(Files, BTreeMap<String, Digest>)> {
-    let mut versions = BTreeMap::new();
-    let mut contents = BTreeMap::new();
-    for (suffix, name) in paths {
-        let (version, content) = check_file(root, &name, None, hash(&name))?;
-        versions.insert(name, version);
-        if let Some(content) = content {
-            contents.insert(suffix, content);
+    let (parent, directory_stamp, groups) = sidecar_groups(root, path, ignored)?;
+    let mut files = BTreeMap::new();
+    for name in groups.values().flatten() {
+        check_cancelled()?;
+        let guard = guard_lyric(root, &parent, &directory_stamp, name)
+            .with_context(|| format!("Inspect lyric {name:?}"))?;
+        let version = Version::read(root, name, &guard)?;
+        files.insert(name.clone(), (version, guard));
+    }
+    ensure!(
+        activity::entry_stamp(root, super::super::directory(path))
+            .map_err(changed_path)?
+            .as_ref()
+            == Some(&directory_stamp),
+        ReadChanged
+    );
+    let mut digests = BTreeMap::new();
+    for group in groups.values() {
+        for name in group {
+            if group.len() > 1 || hash_all {
+                let content =
+                    digest(&files[name].1).with_context(|| format!("Read lyric {name:?}"))?;
+                digests.insert(name.as_str(), content);
+            }
         }
     }
+    let (_, current_stamp, current) = sidecar_groups(root, path, ignored)?;
+    ensure!(
+        current == groups
+            && (directory_stamp == current_stamp || groups.values().all(|group| group.len() == 1)),
+        ReadChanged
+    );
+    let mut versions = BTreeMap::new();
+    for (name, (version, guard)) in files {
+        ensure!(Version::read(root, &name, &guard)? == version, ReadChanged);
+        versions.insert(name, version);
+    }
+    lyrics::check_groups(&groups, |a, b| digests[a] == digests[b])?;
+    let contents = if hash_all {
+        groups
+            .iter()
+            .map(|(suffix, group)| (suffix.clone(), digests[group[0].as_str()]))
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
     Ok((versions, contents))
+}
+
+fn guard_lyric(
+    root: &Path,
+    parent: &PinnedDirectory,
+    directory_stamp: &EntryStamp,
+    path: &str,
+) -> Result<FileGuard> {
+    let name = path.rsplit('/').next().expect("lyric name");
+    let entry = fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
+        .map_err(anyhow::Error::from)
+        .map_err(changed_path)?;
+    let kind = FileType::from_raw_mode(entry.st_mode);
+    if kind != FileType::RegularFile {
+        // An unsafe entry observed in a stable directory is a read failure.
+        // After a regular file has been sampled, any replacement is transient.
+        let (current, _) = open_parent(root, path).map_err(changed_path)?;
+        ensure!(
+            current.ancestors == parent.ancestors
+                && EntryStamp::of(&fs::fstat(&current)?) == *directory_stamp,
+            ReadChanged
+        );
+        let error = match kind {
+            FileType::Symlink => Errno::LOOP,
+            _ => Errno::INVAL,
+        };
+        return Err(error).context("Expected a regular lyric file");
+    }
+    let guard = guard(root, path, None)?;
+    ensure!(guard.stamp() == &EntryStamp::of(&entry), ReadChanged);
+    Ok(guard)
+}
+
+pub(in super::super) fn verify_lyrics(
+    root: &Path,
+    path: &str,
+    ignored: &dyn Fn(&str) -> bool,
+) -> Result<()> {
+    read_sidecars(root, path, ignored, false)?;
+    Ok(())
 }
 
 pub(in super::super) struct LinkEvidence {
@@ -181,47 +248,49 @@ impl LinkEvidence {
                 return Ok(None);
             }
         };
-        let paths = sidecar_paths(root, path, &|_| false)?;
-        let (versions, sidecars) = read_sidecars(root, paths, &|name| !ignored(name))?;
+        let (versions, sidecars) = read_sidecars(root, path, ignored, true)?;
         ensure!(Version::read(root, path, &guard)? == audio, ReadChanged);
-        verify_sidecars(root, path, &versions, &|_| false)?;
         let stamp = hash_stamp(path, &audio, &versions, None, &BTreeMap::new())?;
         Ok(Some((stamp, Self { metadata, sidecars })))
     }
 }
 
-fn sidecar_paths(
+fn changed_path(error: anyhow::Error) -> anyhow::Error {
+    if denied_path(&error) {
+        ReadChanged.into()
+    } else {
+        error
+    }
+}
+
+fn sidecar_groups(
     root: &Path,
     path: &str,
     ignored: &dyn Fn(&str) -> bool,
-) -> Result<BTreeMap<String, String>> {
-    let (parent, audio) = open_parent(root, path)?;
+) -> Result<(PinnedDirectory, EntryStamp, lyrics::Groups)> {
+    let (parent, audio) = open_parent(root, path).map_err(changed_path)?;
     let directory = super::super::directory(path);
-    let before = activity::entry_stamp(root, directory)?;
-    let mut result = BTreeMap::new();
-    for name in lyrics::observed_names(&parent, audio)? {
-        // The shared lyric index accounts for literal language-suffixed
-        // tracks and permits multiple versions of a stem to share the file.
-        let suffix = stem_key(lyric_suffix(audio, &name).context("Unrecognized sidecar suffix")?);
-        let relative = if directory.is_empty() {
-            name
-        } else {
-            format!("{directory}/{name}")
-        };
-        if ignored(&relative) {
-            continue;
-        }
-        ensure!(
-            result.insert(suffix, relative).is_none(),
-            ConflictingLyrics(path.into())
-        );
-    }
+    let before = EntryStamp::of(&fs::fstat(&parent)?);
+    let paths = lyrics::observed_names(&parent, audio)?
+        .into_iter()
+        .map(|name| {
+            if directory.is_empty() {
+                name
+            } else {
+                format!("{directory}/{name}")
+            }
+        })
+        .filter(|name| !ignored(name));
+    let result = lyrics::groups(path, paths)?;
     ensure!(
-        open_directory(root, directory)?.ancestors == parent.ancestors
-            && activity::entry_stamp(root, directory)? == before,
+        open_directory(root, directory)
+            .map_err(changed_path)?
+            .ancestors
+            == parent.ancestors
+            && EntryStamp::of(&fs::fstat(&parent)?) == before,
         ReadChanged
     );
-    Ok(result)
+    Ok((parent, before, result))
 }
 
 fn verify_sidecars(
@@ -230,9 +299,11 @@ fn verify_sidecars(
     expected: &Files,
     ignored: &dyn Fn(&str) -> bool,
 ) -> Result<()> {
-    let paths = sidecar_paths(root, path, ignored)?;
+    let (_, _, groups) = sidecar_groups(root, path, ignored)?;
+    let paths = groups.values().flatten();
     ensure!(
-        paths.len() == expected.len() && paths.values().all(|path| expected.contains_key(path)),
+        paths.clone().count() == expected.len()
+            && paths.clone().all(|path| expected.contains_key(path)),
         ReadChanged
     );
     for (name, version) in expected {
@@ -427,8 +498,7 @@ pub(in super::super) fn stamp_in_scope(
     ignored: &dyn Fn(&str) -> bool,
 ) -> Result<String> {
     let (audio, _) = check_file(root, path, None, false)?;
-    let paths = sidecar_paths(root, path, ignored)?;
-    let (sidecars, _) = read_sidecars(root, paths, &|_| false)?;
+    let (sidecars, _) = read_sidecars(root, path, ignored, false)?;
     let (public, ancestry) = if let Some(album) = album {
         let parent = open_directory(root, album)?;
         let discs = discs_for(album, [path])?;
