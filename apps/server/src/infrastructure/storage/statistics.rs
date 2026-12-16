@@ -838,8 +838,7 @@ mod tests {
         let id = "paused";
         sqlx::query(
             "INSERT INTO jobs (id, root_key, kind, directory, created_at, status, inputs_sealed)
-             VALUES ('paused', 'root', 'tag', '', 60, 'running', TRUE),
-                    ('watch', 'root', 'scan', '', 60, 'waiting_for_writes', FALSE)",
+             VALUES ('paused', 'root', 'tag', '', 60, 'running', TRUE)",
         )
         .execute(pool)
         .await?;
@@ -849,8 +848,6 @@ mod tests {
         )
         .execute(pool)
         .await?;
-        let waiting = store.job_statistics("watch", 99).await?.unwrap();
-        assert_eq!((waiting.queued_ms, waiting.duration_ms), (None, None));
         let mut tx = pool.begin().await?;
         start_job_statistics!(&mut *tx, id, 100_i64);
         tx.commit().await?;

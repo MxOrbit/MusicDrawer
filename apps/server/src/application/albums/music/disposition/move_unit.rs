@@ -4,8 +4,9 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Journal, Mode, Outcome, State, VerifiedUnit, Work, aliases, check_cancelled, discovery, files,
-    merge_audio, normalized_path, occupies, retry, spawn_publication,
+    Journal, Mode, Outcome, State, VerifiedUnit, Work, aliases, check_cancelled, discovery,
+    excluded_archive_issue, files, merge_audio, normalized_path, occupies, retry,
+    spawn_publication,
 };
 use crate::{
     domain::{
@@ -76,6 +77,15 @@ pub(super) async fn prepare(
     let Some(intent) = intent else {
         return Ok(State::Finished(Outcome::Kept));
     };
+    if let Some(path) = intent
+        .affected_paths()
+        .iter()
+        .find(|path| journal.job.automation_ignores(path))
+    {
+        return Ok(State::Finished(Outcome::Protected(excluded_archive_issue(
+            path,
+        ))));
+    }
     let aliases = aliases::capture(journal, unit, None).await?;
     Ok(State::Move(Box::new(Move {
         intent: *intent,
@@ -134,6 +144,23 @@ pub(super) async fn advance(
             }
             movement.published = true;
             return Ok((State::Move(Box::new(movement)), None));
+        }
+        if let Some(issue) = app
+            .protected_move_dependency(journal.job, &movement.intent, None)
+            .await
+            .map_err(retry)?
+        {
+            let intent = movement.intent;
+            return spawn_publication(move || {
+                if !intent.unpublished(&root)? {
+                    return Err(super::Deferred::reconciliation(issue.stage, issue.message).into());
+                }
+                intent.retire_stage(&root)?;
+                Ok(State::Finished(Outcome::Protected(issue)))
+            })
+            .await?
+            .map_err(retry)
+            .map(|state| (state, None));
         }
         let source = unit.clone();
         let winner = work.plan.winner.clone();

@@ -278,10 +278,29 @@ fn a_published_copy_keeps_its_original_identity_across_cancel_and_resume() -> Re
 fn an_archive_mapping_insert_failure_replays_the_published_move_after_restart() -> Result<()> {
     let lib = library()?;
     let original = Song::loose("Song").write(&lib, "Inbox/raw.wav")?;
+    let lyric = b"[00:01.00]Synthetic lyric";
+    fs::write(lib.root.join("Inbox/raw.lrc"), lyric)?;
+    fs::create_dir(lib.root.join("Mirrors"))?;
+    let insensitive = lib.root.join("Inbox/RAW.WAV").exists();
+    let (source, target, edited) = if insensitive {
+        ("Inbox/RAW.WAV", "Singles/Song.WAV", "Singles/Edited.WAV")
+    } else {
+        ("Inbox/raw.wav", "Singles/Song.wav", "Singles/Edited.wav")
+    };
     let (job, id) = runtime()?.block_on(async {
         let app = lib.start().await?;
+        let mut link = request("full", "link");
+        link["archive_music"]["tracks"]["destination"] = json!("Mirrors");
+        app.run(link).await?;
+        if insensitive {
+            for (old, new) in [("raw.wav", "RAW.WAV"), ("raw.lrc", "RAW.LRC")] {
+                let inbox = lib.root.join("Inbox");
+                fs::rename(inbox.join(old), inbox.join("temporary"))?;
+                fs::rename(inbox.join("temporary"), inbox.join(new))?;
+            }
+        }
         app.scan("Inbox").await?;
-        let id = app.file("Inbox/raw.wav").await?.id;
+        let id = app.file(source).await?.id;
         let pool = receipts(&lib).await?;
         sqlx::query(
             "CREATE TRIGGER reject_archive_mapping BEFORE INSERT ON archive_scope_targets
@@ -312,11 +331,15 @@ fn an_archive_mapping_insert_failure_replays_the_published_move_after_restart() 
             },
         )
         .await?;
-        original.check(&lib, "Singles/Song.wav")?;
+        original.check(&lib, target)?;
+        assert!(!lib.root.join("Mirrors/Song.wav").exists());
+        assert!(!lib.root.join("Mirrors/Song.lrc").exists());
         assert!(app.rows(&job).await?.is_empty());
-        let mappings: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM archive_scope_targets")
-            .fetch_one(&pool)
-            .await?;
+        let mappings: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM archive_scope_targets WHERE target_path = ?")
+                .bind(target)
+                .fetch_one(&pool)
+                .await?;
         assert_eq!(mappings, 0);
         Ok::<_, anyhow::Error>((job, id))
     })?;
@@ -328,18 +351,32 @@ fn an_archive_mapping_insert_failure_replays_the_published_move_after_restart() 
         let app = lib.start().await?;
         let job = app.finished(&job, JobStatus::Completed).await?;
         assert_eq!(job.updated, 1);
-        original.check(&lib, "Singles/Song.wav")?;
-        let record: (String, String, String) =
-            sqlx::query_as("SELECT input_id, target_id, target_path FROM archive_scope_targets")
-                .fetch_one(&pool)
-                .await?;
-        assert_eq!(record, (id.clone(), id.clone(), "Singles/Song.wav".into()));
+        original.check(&lib, target)?;
+        assert_eq!(fs::read(lib.root.join("Mirrors/Song.wav"))?, fs::read(lib.root.join(target))?);
+        assert_eq!(fs::read(lib.root.join("Mirrors/Song.lrc"))?, lyric);
+        let links: Vec<(String, String)> = sqlx::query_as(
+            "SELECT link_path, target_path FROM managed_links ORDER BY link_path",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(links, [
+            ("Mirrors/Song.lrc".into(), "Singles/Song.lrc".into()),
+            ("Mirrors/Song.wav".into(), target.into()),
+        ]);
+        let record: (String, String, String) = sqlx::query_as(
+            "SELECT input_id, target_id, target_path FROM archive_scope_targets WHERE target_path = ?",
+        )
+        .bind(target)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(record, (id.clone(), id.clone(), target.into()));
+        // The fixture writer identifies formats by a lowercase extension.
         Song::loose("Edited").write(&lib, "Singles/Song.wav")?;
-        scan_file(&app, "Singles/Song.wav").await?;
+        scan_file(&app, target).await?;
         let followup = app.run(request("database", "move")).await?;
         assert_eq!(followup.updated, 1);
-        assert_eq!(app.file("Singles/Edited.wav").await?.id, id);
-        assert!(!lib.root.join("Singles/Song.wav").exists());
+        assert_eq!(app.file(edited).await?.id, id);
+        assert!(!lib.root.join(target).exists());
         Ok(())
     })
 }

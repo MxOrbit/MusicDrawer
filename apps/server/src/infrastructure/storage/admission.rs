@@ -27,7 +27,6 @@ pub struct AdmissionEntry {
     pub paths: Option<Vec<String>>,
     pub extra_paths: Vec<String>,
     pub companion_folders: Vec<String>,
-    pub wait_for: Option<String>,
     pub deletion: Option<String>,
     pub cleanup_operation: Option<String>,
     pub(crate) steps: Vec<AdmissionStep>,
@@ -292,114 +291,6 @@ fn extra_paths(
     extra
 }
 
-pub(super) enum Barrier<'a> {
-    Known(&'a Scope),
-    Job(&'a Job, Option<&'a [String]>, Vec<String>),
-}
-
-pub(super) async fn close_merges<C: sqlx::Connection>(
-    conn: &mut C,
-    root: &str,
-    barrier: Barrier<'_>,
-) -> Result<()>
-where
-    for<'c> &'c mut C: sqlx::Executor<'c, Database = C::Database>,
-    <C::Database as sqlx::Database>::Arguments: sqlx::IntoArguments<C::Database>,
-    for<'a> &'a str: ColumnIndex<<C::Database as sqlx::Database>::Row>
-        + sqlx::Encode<'a, C::Database>
-        + Decode<'a, C::Database>
-        + Type<C::Database>,
-    for<'a> Option<&'a str>: Decode<'a, C::Database> + Type<C::Database>,
-    for<'a> String: Decode<'a, C::Database> + Type<C::Database>,
-    for<'a> Option<String>: Decode<'a, C::Database> + Type<C::Database>,
-    for<'a> i64: Decode<'a, C::Database> + Type<C::Database>,
-    for<'a> bool: Decode<'a, C::Database> + Type<C::Database>,
-{
-    let candidates = sqlx::query(
-        "SELECT j.*, q.trigger_count, CAST(NULL AS TEXT) AS failure
-         FROM jobs j JOIN queue_entries q ON q.job_id = j.id
-         JOIN source_runs r ON r.job_id = j.id
-         WHERE j.root_key = $1 AND j.status IN ('waiting_for_writes', 'queued')
-           AND r.settings IS NOT NULL AND NOT q.merge_closed",
-    )
-    .bind(root)
-    .fetch_all(&mut *conn)
-    .await?;
-    if candidates.is_empty() {
-        return Ok(());
-    }
-    let jobs = candidates
-        .iter()
-        .map(decode_job)
-        .collect::<Result<Vec<_>>>()?;
-    let mut aliases = Aliases::default();
-    let mut cleanup_links = Vec::new();
-    let cleanup = matches!(&barrier, Barrier::Job(job, ..) if cleanup_writes(job));
-    if cleanup
-        || matches!(&barrier, Barrier::Job(job, ..) if updates_aliases(job))
-        || jobs.iter().any(updates_aliases)
-    {
-        let links =
-            sqlx::query("SELECT target_path, link_path FROM managed_links WHERE root_key = $1")
-                .bind(root)
-                .fetch_all(&mut *conn)
-                .await?;
-        for row in links {
-            let target: String = row.try_get("target_path")?;
-            let link: String = row.try_get("link_path")?;
-            aliases.insert(&target, link.clone());
-            if cleanup {
-                cleanup_links.push((target, link));
-            }
-        }
-    }
-    let expanded;
-    let scope = match barrier {
-        Barrier::Known(scope) => scope,
-        Barrier::Job(job, ..) if cleanup => {
-            expanded = Scope::cleanup(
-                &job.directory,
-                &cleanup_alias_paths(&job.directory, &cleanup_links),
-            );
-            &expanded
-        }
-        Barrier::Job(job, paths, relocated) => {
-            let mut companions = Vec::new();
-            if job.uses_shared_sheets() {
-                let selected = paths.unwrap_or_default();
-                let mut discs = DiscFolders::default();
-                discs.collect(selected);
-                discs.collect(&relocated);
-                discs.load(conn, root).await?;
-                for row in sqlx::query("SELECT directory FROM job_sidecars WHERE job_id = $1")
-                    .bind(job.id.as_str())
-                    .fetch_all(&mut *conn)
-                    .await?
-                {
-                    companions.push(row.try_get("directory")?);
-                }
-                discs.extend(&mut companions, selected, &relocated);
-            }
-            let extra = extra_paths(job, paths, relocated, Some(&aliases), &companions);
-            expanded = Scope::for_job(job, false, paths)
-                .with_extra_paths(&extra)
-                .with_companion_folders(&companions);
-            &expanded
-        }
-    };
-    for earlier in jobs {
-        let extra = extra_paths(&earlier, None, Vec::new(), Some(&aliases), &[]);
-        let earlier_scope = Scope::for_job(&earlier, false, None).with_extra_paths(&extra);
-        if scope.conflict(&earlier_scope).is_some() {
-            sqlx::query("UPDATE queue_entries SET merge_closed = TRUE WHERE job_id = $1")
-                .bind(earlier.id.as_str())
-                .execute(&mut *conn)
-                .await?;
-        }
-    }
-    Ok(())
-}
-
 fn selected_paths(job: &mut Job) -> Option<Vec<String>> {
     if job.origin.is_some() {
         return None;
@@ -426,80 +317,6 @@ fn add_bound_path(
     }
 }
 
-/// Call inside the queue write transaction after binding any inventory inputs.
-pub(super) async fn close_workflow_step_barriers<C: sqlx::Connection>(
-    conn: &mut C,
-    root: &str,
-    job: &Job,
-) -> Result<()>
-where
-    for<'c> &'c mut C: sqlx::Executor<'c, Database = C::Database>,
-    <C::Database as sqlx::Database>::Arguments: sqlx::IntoArguments<C::Database>,
-    for<'a> &'a str: ColumnIndex<<C::Database as sqlx::Database>::Row>
-        + sqlx::Encode<'a, C::Database>
-        + Decode<'a, C::Database>
-        + Type<C::Database>,
-    for<'a> Option<&'a str>: Decode<'a, C::Database> + Type<C::Database>,
-    for<'a> String: Decode<'a, C::Database> + Type<C::Database>,
-    for<'a> Option<String>: Decode<'a, C::Database> + Type<C::Database>,
-    for<'a> i64: Decode<'a, C::Database> + Type<C::Database>,
-    for<'a> bool: Decode<'a, C::Database> + Type<C::Database> + sqlx::Encode<'a, C::Database>,
-{
-    let mut paths = match &job.selection {
-        Some(TagSelection::Paths { paths }) if job.origin.is_none() => Some(paths.clone()),
-        None if job.origin.is_none() && job.kind == JobKind::Refine => Some(Vec::new()),
-        _ => None,
-    };
-    let mut relocated = Vec::new();
-    let inputs = sqlx::query(
-        "SELECT i.path AS original, f.path AS current FROM job_inventory_inputs i
-         JOIN inventory_files f ON f.id = i.file_id
-         WHERE i.job_id = $1 AND f.root_key = $2
-           AND (i.path <> f.path OR $3)",
-    )
-    .bind(job.id.as_str())
-    .bind(root)
-    .bind(job.kind == JobKind::Refine)
-    .fetch_all(&mut *conn)
-    .await?;
-    for row in inputs {
-        add_bound_path(
-            job,
-            &mut paths,
-            &mut relocated,
-            row.try_get("original")?,
-            row.try_get("current")?,
-        );
-    }
-    close_merges(conn, root, Barrier::Job(job, paths.as_deref(), relocated)).await
-}
-
-macro_rules! close_bound_barriers {
-    ($conn:expr, $id:expr, $root:expr) => {{
-        let row = sqlx::query(
-            "SELECT j.*, q.trigger_count, q.single_edit, CAST(NULL AS TEXT) AS failure, c.reservation_paths
-             FROM jobs j JOIN queue_entries q ON q.job_id = j.id
-             LEFT JOIN library_delete_confirmations c ON c.job_id = j.id WHERE j.id = $1",
-        )
-        .bind($id)
-        .fetch_one($conn)
-        .await?;
-        let job = super::decode_job(&row)?;
-        let single_edit: bool = sqlx::Row::try_get(&row, "single_edit")?;
-        if job.kind == crate::domain::jobs::JobKind::LibraryDelete {
-            let paths: Vec<String> = serde_json::from_str(sqlx::Row::try_get(&row, "reservation_paths")?)?;
-            let scope = crate::domain::admission::Scope::library_delete(&paths);
-            close_merge_barriers!($conn, $root, &scope);
-        } else if !single_edit {
-            Box::pin(super::admission::close_workflow_step_barriers(
-                $conn, $root, &job,
-            ))
-            .await?;
-        }
-    }};
-}
-pub(super) use close_bound_barriers;
-
 macro_rules! admission_claims {
     () => {
         "WITH interrupted_steps AS (
@@ -512,10 +329,10 @@ macro_rules! admission_claims {
                             AND t.checkpoint IS NOT NULL AND t.result IS NULL)
             )
          ), active_runs AS (
-            SELECT j.id AS job_id, j.kind, q.position, q.single_edit, q.trigger_count,
+            SELECT j.id AS job_id, j.kind, q.position, q.single_edit,
                    j.status = 'interrupted' AS fenced
             FROM jobs j JOIN queue_entries q ON q.job_id = j.id
-            WHERE j.status IN ('waiting_for_writes', 'queued', 'running')
+            WHERE j.status IN ('queued', 'running')
                OR (j.status = 'interrupted' AND EXISTS (SELECT 1 FROM interrupted_steps s WHERE s.run_id = j.id))
                OR (j.kind = 'library_delete' AND EXISTS (
                    SELECT 1 FROM cleanup_targets t WHERE t.job_id = j.id AND t.checkpoint IS NOT NULL
@@ -528,13 +345,13 @@ macro_rules! admission_claims {
             WHERE r.kind = 'workflow'
          ),
          file_claims AS (
-            SELECT job_id, position, single_edit, trigger_count, CAST(NULL AS TEXT) AS run_id,
+            SELECT job_id, position, single_edit, CAST(NULL AS TEXT) AS run_id,
                    CAST(NULL AS BIGINT) AS ordinal, CAST(NULL AS BIGINT) AS step_total
             FROM active_runs
             UNION ALL
-            SELECT s.step_id, s.position, FALSE, 1, s.run_id, s.ordinal, s.step_total
+            SELECT s.step_id, s.position, FALSE, s.run_id, s.ordinal, s.step_total
             FROM workflow_steps_in_queue s JOIN jobs j ON j.id = s.step_id
-            WHERE (NOT s.fenced AND j.status IN ('waiting_for_writes', 'queued', 'running', 'interrupted'))
+            WHERE (NOT s.fenced AND j.status IN ('queued', 'running', 'interrupted'))
                OR (s.fenced AND EXISTS (SELECT 1 FROM interrupted_steps i WHERE i.step_id = s.step_id))
          )"
     };
@@ -558,16 +375,15 @@ impl Store {
                            CAST(NULL AS TEXT) AS cleanup_operation
                     FROM file_claims f
                     UNION ALL
-                    SELECT job_id, position, FALSE, 1, NULL, NULL, NULL, id, paths, started, NULL
+                    SELECT job_id, position, FALSE, NULL, NULL, NULL, id, paths, started, NULL
                     FROM duplicate_queue
                     UNION ALL
-                    SELECT job_id, position, FALSE, 1, NULL, NULL, NULL, NULL, NULL, status = 'running', id
+                    SELECT job_id, position, FALSE, NULL, NULL, NULL, NULL, NULL, status = 'running', id
                     FROM cleanup_operations WHERE position IS NOT NULL AND status IN ('queued', 'running')
                  )
-                 SELECT j.*, a.position, a.single_edit, a.trigger_count, a.deletion, a.paths, a.started,
-                        a.cleanup_operation, r.wait_for, e.failure, a.run_id, a.ordinal, a.step_total, c.reservation_paths
+                 SELECT j.*, a.position, a.single_edit, a.deletion, a.paths, a.started,
+                        a.cleanup_operation, e.failure, a.run_id, a.ordinal, a.step_total, c.reservation_paths
                  FROM active a JOIN jobs j ON j.id = a.job_id
-                 LEFT JOIN source_runs r ON r.job_id = j.id
                  LEFT JOIN job_failures e ON e.job_id = j.id
                  LEFT JOIN library_delete_confirmations c ON c.job_id = j.id
                  ORDER BY a.position, COALESCE(a.ordinal, 0)"
@@ -631,11 +447,6 @@ impl Store {
                     paths,
                     extra_paths: Vec::new(),
                     companion_folders: Vec::new(),
-                    wait_for: if child {
-                        None
-                    } else {
-                        row.try_get("wait_for")?
-                    },
                     deletion,
                     cleanup_operation,
                     steps: Vec::new(),
@@ -826,10 +637,6 @@ impl Store {
             .rows_affected()
                 == 1;
             if claimed {
-                sqlx::query("UPDATE queue_entries SET merge_closed = TRUE WHERE job_id = $1 AND NOT merge_closed")
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?;
                 super::statistics::start_job_statistics!(
                     &mut *tx,
                     id,

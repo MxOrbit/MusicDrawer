@@ -31,7 +31,8 @@ use crate::{
         diagnostics::{AttachmentAction, AttachmentResult, JobFileDetails},
         jobs::{ItemStatus, Job, JobItem, JobKind, TagSelection},
         organization::{ArchiveOutput, AttachmentPolicy, OutputConflict, album_root_for},
-        sources::{SourceAction, contains_path},
+        rules::RuleConfig,
+        sources::{StepTask, contains_path},
     },
     infrastructure::{
         discovery::{ScanPath, ScanRoot},
@@ -77,6 +78,31 @@ struct Companion {
     source_disc: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     destination: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    preserves_source: bool,
+}
+
+impl Companion {
+    fn preserve_source(&mut self) {
+        self.preserves_source = true;
+        self.work.preserve_sources();
+    }
+}
+
+fn companion_locations<'a>(
+    path: &'a str,
+    source_disc: Option<&'a str>,
+    destination: Option<&'a str>,
+    source: &'a str,
+    target: &'a str,
+) -> (&'a str, &'a str) {
+    let from = if attachments::ordinary(path) {
+        source_disc.unwrap_or(source)
+    } else {
+        parent(path)
+    };
+    let to = destination.unwrap_or(if source == target { from } else { target });
+    (from, to)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -90,6 +116,10 @@ struct Work {
     update_cue: bool,
     paths: BTreeMap<String, String>,
     proofs: Vec<(String, FileIdentity)>,
+    // Stationary audio can share the album directory without contributing
+    // release evidence or granting permission to change its attachments.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    excluded_audio: Vec<(String, FileIdentity)>,
     files: Vec<Companion>,
     notices: Vec<AttachmentResult>,
     cleanup: Option<attachments::Cleanup>,
@@ -304,7 +334,7 @@ fn capture(
     discs: &[String],
     track: &str,
     group: Option<(&str, AttachmentPolicy)>,
-    job_directory: &str,
+    job: &Job,
     protected: &BTreeSet<PathBuf>,
 ) -> Result<Snapshot> {
     let inventories = if discs.is_empty() {
@@ -312,6 +342,7 @@ fn capture(
     } else {
         attachments::album_inventories(root, directory, discs)?
     };
+    let ignored = job.automation_ignore();
     let audio: Vec<_> = inventories
         .iter()
         .flat_map(|inventory| inventory.audio().iter().cloned())
@@ -320,6 +351,7 @@ fn capture(
     let files: Vec<_> = inventories
         .iter()
         .flat_map(|inventory| inventory.companions())
+        .filter(|(path, _)| !ignored(path))
         .filter(|(path, _)| {
             group.is_some() && attachments::ordinary(path)
                 || Path::new(path)
@@ -358,13 +390,14 @@ fn capture(
                 work,
                 source_disc: None,
                 destination: None,
+                preserves_source: false,
             }
         })
         .collect();
     if files.is_empty()
         && notices.is_empty()
         && (group.is_none()
-            || directory == job_directory
+            || directory == job.directory
                 && audio.iter().all(|(path, _)| parent(path) == directory))
     {
         return Ok(Snapshot::default());
@@ -457,6 +490,7 @@ impl Work {
 
     fn advance(
         &mut self,
+        job: &Job,
         root: &Path,
         activity: &Activity,
         guard: Option<attachments::TargetGuard>,
@@ -497,23 +531,20 @@ impl Work {
                     self.source
                 );
             }
-            let source = if attachments::ordinary(&file.path) {
-                file.source_disc.as_deref().unwrap_or(&self.source)
-            } else {
-                parent(&file.path)
-            };
+            let (source, target) = companion_locations(
+                &file.path,
+                file.source_disc.as_deref(),
+                file.destination.as_deref(),
+                &self.source,
+                &self.target,
+            );
             let options = CompanionOptions {
                 source,
-                target: if let Some(target) = &file.destination {
-                    target
-                } else if self.source == self.target {
-                    source
-                } else {
-                    &self.target
-                },
+                target,
                 paths: &self.paths,
                 policy: self.policy,
                 update_cue: self.update_cue,
+                job,
             };
             file.work.guard_target(guard);
             return file.work.advance(root, activity, &options);
@@ -527,6 +558,15 @@ impl Work {
             self.cleanup = None;
         }
         Ok(false)
+    }
+}
+
+impl Snapshot {
+    fn separate_excluded_audio(&mut self, job: &Job) -> Vec<(String, FileIdentity)> {
+        let ignored = job.automation_ignore();
+        self.audio
+            .extract_if(.., |(path, _)| ignored(path))
+            .collect()
     }
 }
 
@@ -544,6 +584,13 @@ impl Application {
         }
         let album_root = album_plan.map(|plan| plan.target.as_str());
         let directory = self.sidecar_directory(job, source).await?;
+        if !self
+            .source_archive_candidate_allowed(job, &directory)
+            .await?
+            || job.automation_ignores(target)
+        {
+            return Ok(());
+        }
         let options = group_options(job).filter(|options| {
             job.archive_music.is_none()
                 || album_root.is_some()
@@ -588,10 +635,7 @@ impl Application {
                 }
                 let mut replace = false;
                 if inputs.owner != job.id {
-                    if job.selection.is_some()
-                        || !contains_path(&job.directory, &directory)
-                        || !self.source_path_owned(job, &directory).await?
-                    {
+                    if job.selection.is_some() || !contains_path(&job.directory, &directory) {
                         return Ok(());
                     }
                     let root = self.root.clone();
@@ -647,12 +691,12 @@ impl Application {
                 .album_work(self.inventory_root_key()?, GROUP, &directory, folder)
                 .await?
                 .is_some();
-        let mut snapshot = if !pending && self.source_path_owned(job, &directory).await? {
+        let mut snapshot = if !pending {
             let mut layout = self.capture_source_layout(job, &directory).await?;
             let root = self.root.clone();
             let source = source.to_owned();
             let directory = directory.clone();
-            let job_directory = job.directory.clone();
+            let job = job.clone();
             let target = folder.to_owned();
             let policy = options.map(|options| options.attachment_policy);
             let unified = job.archive_music.is_some();
@@ -669,13 +713,13 @@ impl Application {
                             &layout.discs,
                             &source,
                             group,
-                            &job_directory,
+                            &job,
                             &protected,
                         )
                     })
                     .and_then(|mut snapshot| {
                         if unified {
-                            snapshot.capture_music(&root, &directory, layout, folder_plan)?;
+                            snapshot.capture_music(&job, &root, &directory, layout, folder_plan)?;
                             if protect_occupants {
                                 for companion in &mut snapshot.files {
                                     companion.work.preserve_occupants();
@@ -691,7 +735,9 @@ impl Application {
                         .push(retained(&directory, &error_message(&error)));
                     if let Ok(paths) = cue::discover(&root, &[source]) {
                         for path in paths {
-                            if protected.contains(&normalized_path(&path)) {
+                            if job.automation_ignores(&path)
+                                || protected.contains(&normalized_path(&path))
+                            {
                                 continue;
                             }
                             if let Ok(identity) = filesystem::identity(&root, &path) {
@@ -702,6 +748,7 @@ impl Application {
                                     work,
                                     source_disc: None,
                                     destination: None,
+                                    preserves_source: false,
                                 });
                             }
                         }
@@ -714,7 +761,6 @@ impl Application {
             Snapshot::default()
         };
         if job.selection.is_some()
-            && job.origin.is_none()
             && let Some(music) = &mut snapshot.music
             && !snapshot.audio.is_empty()
         {
@@ -725,7 +771,7 @@ impl Application {
             music.selected = Some(
                 selected
                     .into_values()
-                    .filter(|file| contains_path(&directory, file))
+                    .filter(|file| contains_path(&directory, file) && !job.automation_ignores(file))
                     .collect(),
             );
         }
@@ -907,7 +953,12 @@ impl Application {
                     && (job.selection.is_some()
                         || (job.origin.is_some() && inputs.snapshot.is_subset())
                         || !contains_path(&job.directory, &source)))
-                || !self.source_path_owned(job, &source).await?
+                || !self.source_archive_candidate_allowed(job, &source).await?
+                || inputs
+                    .snapshot
+                    .pinned_target
+                    .as_ref()
+                    .is_some_and(|target| job.automation_ignores(target))
             {
                 continue;
             }
@@ -1036,7 +1087,7 @@ impl Application {
                 work.owners = owners;
             }
             if let Some(cleanup) = &mut work.cleanup {
-                self.protect_directories(job, cleanup).await?;
+                self.protect_directories(job, &source, cleanup).await?;
             }
             ensure!(
                 self.store
@@ -1221,7 +1272,7 @@ impl Application {
                 .plan_track_sidecars(job, directory, target, moves, snapshot)
                 .await?;
             if let Some(cleanup) = &mut work.cleanup {
-                self.protect_directories(job, cleanup).await?;
+                self.protect_directories(job, &work.source, cleanup).await?;
             }
             let previous = if work.independent(job) || work.music.is_some() {
                 Some(self.save_track_sidecars(job, &work, None).await?)
@@ -1250,6 +1301,8 @@ impl Application {
             .values()
             .map(|movement| movement.original.clone())
             .collect();
+        let subset = snapshot.is_subset();
+        let excluded_audio = snapshot.separate_excluded_audio(job);
         let mut paths = BTreeMap::new();
         let mut proofs = Vec::new();
         for (path, movement) in &moves {
@@ -1277,7 +1330,7 @@ impl Application {
                 !overlaps
             });
         }
-        if source == target || snapshot.is_subset() {
+        if source == target || subset {
             snapshot.cleanup = None;
             for (path, identity) in &snapshot.audio {
                 if !moves.contains_key(path) {
@@ -1310,7 +1363,6 @@ impl Application {
             None
         };
         let options = group_options(job);
-        let subset = snapshot.is_subset();
         let sheet_scope = if source == target && !snapshot.files.is_empty() {
             music::sheet_scope(job)?.map(|scope| format!("{scope}/{}", job.id))
         } else {
@@ -1326,6 +1378,7 @@ impl Application {
             update_cue: update_cue(job),
             paths,
             proofs,
+            excluded_audio,
             files: snapshot.files,
             notices: snapshot.notices,
             cleanup: snapshot.cleanup,
@@ -1378,6 +1431,7 @@ impl Application {
     pub(super) async fn protect_directories(
         &self,
         job: &Job,
+        directory: &str,
         plan: &mut attachments::Cleanup,
     ) -> Result<()> {
         let mut protected = Vec::new();
@@ -1387,30 +1441,134 @@ impl Application {
         if let Some(options) = &job.archive_music {
             protected.extend(options.target_directories().map(str::to_owned));
         }
-        for source in self
+        let sources = self
             .store
             .sources_for_root(self.inventory_root_key()?)
-            .await?
-        {
+            .await?;
+        let mut rules = BTreeMap::new();
+        for source in sources {
             protected.push(source.config.directory);
-            for rule in source.config.actions {
-                if let SourceAction::ArchiveMusic { archive_music } = rule.action {
-                    protected.extend(archive_music.target_directories().map(str::to_owned));
+            for plan in source.config.plans {
+                for step in plan.steps {
+                    let config = match step.task {
+                        StepTask::Inline { config } => config,
+                        StepTask::Rule {
+                            rule_id,
+                            task_kind: JobKind::ArchiveMusic,
+                        } => {
+                            if !rules.contains_key(&rule_id) {
+                                let rule = self
+                                    .store
+                                    .task_rule(&rule_id)
+                                    .await?
+                                    .map(|rule| rule.config);
+                                rules.insert(rule_id.clone(), rule);
+                            }
+                            let Some(config) = rules[&rule_id].as_ref() else {
+                                continue;
+                            };
+                            config.clone()
+                        }
+                        _ => continue,
+                    };
+                    if let RuleConfig::ArchiveMusic { archive_music } = config {
+                        let options =
+                            crate::domain::organization::MusicArchiveOptions::from(*archive_music);
+                        protected.extend(options.target_directories().map(str::to_owned));
+                    }
                 }
             }
+        }
+        if job.origin.as_ref().is_some_and(|origin| {
+            !origin.ignore.is_empty() || !origin.excluded_directories.is_empty()
+        }) {
+            let root = self.root.clone();
+            let directory = directory.to_owned();
+            let ignored = job.automation_ignore();
+            protected.extend(
+                spawn_blocking(move || {
+                    let mut excluded = Vec::new();
+                    for _ in walkdir::WalkDir::new(root.join(directory))
+                        .follow_root_links(false)
+                        .into_iter()
+                        .filter_entry(|entry| {
+                            if entry.file_type().is_dir()
+                                && let Ok(path) = entry.path().strip_prefix(root.as_path())
+                                && let Some(path) = path.to_str()
+                                && ignored(path)
+                            {
+                                excluded.push(path.to_owned());
+                                return false;
+                            }
+                            entry.file_type().is_dir()
+                        })
+                    {}
+                    excluded
+                })
+                .await?,
+            );
         }
         plan.protect(&protected);
         Ok(())
     }
 
     async fn advance_sidecars(&self, job: &Job, mut work: Work) -> Result<(Work, Result<bool>)> {
+        if job.automation_ignores(&work.source) || job.automation_ignores(&work.target) {
+            let error = anyhow::anyhow!("Attachment folder is excluded from this automation");
+            return Ok((work, Err(error)));
+        }
+        if let Some(file) = work
+            .files
+            .iter_mut()
+            .find(|file| file.work.current_path().is_some())
+            && !self
+                .source_archive_candidate_allowed(job, &file.path)
+                .await?
+        {
+            file.work.finish_output(retained(
+                &file.path,
+                "Attachment excluded from this automation",
+            ));
+            if let Some(output) = &mut work.output {
+                output.clear_pending();
+            }
+            return Ok((work, Ok(true)));
+        }
         if let Some(file) = work
             .files
             .iter_mut()
             .find(|file| file.work.pending_retarget().is_some())
         {
-            let result = file.work.retarget(self, false).await.map(|()| true);
+            let result = file.work.retarget(self, job).await.map(|()| true);
             return Ok((work, result));
+        }
+        if work.output.is_none()
+            && let Some(file) = work
+                .files
+                .iter_mut()
+                .find(|file| file.work.current_path().is_some())
+            && !file.preserves_source
+        {
+            let (source, target) = companion_locations(
+                &file.path,
+                file.source_disc.as_deref(),
+                file.destination.as_deref(),
+                &work.source,
+                &work.target,
+            );
+            if source != target
+                && let Some(detail) = self
+                    .protected_link_dependency(job, vec![&file.path])
+                    .await?
+            {
+                if work.job != job.id {
+                    // A journal from a previous run can own staged data. Keep
+                    // it available to a future run with the required scope.
+                    return Ok((work, Err(anyhow::anyhow!(detail))));
+                }
+                file.work.finish_output(retained(&file.path, &detail));
+                return Ok((work, Ok(true)));
+            }
         }
         if work.music.is_none()
             && work.source != work.target
@@ -1442,13 +1600,14 @@ impl Application {
         check_cancelled()?;
         if work.output.is_some() {
             return self
-                .advance_output(work, guard.context("Missing album output guard")?)
+                .advance_output(job, work, guard.context("Missing album output guard")?)
                 .await;
         }
         let activity = self.activity.clone();
         let root = self.root.clone();
+        let job = job.clone();
         Ok(spawn_publication(move || {
-            let step = work.advance(&root, &activity, guard);
+            let step = work.advance(&job, &root, &activity, guard);
             (work, step)
         })
         .await?)
@@ -1471,14 +1630,17 @@ impl Application {
             let slot = self.queue.active_slot().await?;
             let guard = self.mutation.lock().await;
             check_cancelled()?;
-            if !self.source_path_owned(job, &work.source).await? {
+            if !self
+                .source_archive_candidate_allowed(job, &work.source)
+                .await?
+            {
                 failure = Some(retained(&work.source, "Folder automation scope changed"));
                 break;
             }
             if work.next_path().is_none()
                 && let Some(cleanup) = &mut work.cleanup
             {
-                self.protect_directories(job, cleanup).await?;
+                self.protect_directories(job, &work.source, cleanup).await?;
             }
             let path = work.next_path().unwrap_or(&work.source).to_owned();
             let (returned, step) = self.advance_sidecars(job, work).await?;

@@ -2,6 +2,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use super::{Pool, Store};
+use crate::domain::admission::normalized_path;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ManagedLink {
@@ -63,16 +64,42 @@ impl Store {
         root_key: &str,
         target_path: &str,
     ) -> Result<Vec<ManagedLink>> {
+        self.link_targets(
+            "SELECT link_path, target_path, receipt FROM managed_links
+             WHERE root_key = $1 AND target_path = $2 ORDER BY link_path",
+            root_key,
+            target_path,
+        )
+        .await
+    }
+
+    pub(crate) async fn managed_links_at_spelling(
+        &self,
+        root_key: &str,
+        target_path: &str,
+    ) -> Result<Vec<ManagedLink>> {
+        self.link_targets(
+            "SELECT link_path, target_path, receipt FROM managed_links
+             WHERE root_key = $1 AND normalized_target = $2 ORDER BY link_path",
+            root_key,
+            &normalized_path(target_path).to_string_lossy(),
+        )
+        .await
+    }
+
+    async fn link_targets(
+        &self,
+        query: &'static str,
+        root_key: &str,
+        target: &str,
+    ) -> Result<Vec<ManagedLink>> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
-            let rows: Vec<(String, String, String)> = sqlx::query_as(
-                "SELECT link_path, target_path, receipt FROM managed_links
-                 WHERE root_key = $1 AND target_path = $2 ORDER BY link_path",
-            )
-            .bind(root_key)
-            .bind(target_path)
-            .fetch_all(&mut *tx)
-            .await?;
+            let rows: Vec<(String, String, String)> = sqlx::query_as(query)
+                .bind(root_key)
+                .bind(target)
+                .fetch_all(&mut *tx)
+                .await?;
             tx.commit().await?;
             Ok(rows.into_iter().map(ManagedLink::from).collect())
         })
@@ -196,12 +223,15 @@ impl Store {
         if previous.is_some_and(|previous| previous.link_path != link.link_path) {
             return Ok(false);
         }
+        let normalized = normalized_path(&link.target_path)
+            .to_string_lossy()
+            .into_owned();
 
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             let query = match previous {
                 Some(previous) => sqlx::query(
-                    "UPDATE managed_links SET target_path = $3, receipt = $4
+                    "UPDATE managed_links SET target_path = $3, receipt = $4, normalized_target = $7
                      WHERE root_key = $1 AND link_path = $2
                        AND ((target_path = $5 AND receipt = $6) OR
                             (target_path = $3 AND receipt = $4))",
@@ -211,10 +241,11 @@ impl Store {
                 .bind(&link.target_path)
                 .bind(&link.receipt)
                 .bind(&previous.target_path)
-                .bind(&previous.receipt),
+                .bind(&previous.receipt)
+                .bind(&normalized),
                 None => sqlx::query(
-                    "INSERT INTO managed_links (root_key, link_path, target_path, receipt)
-                     VALUES ($1, $2, $3, $4)
+                    "INSERT INTO managed_links (root_key, link_path, target_path, receipt, normalized_target)
+                     VALUES ($1, $2, $3, $4, $5)
                      ON CONFLICT (root_key, link_path) DO UPDATE
                      SET receipt = excluded.receipt
                      WHERE managed_links.target_path = excluded.target_path
@@ -223,7 +254,8 @@ impl Store {
                 .bind(root_key)
                 .bind(&link.link_path)
                 .bind(&link.target_path)
-                .bind(&link.receipt),
+                .bind(&link.receipt)
+                .bind(&normalized),
             };
             let result = query.execute(&mut *tx).await?;
             tx.commit().await?;

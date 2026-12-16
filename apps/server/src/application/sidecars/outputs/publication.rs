@@ -46,6 +46,7 @@ impl Application {
 
     pub(in crate::application::sidecars) async fn advance_output(
         &self,
+        job: &Job,
         work: Work,
         guard: attachments::TargetGuard,
     ) -> Result<(Work, Result<bool>)> {
@@ -62,9 +63,10 @@ impl Application {
         };
         let activity = self.activity.clone();
         let root = self.root.clone();
+        let ignored = job.automation_ignore();
         let (mut work, result) = spawn_publication(move || {
             let mut work = work;
-            let step = work.advance_protected(&root, &activity, guard, prior);
+            let step = work.advance_protected(&root, &activity, guard, prior, ignored);
             (work, step)
         })
         .await?;
@@ -150,6 +152,7 @@ impl Work {
         activity: &Activity,
         guard: attachments::TargetGuard,
         prior: Vec<ArchiveOutputRecord>,
+        ignored: impl Fn(&str) -> bool,
     ) -> Result<Transition> {
         let output = self.output.as_ref().context("Missing output mode")?;
         output.verify(root)?;
@@ -197,6 +200,13 @@ impl Work {
                 contains_path(&self.target, anchor),
                 "Attachment outside the confirmed output"
             );
+            let proposed = Path::new(anchor).join(relative);
+            if ignored(&proposed.to_string_lossy()) {
+                return Ok(Transition::Done(retained(
+                    source,
+                    "Attachment destination excluded from this automation",
+                )));
+            }
             let folder = cue::resolve_parent(root, anchor, suffix, &mut record)?;
             let proposed = Path::new(&folder).join(name).to_string_lossy().into_owned();
             return Ok(Transition::Checkpoint(Pending::Planned(proposed)));
@@ -205,6 +215,12 @@ impl Work {
         let proposed = match pending {
             Pending::Planned(proposed) => proposed,
             Pending::Copy { proposed, stage } => {
+                if ignored(stage.target()) {
+                    return Ok(Transition::Done(retained(
+                        source,
+                        "Attachment destination excluded from this automation",
+                    )));
+                }
                 let rewritten = file.work.protected_content(
                     root,
                     parent(stage.target()),
@@ -227,6 +243,12 @@ impl Work {
                 target,
                 intent,
             } => {
+                if ignored(target) {
+                    return Ok(Transition::Done(retained(
+                        source,
+                        "Attachment destination excluded from this automation",
+                    )));
+                }
                 ensure!(
                     file.work
                         .protected_content(root, parent(target), &self.paths, self.update_cue)?
@@ -292,6 +314,9 @@ impl Work {
             };
         let link = output.linked() && rewritten.is_none();
         for row in prior {
+            if ignored(&row.target) {
+                continue;
+            }
             let Ok(receipt) = serde_json::from_str::<Receipt>(&row.proof) else {
                 continue;
             };
@@ -306,6 +331,12 @@ impl Work {
                 ));
             }
         }
+        if ignored(proposed) {
+            return Ok(Transition::Done(retained(
+                source,
+                "Attachment destination excluded from this automation",
+            )));
+        }
         if link && links::points_to(root, proposed, source)? {
             return Ok(skipped(
                 proposed,
@@ -316,6 +347,12 @@ impl Work {
         let Some(target) = output::available(root, proposed, keep_both)? else {
             return Ok(skipped(proposed, "The attachment destination is occupied"));
         };
+        if ignored(&target) {
+            return Ok(Transition::Done(retained(
+                source,
+                "Attachment destination excluded from this automation",
+            )));
+        }
         guard.verify(root)?;
         let next = if link {
             match links::prepare_create(

@@ -24,14 +24,80 @@ use crate::{
 };
 
 // A trigger can change the discovery method without changing what the rule
-// produces. Keep independent automations, source roots and policies separate.
+// produces. A reordered step or another trigger for the same step shares
+// progress. Different steps and plans can use the same effective rule.
 pub(super) fn scope_key(job: &Job, options: &MusicArchiveOptions) -> Result<String> {
     let mut rule = options.clone();
     rule.mode = ArchiveMode::Scan;
     rule.include_target_extras = false;
-    let owner = job.origin.as_ref().map(|o| &o.source_id);
+    let owner = job.origin.as_ref().map(|origin| {
+        (
+            origin.source_id.as_str(),
+            origin.plan_id.as_str(),
+            origin.step_id.as_deref(),
+        )
+    });
     let config = serde_json::to_vec(&(owner, &job.directory, rule))?;
     Ok(blake3::hash(&config).to_hex().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        application::queued,
+        domain::{
+            jobs::JobKind,
+            sources::{JobOrigin, Trigger},
+        },
+    };
+
+    #[test]
+    fn archive_progress_uses_stable_plan_step_identity() -> Result<()> {
+        let mut job = queued(JobKind::ArchiveMusic, "Inbox".into())?;
+        let options: MusicArchiveOptions = serde_json::from_value(serde_json::json!({
+            "mode":"database", "tracks":{"destination":"Singles"}
+        }))?;
+        let standalone = scope_key(&job, &options)?;
+        let origin = JobOrigin {
+            source_id: "source".into(),
+            plan_id: "plan".into(),
+            step_id: Some("archive".into()),
+            ..Default::default()
+        };
+        job.origin = Some(origin.clone());
+        let stable = scope_key(&job, &options)?;
+        assert_ne!(stable, standalone);
+
+        for changed in [
+            JobOrigin {
+                source_id: "different-source".into(),
+                ..origin.clone()
+            },
+            JobOrigin {
+                plan_id: "different-plan".into(),
+                ..origin.clone()
+            },
+            JobOrigin {
+                step_id: Some("different-step".into()),
+                ..origin.clone()
+            },
+        ] {
+            job.origin = Some(changed);
+            assert_ne!(scope_key(&job, &options)?, stable);
+        }
+
+        job.origin = Some(JobOrigin {
+            trigger: Trigger::Schedule,
+            trigger_id: "weekly".into(),
+            ..origin
+        });
+        let mut scanned = options;
+        scanned.mode = ArchiveMode::Scan;
+        scanned.include_target_extras = true;
+        assert_eq!(scope_key(&job, &scanned)?, stable);
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -68,25 +134,36 @@ impl Application {
         options: &MusicArchiveOptions,
     ) -> Result<Vec<ArchiveScopeTarget>> {
         let key = scope_key(job, options)?;
+        let ignored = job.automation_ignore();
         let mut result = Vec::<ArchiveScopeTarget>::new();
+        let mut cursor: Option<(String, String)> = None;
         loop {
             queue::check_cancelled()?;
-            let cursor = result
-                .last()
-                .map(|r| (r.input.file.id.as_str(), r.slot.as_str()));
+            let after = cursor
+                .as_ref()
+                .map(|(id, slot)| (id.as_str(), slot.as_str()));
             let page = self
                 .store
-                .archive_scope_target_page(self.inventory_root_key()?, &key, cursor, 256)
+                .archive_scope_target_page(self.inventory_root_key()?, &key, after, 256)
                 .await?;
-            if page.is_empty() {
+            let Some(last) = page.last() else {
                 break;
-            }
-            result.extend(page);
+            };
+            cursor = Some((last.input.file.id.clone(), last.slot.clone()));
+            result.extend(
+                page.into_iter()
+                    .filter(|row| !ignored(&row.input.path) && !ignored(&row.target_path)),
+            );
         }
         Ok(result)
     }
 
-    async fn endpoint(&self, input: &InventoryInput, album: bool) -> Result<Endpoint> {
+    async fn endpoint(
+        &self,
+        input: &InventoryInput,
+        album: bool,
+        ignored: impl Fn(&str) -> bool + Send + 'static,
+    ) -> Result<Endpoint> {
         let root = self.root.clone();
         let file = input.clone();
         spawn_blocking(move || {
@@ -100,7 +177,8 @@ impl Application {
                 discovery::ReadChanged
             );
             let folder = album.then(|| album_root_for(&file.path));
-            let companions = strict::stamp(&root, &file.path, folder.as_deref())?;
+            let companions =
+                strict::stamp_in_scope(&root, &file.path, folder.as_deref(), &ignored)?;
             anyhow::ensure!(
                 actual == scan.observe(&file.path, &stamp)?,
                 discovery::ReadChanged
@@ -113,9 +191,18 @@ impl Application {
         .await?
     }
 
-    pub(super) async fn mapping_is_current(&self, row: &ArchiveScopeTarget) -> Result<bool> {
+    pub(super) async fn mapping_is_current(
+        &self,
+        job: &Job,
+        row: &ArchiveScopeTarget,
+    ) -> Result<bool> {
         let proof: Proof = serde_json::from_str(&row.proof)?;
-        if !matches!(self.endpoint(&row.input,proof.album).await, Ok(stamp) if stamp == proof.source)
+        let paired = row.slot == "paired";
+        let filter = || {
+            let ignored = job.automation_ignore();
+            move |path: &str| paired && ignored(path)
+        };
+        if !matches!(self.endpoint(&row.input,proof.album,filter()).await, Ok(stamp) if stamp == proof.source)
         {
             return Ok(false);
         }
@@ -128,7 +215,7 @@ impl Application {
                 path: row.target_path.clone(),
             };
             return Ok(
-                matches!(self.endpoint(&target, proof.album).await, Ok(stamp) if Some(&stamp) == proof.destination.as_ref()),
+                matches!(self.endpoint(&target, proof.album, filter()).await, Ok(stamp) if Some(&stamp) == proof.destination.as_ref()),
             );
         }
         let Some(link) = self
@@ -149,8 +236,10 @@ impl Application {
         .await?
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn persist_mapping(
         &self,
+        job: &Job,
         key: &str,
         input: &InventoryInput,
         slot: String,
@@ -159,7 +248,7 @@ impl Application {
         album: bool,
     ) -> Result<bool> {
         let root = self.inventory_root_key()?;
-        let source = self.endpoint(input, album).await?;
+        let source = self.endpoint(input, album, job.automation_ignore()).await?;
         let mut destination = None;
         let target_file = if link {
             None
@@ -176,6 +265,7 @@ impl Application {
                         path: target.to_owned(),
                     },
                     album,
+                    job.automation_ignore(),
                 )
                 .await?,
             );
@@ -192,7 +282,7 @@ impl Application {
                 album,
             })?,
         };
-        if link && !self.mapping_is_current(&record).await? {
+        if link && !self.mapping_is_current(job, &record).await? {
             return Ok(false);
         }
         self.store
@@ -316,7 +406,7 @@ impl Application {
                 album: false,
             })?,
         };
-        if record.target_file.is_none() && !self.mapping_is_current(&record).await? {
+        if record.target_file.is_none() && !self.mapping_is_current(job, &record).await? {
             return Ok(());
         }
         self.store
@@ -326,7 +416,7 @@ impl Application {
     }
 
     async fn endpoint_for_publication(&self, input: &InventoryInput) -> Result<Option<Endpoint>> {
-        match self.endpoint(input, false).await {
+        match self.endpoint(input, false, |_| false).await {
             Ok(endpoint) => Ok(Some(endpoint)),
             Err(error) if error.is::<discovery::ReadChanged>() => Ok(None),
             Err(error) => Err(error),

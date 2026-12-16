@@ -16,16 +16,11 @@ use musicdrawer::{
             FileAvailability, FileFilter, InventoryChange, InventoryObservation, JobOutcome,
             ObservationChange, Publish, TagFilter,
         },
-        jobs::{
-            ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, TagSelection, WatchBatch,
-        },
+        jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, TagSelection},
         media::Media,
         organization::MusicArchiveOptions,
         refinement::Catalog,
-        sources::{
-            DailySchedule, JobOrigin, Source, SourceAction, SourceConfig, SourceRule,
-            SourceRunMode, Trigger,
-        },
+        sources::{Source, SourceConfig},
         tagging::{MatchMode, TagField, TaggingOptions},
     },
     infrastructure::{
@@ -57,6 +52,8 @@ macro_rules! with_fixture {
 
 #[path = "storage/archive_scope.rs"]
 mod archive_scope;
+#[path = "storage/automation.rs"]
+mod automation;
 #[path = "storage_source_cache/contract.rs"]
 mod source_cache;
 
@@ -83,8 +80,6 @@ fn job(id: &str, created_at: i64) -> Job {
         duplicates: None,
         origin: None,
         trigger: JobTrigger::Manual,
-        trigger_count: 1,
-        watch_batch: None,
         can_resume: false,
         progress: None,
         recovery: None,
@@ -700,7 +695,7 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
     fixture.execute(block).await?;
     assert!(
         store
-            .record_scan_observation(root, &scan.id, &first, &item(path), Some("event-one"))
+            .record_scan_observation(root, &scan.id, &first, &item(path))
             .await
             .is_err()
     );
@@ -711,7 +706,7 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
 
     let file_id = published_id(
         store
-            .record_scan_observation(root, &scan.id, &first, &item(path), Some("event-one"))
+            .record_scan_observation(root, &scan.id, &first, &item(path))
             .await?,
     );
     let before = store.inventory_path(root, path).await?.unwrap();
@@ -824,7 +819,7 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
         media.clone(),
     );
     store
-        .record_scan_observation(root, &scan.id, &retry, &item(path), Some("event-one"))
+        .record_scan_observation(root, &scan.id, &retry, &item(path))
         .await?;
     assert!(store.job_revision(&scan.id).await? > revision);
     assert!(
@@ -843,19 +838,19 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
     assert_eq!(unchanged[0].result.outcome, JobOutcome::Unchanged);
     let same_result = store.job_revision(&scan.id).await?;
     store
-        .record_scan_observation(root, &scan.id, &retry, &item(path), Some("event-one"))
+        .record_scan_observation(root, &scan.id, &retry, &item(path))
         .await?;
     assert_eq!(store.job_revision(&scan.id).await?, same_result);
 
     let mut changed_reason = item(path);
     changed_reason.reason = Some("read_unchanged".into());
     store
-        .record_scan_observation(root, &scan.id, &retry, &changed_reason, Some("event-one"))
+        .record_scan_observation(root, &scan.id, &retry, &changed_reason)
         .await?;
     assert!(store.job_revision(&scan.id).await? > same_result);
     assert_eq!(store.snapshot(&scan.id).await?.unwrap().unchanged, 1);
     store
-        .record_scan_observation(root, &scan.id, &retry, &item(path), Some("event-one"))
+        .record_scan_observation(root, &scan.id, &retry, &item(path))
         .await?;
 
     let writer = Job {
@@ -894,7 +889,7 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
     assert!(!store.inventory_path_pending("other-root", path).await?);
     assert_eq!(
         store
-            .record_scan_observation(root, &scan.id, &retry, &item(path), None)
+            .record_scan_observation(root, &scan.id, &retry, &item(path))
             .await?,
         Publish::Stale
     );
@@ -921,7 +916,7 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
     assert_eq!(written, file_id);
     assert_eq!(
         store
-            .record_scan_observation(root, &scan.id, &retry, &item(path), None)
+            .record_scan_observation(root, &scan.id, &retry, &item(path))
             .await?,
         Publish::Stale
     );
@@ -962,7 +957,7 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
     assert_eq!(
         published_id(
             store
-                .record_scan_observation(root, &scan.id, &unavailable, &read_failed, None)
+                .record_scan_observation(root, &scan.id, &unavailable, &read_failed)
                 .await?
         ),
         file_id
@@ -1007,7 +1002,7 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
     assert_eq!(
         published_id(
             store
-                .record_scan_observation(root, &scan.id, &move_obs, &moved_item, Some("moved"))
+                .record_scan_observation(root, &scan.id, &move_obs, &moved_item)
                 .await?
         ),
         file_id
@@ -1027,7 +1022,7 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
     let reimport = read_observation(path, None, "new-source-occupant", "reimport", media.clone());
     let reimport_id = published_id(
         store
-            .record_scan_observation(root, &scan.id, &reimport, &item(path), None)
+            .record_scan_observation(root, &scan.id, &reimport, &item(path))
             .await?,
     );
     let results = store
@@ -1078,13 +1073,7 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
     );
     let new_id = published_id(
         store
-            .record_scan_observation(
-                root,
-                &other_scan.id,
-                &replacement,
-                &item(out),
-                Some("replacement-event"),
-            )
+            .record_scan_observation(root, &other_scan.id, &replacement, &item(out))
             .await?,
     );
     assert_ne!(file_id, new_id);
@@ -3058,23 +3047,6 @@ fn source(id: &str, root_key: &str, directory: &str) -> Source {
         id: id.into(),
         config: SourceConfig {
             directory: directory.into(),
-            watch: true,
-            actions: vec![SourceRule {
-                action: SourceAction::ArchiveMusic {
-                    archive_music: Box::new(
-                        serde_json::from_value(serde_json::json!({
-                            "albums":{"destination":"Library","lookup_release_date":false}
-                        }))
-                        .unwrap(),
-                    ),
-                },
-                enabled: true,
-                schedules: vec![DailySchedule {
-                    time: "07:30".into(),
-                    timezone: "Asia/Shanghai".into(),
-                }],
-                ..Default::default()
-            }],
             ..Default::default()
         },
         root_key: root_key.into(),
@@ -3082,391 +3054,8 @@ fn source(id: &str, root_key: &str, directory: &str) -> Source {
     }
 }
 
-fn source_job(id: &str, source: &Source, trigger: Trigger) -> Job {
-    let mut queued = job(id, 500);
-    queued.kind = JobKind::Scan;
-    queued.directory = source.config.directory.clone();
-    queued.origin = Some(JobOrigin {
-        source_id: source.id.clone(),
-        trigger,
-        batch_id: (trigger == Trigger::Watch).then(|| id.into()),
-    });
-    if trigger == Trigger::Watch {
-        queued.trigger = JobTrigger::Watch;
-        queued.status = JobStatus::WaitingForWrites;
-        queued.watch_batch = Some(WatchBatch {
-            first_event_at: 0,
-            last_event_at: 0,
-            file_count: 0,
-        });
-    }
-    queued
-}
-
 fn candidate(path: &str, version: &str) -> (String, String) {
     (path.into(), version.into())
-}
-
-async fn source_queue_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result<()> {
-    let mut original = source("original", "library", "incoming/现场");
-    original.config.watch = false;
-    let independent = source("independent", "another-library", "incoming/现场");
-    let duplicate = source("duplicate", "library", "incoming/现场");
-    let reopened = Store::connect(url).await?;
-    assert!(store.create_folder_automation(&original).await?);
-    assert!(!reopened.create_folder_automation(&duplicate).await?);
-    assert!(store.create_folder_automation(&independent).await?);
-    assert_eq!(store.sources_for_root("library").await?, [original.clone()]);
-
-    let first = source("folder-race-a", "folder-race", "Inbox");
-    let second = source("folder-race-b", "folder-race", "Inbox");
-    let (left, right) = tokio::try_join!(
-        store.create_folder_automation(&first),
-        reopened.create_folder_automation(&second)
-    )?;
-    assert_ne!(left, right);
-    assert_eq!(
-        reopened.sources_for_root("folder-race").await?,
-        [if left { first } else { second }]
-    );
-
-    let id = "first-watch";
-    let same_path = "incoming/现场/a.flac";
-    let queued = source_job(id, &original, Trigger::Watch);
-    assert!(
-        store
-            .collect_watch_batch(&original, &queued, &[(same_path.into(), true)], 0, 0)
-            .await?
-            .is_none()
-    );
-
-    let stale = original.clone();
-    original.config.watch = true;
-    original.config.actions = vec![SourceRule {
-        action: SourceAction::Scan {},
-        enabled: true,
-        ..Default::default()
-    }];
-    assert!(store.update_source(&original).await?);
-    assert!(!store.update_source(&stale).await?);
-    original.revision += 1;
-    assert_eq!(reopened.source(&original.id).await?, Some(original.clone()));
-
-    let paths = [
-        (same_path.into(), true),
-        ("incoming/现场/album".into(), false),
-    ];
-    let first = source_job(id, &original, Trigger::Watch);
-    assert_eq!(
-        reopened
-            .collect_watch_batch(&original, &first, &paths, 0, 4_000)
-            .await?
-            .as_deref(),
-        Some(id)
-    );
-    let subsequent = source_job("after-edit", &original, Trigger::Watch);
-    assert_eq!(
-        reopened
-            .collect_watch_batch(&original, &subsequent, &paths, 8_000, 12_000)
-            .await?
-            .as_deref(),
-        Some(id)
-    );
-    assert_eq!(
-        store.watch_batch_paths(id).await?,
-        [same_path, "incoming/现场/album"]
-    );
-    let snapshot = reopened.snapshot(id).await?.unwrap();
-    assert_eq!(snapshot.status, JobStatus::WaitingForWrites);
-    assert_eq!(snapshot.trigger_count, 2);
-    assert_eq!(
-        snapshot.watch_batch,
-        Some(WatchBatch {
-            first_event_at: 0,
-            last_event_at: 12_000,
-            file_count: 1
-        })
-    );
-    assert_eq!(snapshot.origin, queued.origin);
-    assert!(reopened.get(&subsequent.id).await?.is_none());
-    assert!(store.seal_watch_batch(&original, id).await?);
-    assert!(!store.seal_watch_batch(&original, id).await?);
-    assert_eq!(store.snapshot(id).await?.unwrap().status, JobStatus::Queued);
-    let mut wrong_root = original.clone();
-    wrong_root.root_key = "other".into();
-    for invalid in [&stale, &wrong_root] {
-        assert!(
-            store
-                .collect_watch_batch(invalid, &subsequent, &paths, 13_000, 13_000)
-                .await?
-                .is_none()
-        );
-        let manual = source_job("invalid-source", invalid, Trigger::Manual);
-        assert!(
-            !store
-                .start_automation(invalid, &manual, SourceRunMode::Incremental)
-                .await?
-        );
-    }
-    assert_eq!(
-        store
-            .collect_watch_batch(&original, &subsequent, &paths, 13_000, 13_000)
-            .await?
-            .as_deref(),
-        Some(id)
-    );
-    let merged = reopened.get(id).await?.unwrap();
-    assert_eq!(merged.status, JobStatus::WaitingForWrites);
-    assert_eq!(merged.trigger_count, 3);
-    let entries = reopened.admission_queue().await?;
-    let active = entries.iter().find(|entry| entry.job.id == id).unwrap();
-    assert_eq!(active.job.trigger_count, 3);
-    assert!(active.paths.is_none());
-    assert!(!store.claim_dispatch(id, active.position).await?);
-
-    let sibling = Job {
-        directory: "incoming/现场精选".into(),
-        ..job("watch-sibling", 1)
-    };
-    store.create_scoped(&sibling, &original.root_key).await?;
-    assert_eq!(
-        store
-            .collect_watch_batch(&original, &subsequent, &paths, 14_000, 14_000)
-            .await?
-            .as_deref(),
-        Some(id)
-    );
-    let barrier = Job {
-        directory: "incoming".into(),
-        ..job("watch-barrier", 1)
-    };
-    store.create_scoped(&barrier, &original.root_key).await?;
-    assert!(store.request_cancel(&barrier.id).await?);
-    fixture
-        .execute("DELETE FROM jobs WHERE id = 'watch-barrier'")
-        .await?;
-    let restarted = Store::connect(url).await?;
-    assert_eq!(
-        restarted
-            .collect_watch_batch(&original, &subsequent, &paths, 15_000, 15_000)
-            .await?,
-        Some(subsequent.id.clone())
-    );
-    let old = restarted.snapshot(id).await?.unwrap();
-    assert_eq!(old.watch_batch.unwrap().last_event_at, 15_000);
-    assert_eq!(old.trigger_count, 4);
-    assert!(store.seal_watch_batch(&original, &subsequent.id).await?);
-    let entries = restarted.admission_queue().await?;
-    let later = entries
-        .iter()
-        .find(|entry| entry.job.id == subsequent.id)
-        .unwrap();
-    assert!(later.position > active.position);
-    let race = source_job("race-watch", &original, Trigger::Watch);
-    let (claimed, collected) = tokio::try_join!(
-        store.claim_dispatch(&subsequent.id, later.position),
-        restarted.collect_watch_batch(&original, &race, &paths, 16_000, 16_000)
-    )?;
-    let current = store.snapshot(&subsequent.id).await?.unwrap();
-    if claimed {
-        assert_eq!(collected, Some(race.id));
-        assert_eq!(current.status, JobStatus::Running);
-        assert_eq!(current.trigger_count, 1);
-    } else {
-        assert_eq!(collected, Some(subsequent.id));
-        assert_eq!(current.status, JobStatus::WaitingForWrites);
-        assert_eq!(current.trigger_count, 2);
-    }
-
-    let mut linked = source("watch-links", "alias-root", "Alias");
-    linked.config.actions = original.config.actions;
-    assert!(store.create_folder_automation(&linked).await?);
-    let alias = ManagedLink {
-        link_path: "Alias/song.flac".into(),
-        target_path: "Music/Collection/song.flac".into(),
-        receipt: "receipt".into(),
-    };
-    assert!(
-        store
-            .save_managed_link(&linked.root_key, &alias, None)
-            .await?
-    );
-    let events = [(alias.link_path.clone(), true)];
-    let before = source_job("before-retarget", &linked, Trigger::Watch);
-    let tagged = source_job("after-tag-exchange", &linked, Trigger::Watch);
-    let after = source_job("after-retarget", &linked, Trigger::Watch);
-    assert_eq!(
-        store
-            .collect_watch_batch(&linked, &before, &events, 1, 1)
-            .await?,
-        Some(before.id.clone())
-    );
-    let mut worker = Job {
-        kind: JobKind::Tag,
-        directory: "Music".into(),
-        ..job("alias-tag", 2)
-    };
-    store.create_scoped(&worker, &linked.root_key).await?;
-    // A tag exchange refreshes the alias receipt, so it is a barrier for
-    // the watched alias just like a rename, even when its text is unchanged.
-    assert_eq!(
-        store
-            .collect_watch_batch(&linked, &tagged, &events, 3, 3)
-            .await?,
-        Some(tagged.id)
-    );
-    worker.id = "alias-move".into();
-    worker.kind = JobKind::ArchiveMusic;
-    worker.archive_music = Some(serde_json::from_str(
-        r#"{"tracks":{"include_album_tracks":true,"filename_template":"{title}"}}"#,
-    )?);
-    store.create_scoped(&worker, &linked.root_key).await?;
-    assert_eq!(
-        store
-            .collect_watch_batch(&linked, &after, &events, 4, 4)
-            .await?,
-        Some(after.id)
-    );
-    Ok(())
-}
-
-async fn source_scan_contract(url: &str, store: &Store) -> Result<()> {
-    let mut source = source("paged", "library", "");
-    assert!(store.create_folder_automation(&source).await?);
-    let scan = source_job("paged-scan", &source, Trigger::Manual);
-    assert!(
-        store
-            .start_automation(&source, &scan, SourceRunMode::Incremental)
-            .await?
-    );
-    assert_eq!(store.get(&scan.id).await?, Some(scan.clone()));
-
-    let contested = [candidate("contested.flac", "v1")];
-    let contender = Store::connect(url).await?;
-    let (a, b) = tokio::try_join!(
-        contender.claim_source_page(&scan, "library", &contested),
-        store.claim_source_page(&scan, "library", &contested)
-    )?;
-    assert_eq!(a, ["contested.flac"]);
-    assert_eq!(b, a);
-    // The job retains its submitted options after an edit, and can still claim pages.
-    source.config.actions[0].action = SourceAction::Scan {};
-    assert!(store.update_source(&source).await?);
-    assert_eq!(store.get(&scan.id).await?, Some(scan.clone()));
-    if store
-        .source_version(&scan.id, "contested.flac")
-        .await?
-        .is_some()
-    {
-        store.put_item(&scan.id, &item("contested.flac")).await?;
-    }
-    let page = [candidate("z.flac", "Z"), candidate("a.flac", "A")];
-    assert!(
-        store
-            .claim_source_page(&scan, "wrong-root", &page)
-            .await?
-            .is_empty()
-    );
-    let mut never_queued = scan.clone();
-    never_queued.id = "never-queued".into();
-    assert!(
-        store
-            .claim_source_page(&never_queued, "library", &page)
-            .await?
-            .is_empty()
-    );
-    assert_eq!(
-        store.claim_source_page(&scan, "library", &page).await?,
-        ["a.flac", "z.flac"]
-    );
-    store
-        .put_item(&scan.id, &item("already-terminal.flac"))
-        .await?;
-    assert!(
-        store
-            .claim_source_page(&scan, "library", &[candidate("already-terminal.flac", "T")])
-            .await?
-            .is_empty()
-    );
-    assert_eq!(
-        store
-            .source_version(&scan.id, "already-terminal.flac")
-            .await?,
-        None
-    );
-    assert_eq!(
-        store
-            .claim_source_page(&scan, "library", &[candidate("b.flac", "B")])
-            .await?,
-        ["b.flac"]
-    );
-    let mut moved = item("a.flac");
-    moved.actual_path = "z.flac".into();
-    store.put_item(&scan.id, &moved).await?;
-    let reopened = Store::connect(url).await?;
-    assert!(reopened.has_input_item(&scan.id, "a.flac").await?);
-    assert!(!reopened.has_input_item(&scan.id, "z.flac").await?);
-    assert_eq!(
-        reopened.unprocessed_source_paths(&scan.id, None, 1).await?,
-        ["b.flac"]
-    );
-    assert_eq!(
-        reopened
-            .unprocessed_source_paths(&scan.id, Some("b.flac"), 1)
-            .await?,
-        ["z.flac"]
-    );
-    assert!(
-        reopened
-            .unprocessed_source_paths(&scan.id, Some("z.flac"), 1)
-            .await?
-            .is_empty()
-    );
-    assert_eq!(
-        reopened.claim_source_page(&scan, "library", &page).await?,
-        ["z.flac"]
-    );
-    assert!(
-        reopened
-            .claim_source_page(&scan, "library", &[candidate("z.flac", "changed")])
-            .await?
-            .is_empty()
-    );
-    assert_eq!(
-        reopened
-            .source_version(&scan.id, "z.flac")
-            .await?
-            .as_deref(),
-        Some("Z")
-    );
-
-    store.seal_automation(&scan.id).await?;
-    assert!(store.delete_source(&source.id).await?);
-    assert!(!store.delete_source(&source.id).await?);
-    assert!(reopened.source(&source.id).await?.is_none());
-    assert_eq!(
-        reopened
-            .claim_source_page(
-                &scan,
-                "library",
-                &[candidate("z.flac", "Z"), candidate("new.flac", "N")]
-            )
-            .await?,
-        ["z.flac"]
-    );
-    assert_eq!(reopened.get(&scan.id).await?.unwrap().origin, scan.origin);
-    assert_eq!(reopened.source_version(&scan.id, "new.flac").await?, None);
-    source.revision = 1;
-    assert!(store.create_folder_automation(&source).await?);
-    let reset = source_job("recreated-source", &source, Trigger::Watch);
-    assert_eq!(
-        reopened
-            .collect_watch_batch(&source, &reset, &[(page[0].0.clone(), true)], 1, 1)
-            .await?
-            .as_deref(),
-        Some(reset.id.as_str())
-    );
-    Ok(())
 }
 
 async fn own_output_contract(url: &str, store: &Store) -> Result<()> {
@@ -3807,249 +3396,6 @@ async fn archive_output_contract(url: &str, store: &Store) -> Result<()> {
     Ok(())
 }
 
-fn assert_rule_foreign_key_violation(error: anyhow::Error) -> Result<()> {
-    let error = error.downcast::<sqlx::Error>()?;
-    assert!(
-        error
-            .as_database_error()
-            .is_some_and(|error| error.is_foreign_key_violation()),
-        "{error}"
-    );
-    Ok(())
-}
-
-async fn task_rules_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result<()> {
-    use musicdrawer::{
-        domain::{
-            cleanup::CleanupOptions,
-            rules::{RuleConfig, RuleReference, TaskRule},
-        },
-        infrastructure::storage::{RuleConflict, RuleInUse},
-    };
-
-    let tagging = TaggingOptions::default();
-    let tag = TaskRule {
-        id: "t09-tag".into(),
-        version: 1,
-        name: "共享规则".into(),
-        config: RuleConfig::Tag {
-            tagging: tagging.clone(),
-        },
-    };
-    let cleanup = TaskRule {
-        id: "t09-cleanup".into(),
-        version: 1,
-        name: tag.name.clone(),
-        config: RuleConfig::CleanupScan {
-            cleanup_scan: CleanupOptions::default(),
-        },
-    };
-    assert!(store.task_rules().await?.is_empty());
-    store.create_task_rule(&tag).await?;
-    store.create_task_rule(&cleanup).await?;
-    let duplicated = store.create_task_rule(&tag).await.unwrap_err();
-    assert!(duplicated.is::<RuleConflict>(), "{duplicated:#}");
-    assert_eq!(store.task_rules().await?, [cleanup.clone(), tag.clone()]);
-    assert!(store.task_rule("t09-unknown").await?.is_none());
-
-    let loaded = store
-        .task_rule(&tag.id)
-        .await?
-        .context("missing tag rule")?;
-    assert_eq!(loaded, tag);
-    let RuleConfig::Tag { tagging: frozen } = loaded.config else {
-        anyhow::bail!("expected a tagging rule");
-    };
-    let mut queued = job("t09-frozen-job", 1);
-    queued.tagging = frozen.clone();
-    store.create(&queued).await?;
-
-    for script in [
-        "INSERT INTO task_rule_references (directory, plan_id, step_id, rule_id, kind)
-         VALUES ('Downloads/A', 'daily', 'tag-step', 't09-unknown', 'tag')",
-        "INSERT INTO task_rule_references (directory, plan_id, step_id, rule_id, kind)
-         VALUES ('Downloads/A', 'daily', 'tag-step', 't09-cleanup', 'tag')",
-    ] {
-        assert_rule_foreign_key_violation(fixture.execute(script).await.unwrap_err())?;
-    }
-    fixture
-        .execute(
-            "INSERT INTO task_rule_references (directory, plan_id, step_id, rule_id, kind)
-             VALUES ('Downloads/B', 'weekly', 'second-step', 't09-tag', 'tag'),
-                    ('Downloads/A', 'daily', 'tag-step', 't09-tag', 'tag')",
-        )
-        .await?;
-    let references = [
-        RuleReference {
-            directory: "Downloads/A".into(),
-            plan_id: "daily".into(),
-            step_id: "tag-step".into(),
-        },
-        RuleReference {
-            directory: "Downloads/B".into(),
-            plan_id: "weekly".into(),
-            step_id: "second-step".into(),
-        },
-    ];
-    assert_eq!(store.task_rule_references(&tag.id).await?, references);
-    assert!(store.task_rule_references(&cleanup.id).await?.is_empty());
-    assert_rule_foreign_key_violation(
-        fixture
-            .execute("DELETE FROM task_rules WHERE id = 't09-tag'")
-            .await
-            .unwrap_err(),
-    )?;
-
-    let wrong_kind = TaskRule {
-        version: 2,
-        config: cleanup.config.clone(),
-        ..tag.clone()
-    };
-    let skipped_version = TaskRule {
-        version: 3,
-        ..tag.clone()
-    };
-    for invalid in [&wrong_kind, &skipped_version] {
-        let error = store.update_task_rule(invalid).await.unwrap_err();
-        assert!(error.is::<RuleConflict>(), "{error:#}");
-    }
-    assert_eq!(store.task_rule(&tag.id).await?, Some(tag.clone()));
-
-    let reopened = Store::connect(url).await?;
-    assert_eq!(reopened.task_rule_references(&tag.id).await?, references);
-    let blocked = reopened
-        .delete_task_rule(&tag.id, tag.version)
-        .await
-        .unwrap_err()
-        .downcast::<RuleInUse>()?;
-    assert_eq!(blocked.references, references);
-
-    let first_edit = TaskRule {
-        version: 2,
-        name: "first writer".into(),
-        config: RuleConfig::Tag {
-            tagging: TaggingOptions {
-                overwrite: true,
-                ..tagging.clone()
-            },
-        },
-        ..tag.clone()
-    };
-    let second_edit = TaskRule {
-        name: "second writer".into(),
-        config: RuleConfig::Tag {
-            tagging: TaggingOptions {
-                match_mode: MatchMode::Relaxed,
-                ..tagging
-            },
-        },
-        ..first_edit.clone()
-    };
-    let (first, second) = tokio::join!(
-        store.update_task_rule(&first_edit),
-        reopened.update_task_rule(&second_edit),
-    );
-    let (winner, conflict) = match (first, second) {
-        (Ok(()), Err(conflict)) => (first_edit, conflict),
-        (Err(conflict), Ok(())) => (second_edit, conflict),
-        (first, second) => anyhow::bail!("concurrent edits returned {first:?} and {second:?}"),
-    };
-    assert!(conflict.is::<RuleConflict>(), "{conflict:#}");
-    assert_eq!(store.task_rule(&tag.id).await?.as_ref(), Some(&winner));
-    let stale_delete = store
-        .delete_task_rule(&tag.id, tag.version)
-        .await
-        .unwrap_err();
-    assert!(stale_delete.is::<RuleConflict>(), "{stale_delete:#}");
-
-    fixture
-        .execute("DELETE FROM task_rule_references WHERE plan_id = 'daily' AND rule_id = 't09-tag'")
-        .await?;
-    with_fixture!(fixture, conn, {
-        let mut tx = conn.begin().await?;
-        sqlx::raw_sql("DELETE FROM task_rule_references WHERE rule_id = 't09-tag'")
-            .execute(&mut *tx)
-            .await?;
-        tx.rollback().await?;
-    });
-    let blocked = store
-        .delete_task_rule(&tag.id, winner.version)
-        .await
-        .unwrap_err()
-        .downcast::<RuleInUse>()?;
-    assert_eq!(blocked.references, &references[1..]);
-    fixture
-        .execute("DELETE FROM task_rule_references WHERE rule_id = 't09-tag'")
-        .await?;
-
-    let next = TaskRule {
-        version: 3,
-        name: "after unlinking".into(),
-        ..winner.clone()
-    };
-    let (edited, deleted) = tokio::join!(
-        store.update_task_rule(&next),
-        reopened.delete_task_rule(&tag.id, winner.version),
-    );
-    match (edited, deleted) {
-        (Ok(()), Err(error)) => {
-            assert!(error.is::<RuleConflict>(), "{error:#}");
-            assert_eq!(store.task_rule(&tag.id).await?.as_ref(), Some(&next));
-            store.delete_task_rule(&tag.id, next.version).await?;
-        }
-        (Err(error), Ok(())) => assert!(error.is::<RuleConflict>(), "{error:#}"),
-        (edited, deleted) => anyhow::bail!("edit and delete returned {edited:?} and {deleted:?}"),
-    }
-    let missing = store
-        .delete_task_rule(&tag.id, next.version)
-        .await
-        .unwrap_err();
-    assert!(missing.is::<RuleConflict>(), "{missing:#}");
-    let missing = store.update_task_rule(&next).await.unwrap_err();
-    assert!(missing.is::<RuleConflict>(), "{missing:#}");
-
-    let (referenced, deleted) = tokio::join!(
-        fixture.execute(
-            "INSERT INTO task_rule_references (directory, plan_id, step_id, rule_id, kind)
-             VALUES ('Downloads/B', 'cleanup', 'cleanup-step', 't09-cleanup', 'cleanup_scan')",
-        ),
-        store.delete_task_rule(&cleanup.id, cleanup.version),
-    );
-    match (referenced, deleted) {
-        (Ok(()), Err(error)) => {
-            let blocked = error.downcast::<RuleInUse>()?;
-            assert_eq!(
-                blocked.references,
-                [RuleReference {
-                    directory: "Downloads/B".into(),
-                    plan_id: "cleanup".into(),
-                    step_id: "cleanup-step".into(),
-                }]
-            );
-            fixture
-                .execute("DELETE FROM task_rule_references WHERE rule_id = 't09-cleanup'")
-                .await?;
-            store.delete_task_rule(&cleanup.id, cleanup.version).await?;
-        }
-        (Err(error), Ok(())) => assert_rule_foreign_key_violation(error)?,
-        (referenced, deleted) => {
-            anyhow::bail!("reference and delete returned {referenced:?} and {deleted:?}");
-        }
-    }
-
-    let reopened = Store::connect(url).await?;
-    assert!(reopened.task_rules().await?.is_empty());
-    assert!(reopened.task_rule_references(&tag.id).await?.is_empty());
-    assert!(reopened.task_rule_references(&cleanup.id).await?.is_empty());
-    let persisted = reopened
-        .get(&queued.id)
-        .await?
-        .context("missing queued job")?;
-    assert_eq!(persisted.status, JobStatus::Queued);
-    assert_eq!(persisted.tagging, frozen);
-    Ok(())
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn storage_contract() -> Result<()> {
     let tmp = tempfile::tempdir()?;
@@ -4091,8 +3437,6 @@ async fn storage_contract() -> Result<()> {
     inventory_contract(&store, &mut fixture).await?;
     job_outcome_contract(&store, &mut fixture).await?;
     concurrency_contract(&store).await?;
-    source_queue_contract(url, &store, &mut fixture).await?;
-    source_scan_contract(url, &store).await?;
     own_output_contract(url, &store).await?;
     link_repair_contract(url, &store).await?;
     queue_contract(url, &store).await?;
@@ -4102,11 +3446,14 @@ async fn storage_contract() -> Result<()> {
     job_failure_contract(url, &store).await?;
     album_work_contract(url, &store, &mut fixture).await?;
     album_result_contract(&store).await?;
+    archive_scope::contract(url, &store, &mut fixture).await?;
+    automation::contract(url, &store, &mut fixture).await?;
+
+    // The preferences fixture's dispatcher shares this database and runs
+    // until the test runtime shuts down. Start it after the storage contracts.
     if matches!(fixture, Fixture::Postgres(_)) {
         matching_preferences_contract(&store).await?;
     }
-    archive_scope::contract(url, &store, &mut fixture).await?;
-    task_rules_contract(url, &store, &mut fixture).await?;
     Ok(())
 }
 
@@ -4274,15 +3621,22 @@ async fn matching_preferences_contract(store: &Store) -> Result<()> {
     ] {
         request(&app, "POST", "/api/jobs", invalid, StatusCode::BAD_REQUEST).await?;
     }
-    let mut action = json!({"kind":"archive_music","archive_music":music["archive_music"]});
-    action["archive_music"]["albums"]["match_mode"] = "strict".into();
-    action["archive_music"]["albums"]["catalogs"] = json!(["musicbrainz"]);
+    let mut rule = json!({"kind":"archive_music","archive_music":music["archive_music"]});
+    rule["archive_music"]["albums"]["match_mode"] = "strict".into();
+    rule["archive_music"]["albums"]["catalogs"] = json!(["musicbrainz"]);
     let source = request(
         &app,
         "POST",
         "/api/sources",
         json!({
-            "directory":"Inbox","actions":[{"action":action,"on_discovery":true}]
+            "directory":"Inbox",
+            "plans":[{
+                "id":"archive", "name":"Archive",
+                "steps":[{"id":"archive", "task":{"kind":"inline","config":rule}, "mode":"scan"}],
+                "triggers":[{
+                    "id":"daily", "schedule":{"kind":"daily","time":"05:00","timezone":"UTC"}
+                }]
+            }]
         }),
         StatusCode::CREATED,
     )
@@ -4291,17 +3645,19 @@ async fn matching_preferences_contract(store: &Store) -> Result<()> {
         &app,
         "POST",
         &format!(
-            "/api/sources/{}/run/archive_music",
-            source["id"].as_str().unwrap()
+            "/api/sources/{}/plans/archive/triggers/daily/run?revision={}",
+            source["id"].as_str().unwrap(),
+            source["revision"].as_i64().unwrap()
         ),
         Value::Null,
         StatusCode::ACCEPTED,
     )
     .await?;
-    assert_eq!(
-        automated["archive_music"],
-        source["config"]["actions"][0]["action"]["archive_music"]
-    );
+    let mut resolved =
+        source["config"]["plans"][0]["steps"][0]["task"]["config"]["archive_music"].clone();
+    resolved["mode"] = "scan".into();
+    resolved["include_target_extras"] = false.into();
+    assert_eq!(automated["archive_music"], resolved);
     assert_eq!(
         automated["archive_music"]["tracks"]["include_album_tracks"],
         false
@@ -4874,7 +4230,7 @@ async fn job_failure_contract(url: &str, store: &Store) -> Result<()> {
 }
 
 #[tokio::test]
-async fn sqlite_task_rule_storage() -> Result<()> {
+async fn sqlite_automation_plan_storage() -> Result<()> {
     let fresh = Store::connect("sqlite::memory:").await?;
     assert!(fresh.task_rules().await?.is_empty());
     assert!(fresh.task_rule_references("unknown").await?.is_empty());
@@ -4886,7 +4242,7 @@ async fn sqlite_task_rule_storage() -> Result<()> {
     );
     let mut fixture = Fixture::Sqlite(SqliteConnection::connect(&url).await?);
     let store = initialization_contract(&url, &mut fixture).await?;
-    task_rules_contract(&url, &store, &mut fixture).await
+    automation::contract(&url, &store, &mut fixture).await
 }
 
 #[tokio::test]

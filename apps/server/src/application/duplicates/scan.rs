@@ -170,55 +170,12 @@ impl Application {
                     .await;
             }
         };
-        let (claimed, feed) = if job.origin.is_some() {
-            if let Err(error) = self.capture_source_versions(job).await? {
-                return self
-                    .fail_duplicate_scan(
-                        job,
-                        "directory_unavailable",
-                        FileErrorStage::Discover,
-                        error,
-                    )
-                    .await;
-            }
-            let (tx, rx) = mpsc::channel(16);
-            let store = self.store.clone();
-            let id = job.id.clone();
-            let feed = tokio::spawn(async move {
-                let mut after = None;
-                loop {
-                    let paths = store
-                        .unprocessed_source_paths(&id, after.as_deref(), 256)
-                        .await?;
-                    if paths.is_empty() {
-                        return anyhow::Ok(());
-                    }
-                    after = paths.last().cloned();
-                    for path in paths {
-                        if tx.send(path).await.is_err() {
-                            return Ok(());
-                        }
-                    }
-                }
-            });
-            (Some(rx), Some(feed))
-        } else {
-            (None, None)
-        };
         let root = self.root.clone();
         let directory = job.directory.clone();
         let selection = job.selection.clone();
         let (tx, mut rx) = mpsc::channel(16);
         let worker = spawn_blocking(move || -> Result<()> {
             let visit = |entry| tx.blocking_send(entry).is_ok();
-            if let Some(mut claimed) = claimed {
-                while let Some(path) = claimed.blocking_recv() {
-                    if !visit(Ok(path)) {
-                        break;
-                    }
-                }
-                return Ok(());
-            }
             match selection {
                 None => discovery::walk(&root, &directory, visit),
                 Some(TagSelection::Paths { paths }) => {
@@ -237,7 +194,6 @@ impl Application {
         let total = job
             .selection
             .as_ref()
-            .filter(|_| job.origin.is_none())
             .map(|TagSelection::Paths { paths }| paths.len() as i64);
         let mut waits = ReadWaits::new(
             self.queue.file_busy_timeout,
@@ -256,29 +212,17 @@ impl Application {
             };
             let _slot = self.queue.active_slot().await?;
             let track = self.telemetry.track(&job.id, &original);
-            if !self.source_path_owned(job, &original).await? {
-                if since.is_some() {
-                    track.finish().await?;
-                }
-                if walk_error.is_none() {
-                    waits.processed();
-                }
-                continue;
-            }
             if since.is_none() {
                 track.start().await?;
             }
-            let scoped = job.selection.is_some() || job.origin.is_some();
+            let scoped = job.selection.is_some();
             let mut attempt = 0;
             let (path, before, mut result, mut file_id) = loop {
                 attempt += 1;
                 queue::check_cancelled()?;
                 let (resolved, selection_error) = if scoped && walk_error.is_none() {
                     match self.resolve_job_path(job, &original).await {
-                        Ok(Ok(input))
-                            if contains_path(&job.directory, &input.path)
-                                && self.source_path_owned(job, &input.path).await? =>
-                        {
+                        Ok(Ok(input)) if contains_path(&job.directory, &input.path) => {
                             (Some(input), None)
                         }
                         Ok(Ok(_)) => (
@@ -503,9 +447,6 @@ impl Application {
             if walk_error.is_none() {
                 waits.processed();
             }
-        }
-        if let Some(feed) = feed {
-            feed.await.context("joining duplicate claims")??;
         }
         if let Err(error) = worker.await.context("joining duplicate scan")? {
             return self

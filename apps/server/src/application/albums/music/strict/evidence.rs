@@ -90,7 +90,7 @@ pub(super) struct Unit {
 }
 
 impl Unit {
-    pub(super) fn read(root: &Path, input: &Input) -> Result<Self> {
+    pub(super) fn read(root: &Path, input: &Input, ignored: &dyn Fn(&str) -> bool) -> Result<Self> {
         let member = &input.member;
         let path = &member.path;
         let guard = guard(root, path, Some(&member.identity))?;
@@ -99,7 +99,7 @@ impl Unit {
             audio.physical == member.observed.identity && audio.changed == member.observed.changed,
             ReadChanged
         );
-        let paths = sidecar_paths(root, path)?;
+        let paths = sidecar_paths(root, path, ignored)?;
         let audio_key = digest(&guard)?;
         let mut sidecars = BTreeMap::new();
         let mut versions = BTreeMap::new();
@@ -117,13 +117,18 @@ impl Unit {
             sidecars: versions,
         };
         ensure!(guard.recheck()?, ReadChanged);
-        unit.verify(root, path)?;
+        unit.verify(root, path, ignored)?;
         Ok(unit)
     }
 
-    pub(super) fn verify(&self, root: &Path, path: &str) -> Result<()> {
+    pub(super) fn verify(
+        &self,
+        root: &Path,
+        path: &str,
+        ignored: &dyn Fn(&str) -> bool,
+    ) -> Result<()> {
         verify_file(root, path, &self.audio)?;
-        verify_sidecars(root, path, &self.sidecars)
+        verify_sidecars(root, path, &self.sidecars, ignored)
     }
 
     pub(super) fn stamp(&self, path: &str, album: Option<(&str, &Album)>) -> Result<String> {
@@ -143,7 +148,11 @@ impl Unit {
 
 type Files = BTreeMap<String, Version>;
 
-fn sidecar_paths(root: &Path, path: &str) -> Result<BTreeMap<String, String>> {
+fn sidecar_paths(
+    root: &Path,
+    path: &str,
+    ignored: &dyn Fn(&str) -> bool,
+) -> Result<BTreeMap<String, String>> {
     let (parent, audio) = open_parent(root, path)?;
     let directory = super::super::directory(path);
     let before = activity::entry_stamp(root, directory)?;
@@ -157,6 +166,9 @@ fn sidecar_paths(root: &Path, path: &str) -> Result<BTreeMap<String, String>> {
         } else {
             format!("{directory}/{name}")
         };
+        if ignored(&relative) {
+            continue;
+        }
         ensure!(
             result.insert(suffix, relative).is_none(),
             "Multiple sidecars claim the same language and format at {path:?}"
@@ -170,8 +182,13 @@ fn sidecar_paths(root: &Path, path: &str) -> Result<BTreeMap<String, String>> {
     Ok(result)
 }
 
-fn verify_sidecars(root: &Path, path: &str, expected: &Files) -> Result<()> {
-    let paths = sidecar_paths(root, path)?;
+fn verify_sidecars(
+    root: &Path,
+    path: &str,
+    expected: &Files,
+    ignored: &dyn Fn(&str) -> bool,
+) -> Result<()> {
+    let paths = sidecar_paths(root, path, ignored)?;
     ensure!(
         paths.len() == expected.len() && paths.values().all(|path| expected.contains_key(path)),
         ReadChanged
@@ -217,17 +234,24 @@ fn public_attachment(path: &str) -> bool {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("cue"))
 }
 
-fn scan_album(root: &Path, album: &str, discs: &[String]) -> Result<AlbumEntries> {
+fn scan_album(
+    root: &Path,
+    album: &str,
+    discs: &[String],
+    ignored: &dyn Fn(&str) -> bool,
+) -> Result<AlbumEntries> {
     let inventories = attachments::album_inventories(root, album, discs)?;
     let mut audio = BTreeSet::new();
     let mut public = BTreeMap::new();
     let mut public_in = BTreeMap::<String, BTreeSet<String>>::new();
     for inventory in inventories {
         for (path, _) in inventory.audio() {
-            audio.insert(path.clone());
+            if !ignored(path) {
+                audio.insert(path.clone());
+            }
         }
         for (path, identity) in inventory.companions() {
-            if public_attachment(path) {
+            if !ignored(path) && public_attachment(path) {
                 public.insert(path.clone(), identity.clone());
                 public_in
                     .entry(inventory.album_root().to_owned())
@@ -236,6 +260,9 @@ fn scan_album(root: &Path, album: &str, discs: &[String]) -> Result<AlbumEntries
             }
         }
         for path in inventory.retained() {
+            if ignored(path) {
+                continue;
+            }
             // A registered custom disc is inspected by its own inventory.
             let within_disc = discs
                 .iter()
@@ -282,11 +309,12 @@ impl Album {
         root: &Path,
         album: &str,
         paths: impl IntoIterator<Item = &'a str>,
+        ignored: &dyn Fn(&str) -> bool,
     ) -> Result<Self> {
         let paths: BTreeSet<_> = paths.into_iter().collect();
         let discs = discs_for(album, paths.iter().copied())?;
         let parents = open_directory(root, album)?.ancestors;
-        let entries = scan_album(root, album, &discs)?;
+        let entries = scan_album(root, album, &discs, ignored)?;
         ensure!(
             entries.audio.iter().map(String::as_str).eq(paths),
             "Album membership is incomplete or mixed at {album:?}"
@@ -314,14 +342,19 @@ impl Album {
             entries,
             parents,
         };
-        evidence.verify(root, album)?;
+        evidence.verify(root, album, ignored)?;
         Ok(evidence)
     }
 
-    pub(super) fn verify(&self, root: &Path, album: &str) -> Result<()> {
+    pub(super) fn verify(
+        &self,
+        root: &Path,
+        album: &str,
+        ignored: &dyn Fn(&str) -> bool,
+    ) -> Result<()> {
         ensure!(
             open_directory(root, album)?.ancestors == self.parents
-                && scan_album(root, album, &self.discs)? == self.entries,
+                && scan_album(root, album, &self.discs, ignored)? == self.entries,
             ReadChanged
         );
         for (path, version) in &self.versions {
@@ -342,16 +375,25 @@ impl Album {
 }
 
 pub(in super::super) fn stamp(root: &Path, path: &str, album: Option<&str>) -> Result<String> {
+    stamp_in_scope(root, path, album, &|_| false)
+}
+
+pub(in super::super) fn stamp_in_scope(
+    root: &Path,
+    path: &str,
+    album: Option<&str>,
+    ignored: &dyn Fn(&str) -> bool,
+) -> Result<String> {
     let (audio, _) = check_file(root, path, None, false)?;
     let mut sidecars = BTreeMap::new();
-    for name in sidecar_paths(root, path)?.into_values() {
+    for name in sidecar_paths(root, path, ignored)?.into_values() {
         let (version, _) = check_file(root, &name, None, false)?;
         sidecars.insert(name, version);
     }
     let (public, ancestry) = if let Some(album) = album {
         let parent = open_directory(root, album)?;
         let discs = discs_for(album, [path])?;
-        let entries = scan_album(root, album, &discs)?;
+        let entries = scan_album(root, album, &discs, ignored)?;
         let mut public = BTreeMap::new();
         for (name, expected) in &entries.public {
             let (version, _) = check_file(root, name, Some(expected), false)?;
@@ -359,7 +401,7 @@ pub(in super::super) fn stamp(root: &Path, path: &str, album: Option<&str>) -> R
         }
         ensure!(
             open_directory(root, album)?.ancestors == parent.ancestors
-                && scan_album(root, album, &discs)? == entries,
+                && scan_album(root, album, &discs, ignored)? == entries,
             ReadChanged
         );
         for (name, version) in &public {
@@ -370,7 +412,7 @@ pub(in super::super) fn stamp(root: &Path, path: &str, album: Option<&str>) -> R
         (BTreeMap::new(), None)
     };
     verify_file(root, path, &audio)?;
-    verify_sidecars(root, path, &sidecars)?;
+    verify_sidecars(root, path, &sidecars, ignored)?;
     hash_stamp(
         path,
         &audio,

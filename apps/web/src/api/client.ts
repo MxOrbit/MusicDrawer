@@ -14,6 +14,7 @@ import {
 } from './refinement';
 import type { components, paths } from './schema';
 import type {
+  AffectedRuns,
   ArchivePreferences,
   CancelJob,
   CancelPreview,
@@ -33,10 +34,12 @@ import type {
   ReasonCounts,
   RefinementPreview,
   RefinementRequest,
+  Schedule,
   SelectionReview,
   Source,
-  SourceActionKind,
   SourceConfig,
+  SourceView,
+  TaskRule,
   TaggingPreferences,
   WorkflowSummary,
 } from './types';
@@ -150,13 +153,13 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       return unwrap(await client.POST('/api/rules', { body }));
     },
 
-    async updateRule(id: string, body: components['schemas']['UpdateRule']) {
+    async updateRule(id: string, body: components['schemas']['UpdateRule']): Promise<TaskRule & AffectedRuns> {
       return unwrap(await client.PUT('/api/rules/{id}', { params: { path: { id } }, body }));
     },
 
-    async deleteRule(id: string, version: number) {
+    async deleteRule(id: string, version: number): Promise<AffectedRuns> {
       const result = await client.DELETE('/api/rules/{id}', { params: { path: { id }, query: { version } } });
-      if (!result.response.ok) throw apiErrorFrom(result.response.status, result.error);
+      return result.response.status === 204 ? { affected_runs: [] } : unwrap(result);
     },
 
     async listCleanupCandidates(id: string, query: CleanupFilters & { offset: number; limit: number }, signal?: AbortSignal) {
@@ -230,35 +233,30 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       );
     },
 
-    async listSources(signal?: AbortSignal): Promise<Source[]> {
-      return unwrap(await client.GET('/api/sources', { signal }));
+    async listSources(signal?: AbortSignal): Promise<SourceView[]> {
+      return unwrap(await client.GET('/api/sources', { signal, cache: 'no-store' }));
     },
 
     async createSource(body: SourceConfig): Promise<Source> {
       return unwrap(await client.POST('/api/sources', { body }));
     },
 
-    async updateSource(id: string, body: SourceConfig): Promise<Source> {
+    async updateSource(id: string, body: components['schemas']['UpdateSource']): Promise<Source & AffectedRuns> {
       return unwrap(await client.PUT('/api/sources/{id}', { params: { path: { id } }, body }));
     },
 
-    async deleteSource(id: string): Promise<void> {
-      const result = await client.DELETE('/api/sources/{id}', { params: { path: { id } } });
-      if (!result.response.ok) {
-        throw apiErrorFrom(result.response.status, result.error);
-      }
+    async deleteSource(id: string, revision: number): Promise<AffectedRuns> {
+      return unwrap(await client.DELETE('/api/sources/{id}', { params: { path: { id }, query: { revision } } }));
     },
 
-    async scanSource(id: string): Promise<Job> {
-      return unwrap(await client.POST('/api/sources/{id}/scan', { params: { path: { id } } }));
+    async runPlanTrigger(id: string, planId: string, triggerId: string, revision: number): Promise<Job> {
+      return unwrap(await client.POST('/api/sources/{id}/plans/{plan_id}/triggers/{trigger_id}/run', {
+        params: { path: { id, plan_id: planId, trigger_id: triggerId }, query: { revision } },
+      }));
     },
 
-    async runSource(id: string, kind: SourceActionKind): Promise<Job> {
-      return unwrap(await client.POST('/api/sources/{id}/run/{kind}', { params: { path: { id, kind } } }));
-    },
-
-    async backfillSource(id: string): Promise<Job> {
-      return unwrap(await client.POST('/api/sources/{id}/backfill', { params: { path: { id } } }));
+    async previewSchedule(body: Schedule, signal?: AbortSignal) {
+      return unwrap(await client.POST('/api/sources/preview', { body, signal, cache: 'no-store' }));
     },
 
     async getViewerFile(fileId: string, signal?: AbortSignal): Promise<ViewerFile> {

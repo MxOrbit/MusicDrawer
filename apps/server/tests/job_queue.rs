@@ -1,5 +1,7 @@
 #[path = "job_queue/fixture.rs"]
 mod fixture;
+#[path = "sources/plans.rs"]
+mod source_plans;
 
 use std::{fs, time::Duration};
 
@@ -12,11 +14,12 @@ use fixture::{
 use lofty::{config::WriteOptions, prelude::TagExt};
 use musicdrawer::domain::{
     jobs::{ItemStatus, Job, JobKind, JobStatus},
-    sources::{JobOrigin, Source, Trigger},
+    sources::Source,
     stats::Provider,
     tagging::TagField,
 };
 use serde_json::{Value, json};
+use source_plans::{inline_step, plan, run_path, source_config};
 
 const LOCKED: &str = "Inbox/stalled.wav";
 const SIBLING: &str = "Inbox/ready.wav";
@@ -305,121 +308,118 @@ async fn wait_for_lookup(f: &Fixture) -> Result<()> {
     .await
 }
 
-async fn source(f: &Fixture, on_discovery: bool) -> Result<Source> {
+async fn source<const N: usize>(f: &Fixture, plans: [Value; N]) -> Result<Source> {
     f.post(
         "/api/sources",
-        json!({
-            "directory":"Inbox","watch":false,"grace_seconds":0,
-            "actions":[
-                {"enabled":true,"on_discovery":on_discovery,
-                    "action":{"kind":"tag","tagging":tagging(&["track"])}},
-                {"enabled":true,"on_discovery":on_discovery,
-                    "action":{"kind":"archive_music","archive_music":in_place_archive("{track} - {title}")}}
-            ]
-        }),
+        source_config("Inbox", 0, plans),
         StatusCode::CREATED,
     )
     .await
 }
 
+async fn run(f: &Fixture, source: &Source, plan: &str) -> Result<Job> {
+    f.post(
+        &run_path(source, plan, "daily"),
+        Value::Null,
+        StatusCode::ACCEPTED,
+    )
+    .await
+}
+
+fn tag_step() -> Value {
+    inline_step(
+        "tag",
+        json!({"kind":"tag","tagging":tagging(&["track"])}),
+        "whole_directory",
+    )
+}
+
 #[tokio::test]
-async fn discovery_archive_is_admitted_after_its_tag_sibling_and_uses_the_new_track() -> Result<()>
-{
+async fn plan_runs_scan_tag_and_archive_in_order_and_reserves_the_later_write() -> Result<()> {
     let f = Fixture::new(Search::Pause).await?;
     f.wav(LOCKED, TITLE, None, None)?;
-    let src = source(&f, true).await?;
-
-    let scan: Job = f
-        .post(
-            &format!("/api/sources/{}/scan", src.id),
-            Value::Null,
-            StatusCode::ACCEPTED,
-        )
-        .await?;
-    f.finished(&scan, JobStatus::Completed).await?;
-
-    let (tag, archive) = eventually("discovery to queue both rules", || async {
-        let jobs: Vec<Job> = f.get("/api/jobs").await?;
-        let matching = |kind| {
-            jobs.iter()
-                .find(|j| {
-                    j.kind == kind && j.origin.as_ref().is_some_and(|o| o.source_id == src.id)
-                })
-                .cloned()
-        };
-        Ok(matching(JobKind::Tag).zip(matching(JobKind::ArchiveMusic)))
-    })
-    .await?;
-    wait_for_lookup(&f).await?;
-    f.wait_blockers(&archive, &[&tag]).await?;
-    assert!(!f.store.deferred_file(&archive.id, LOCKED).await?);
-    assert!(f.root.join(LOCKED).exists());
-    assert!(!f.root.join(format!("Inbox/03 - {TITLE}.wav")).exists());
-
-    f.catalog.release();
-    assert_eq!(f.finished(&tag, JobStatus::Completed).await?.updated, 1);
-    let done = f.finished(&archive, JobStatus::Completed).await?;
-    assert_eq!(
-        (done.updated, done.skipped, done.failed),
-        (1, 0, 0),
-        "archive items: {:?}",
-        f.items(&archive).await?
+    let scan = json!({"id":"scan","task":{"kind":"scan"},"mode":"whole_directory"});
+    let archive = inline_step(
+        "archive",
+        json!({
+            "kind":"archive_music",
+            "archive_music":in_place_archive("{track} - {title}")
+        }),
+        "database",
     );
-    let row = &f.items(&archive).await?[0];
-    assert_eq!(row.result.status, ItemStatus::Updated);
-    assert_eq!(row.result.actual_path, format!("Inbox/03 - {TITLE}.wav"));
+    let source = source(&f, [plan("organize", [scan, tag_step(), archive])]).await?;
+    let workflow = run(&f, &source, "organize").await?;
+    assert_eq!(workflow.kind, JobKind::Workflow);
+    wait_for_lookup(&f).await?;
+
+    let detail = format!("/api/jobs/{}/workflow", workflow.id);
+    let progress: Value = f.get(&detail).await?;
+    let steps = progress["steps"].as_array().context("workflow steps")?;
+    assert_eq!(
+        steps
+            .iter()
+            .map(|step| step["key"].as_str())
+            .collect::<Vec<_>>(),
+        [Some("scan"), Some("tag"), Some("archive")]
+    );
+    let scan: Job = serde_json::from_value(steps[0]["job"].clone())?;
+    let tag: Job = serde_json::from_value(steps[1]["job"].clone())?;
+    let archive: Job = serde_json::from_value(steps[2]["job"].clone())?;
+    assert_eq!(scan.status, JobStatus::Completed);
+    assert_eq!(tag.status, JobStatus::Running);
+    assert_eq!(archive.status, JobStatus::Queued);
+    assert!(f.items(&archive).await?.is_empty());
+    assert!(!f.store.deferred_file(&archive.id, LOCKED).await?);
+    let scanned = f.items(&scan).await?;
+    let file_id = scanned[0].file_id.as_deref().context("scanned ID")?;
+    let target = format!("Inbox/03 - {TITLE}.wav");
+    assert!(f.root.join(LOCKED).exists());
+    assert!(!f.root.join(&target).exists());
+
+    let overlapping = f
+        .submit(in_place_archive_request("Inbox", "{title}"))
+        .await?;
+    f.wait_blockers(&overlapping, &[&workflow]).await?;
+    assert_eq!(f.cancel(&overlapping).await?.status, JobStatus::Cancelled);
+    f.catalog.release();
+    f.finished(&workflow, JobStatus::Completed).await?;
+    assert_eq!(f.status(&tag).await?.updated, 1);
+    let done = f.status(&archive).await?;
+    assert_eq!((done.updated, done.skipped, done.failed), (1, 0, 0));
+    let rows = f.items(&archive).await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].result.status, ItemStatus::Updated);
+    assert_eq!(rows[0].result.actual_path, target);
+    assert_eq!(rows[0].file_id.as_deref(), Some(file_id));
     assert!(!f.root.join(LOCKED).exists());
+
+    let completed: Value = f.get(&detail).await?;
+    assert_eq!(completed["involved_files"], 1);
+    let history: Vec<Job> = f.get("/api/jobs?limit=100").await?;
+    assert_eq!(
+        history.iter().filter(|job| job.id == workflow.id).count(),
+        1
+    );
+    assert!(
+        history
+            .iter()
+            .all(|job| ![&scan.id, &tag.id, &archive.id].contains(&&job.id))
+    );
     Ok(())
 }
 
 #[tokio::test]
-async fn cancel_queued_source_followup_prevents_dispatch_after_its_prerequisite_finishes()
--> Result<()> {
+async fn cancelling_a_queued_plan_run_prevents_dispatch_after_the_blocker_finishes() -> Result<()> {
     let f = Fixture::new(Search::Pause).await?;
     f.wav(LOCKED, TITLE, None, None)?;
-    let src = source(&f, false).await?;
-    let prerequisite: Job = f
-        .post(
-            &format!("/api/sources/{}/run/tag", src.id),
-            Value::Null,
-            StatusCode::ACCEPTED,
-        )
-        .await?;
+    let source = source(&f, [plan("tag", [tag_step()])]).await?;
+    let prerequisite = run(&f, &source, "tag").await?;
     wait_for_lookup(&f).await?;
-    // The prerequisite has sealed its selection. A catch-up would tag this
-    // new input if the cancelled job were allowed to start.
+
+    // The running job has frozen its work. Only the queued run would tag the new file.
     let new = "Inbox/newly-arrived.wav";
     f.wav(new, TITLE, None, None)?;
-
-    // Seed the same durable dependency shape as a scheduled catch-up. This
-    // makes the queued state deterministic without waiting for a wall-clock tick.
-    let queued: Job = f
-        .post(
-            &format!("/api/sources/{}/run/tag", src.id),
-            Value::Null,
-            StatusCode::ACCEPTED,
-        )
-        .await?;
-    let origin = serde_json::to_string(&JobOrigin {
-        source_id: src.id,
-        trigger: Trigger::Schedule,
-        batch_id: None,
-    })?;
-    let mut tx = f.sql.begin().await?;
-    sqlx::query("UPDATE jobs SET origin = ?, trigger = 'automatic' WHERE id = ?")
-        .bind(origin)
-        .bind(&queued.id)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query(
-        "UPDATE source_runs SET mode = 'incremental', wait_for = ?, catch_up = TRUE
-         WHERE job_id = ?",
-    )
-    .bind(&prerequisite.id)
-    .bind(&queued.id)
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
+    let queued = run(&f, &source, "tag").await?;
     f.wait_blockers(&queued, &[&prerequisite]).await?;
     assert_eq!(f.cancel(&queued).await?.status, JobStatus::Cancelled);
     assert_eq!(f.stats(&queued).await?.started_at, None);
@@ -444,6 +444,13 @@ async fn cancel_queued_source_followup_prevents_dispatch_after_its_prerequisite_
         ),
         (0, 0, 0, 0)
     );
+    let attempts: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM run_attempts WHERE job_id = ? AND started_at IS NOT NULL",
+    )
+    .bind(&queued.id)
+    .fetch_one(&f.sql)
+    .await?;
+    assert_eq!(attempts, 0);
     assert!(f.items(&queued).await?.is_empty());
     assert!(f.intent(&queued, new).await?.is_none());
     assert_eq!(f.store.earliest_deferred(&queued.id).await?, None);

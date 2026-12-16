@@ -46,7 +46,8 @@
     "references": "プランの参照",
     "noReferences": "このルールを参照しているプランはありません。",
     "referencesLoadFailed": "プランの参照を読み込めませんでした。",
-    "referenceLocation": "プラン {{plan}} · ステップ {{step}}",
+    "referenceLocation": "{{plan}} · ステップ {{step}}",
+    "referenceLink": "{{plan}} · {{step}}",
     "inUse": "削除する前に、すべてのプランのステップからこのルールを外してください。",
     "scanOnly": "スキャンのみ",
     "rememberMode": "この照合モードを記憶する",
@@ -81,8 +82,20 @@
     "folderScope": "フォルダー全体（サブフォルダーを含む）",
     "selectedScope": "選択したファイルのみ",
     "selectedHint": "同じアルバムのほかの曲は元の場所に残ります。",
+    "scopeLabel": "アーカイブ範囲",
+    "scopeMode": {
+      "full": "全件",
+      "database": "データベース",
+      "scan": "スキャン"
+    },
+    "scopeHelp": {
+      "full": "元と先のフォルダーにあるすべての楽曲を現在のルールで再整理します。",
+      "database": "ライブラリのデータベースで把握している変更を処理します。",
+      "scan": "スキャン"
+    },
+    "scopeTargets": "保存先フォルダー：{{directories}}。",
+    "scopeExtras": "保存先フォルダーのほかの楽曲も整理する",
     "automationRun": "今すぐ実行 · {{action}}",
-    "automationDiscoveryScope": "新しいファイルの検出時は常にデータベース範囲を使用します。",
     "albums": "アルバム単位",
     "tracks": "曲単位",
     "albumScope": "アルバムタグのある曲",
@@ -144,31 +157,6 @@
     "merge": "同じリリースのアルバムを統合する",
     "separate": "既存のアルバムを個別に保持する",
     "separateHint": "複数のアルバムに該当し得る曲は、確認できるよう元の場所に残ります。",
-    "move": "ファイルを移動",
-    "link": "ほかのアルバムには相対シンボリックリンクを作ります。プレーヤーがシンボリックリンクに対応している必要があります。",
-    "copy": "ほかのアルバムには独立したコピーを作ります。追加の容量が必要で、後からの編集は各コピーにのみ反映されます。",
-    "first": "最初のアルバムにだけファイルを置きます。",
-    "attachments": "アルバム全体を移動すると共通の添付ファイルも移動します。一部の曲だけを移動すると添付ファイルはコピーされます。所属が不明なファイルは元の場所に残ります。",
-    "invalid": "開始する前に、強調表示された設定を確認してください。",
-    "ambiguous": "曲の所属アルバムを特定できません。手動で指定するか、同じリリースのアルバムの統合を有効にしてください。",
-    "keptName": "タグが不足しているため元のファイル名を保持しました",
-    "onlyUnchanged": "変更されたファイルはありません。既定のフィルターでは変更なしの結果が非表示になります。",
-    "albumExcluded": "アルバムタグのない曲を除外しました",
-    "invalidOptions": "整理ルール、テンプレート、移動先を確認してください。",
-    "scopeLabel": "アーカイブ範囲",
-    "scopeMode": {
-      "full": "全件",
-      "database": "データベース",
-      "scan": "スキャン"
-    },
-    "scopeHelp": {
-      "full": "元と先のフォルダーにあるすべての楽曲を現在のルールで再整理します。",
-      "database": "ライブラリのデータベースで把握している変更を処理します。",
-      "scan": "スキャン"
-    },
-    "scopeTargets": "保存先フォルダー：{{directories}}。",
-    "scopeExtras": "保存先フォルダーのほかの楽曲も整理する",
-    "automationRunScope": "手動実行とスケジュール実行の範囲：{{mode}}。",
     "selection": {
       "strategyLabel": "重複トラックの処理",
       "strategy": {
@@ -199,6 +187,8 @@
         "online": "オンラインカタログを優先（厳密に照合）"
       },
       "useOnline": "アルバムのメタデータにオンラインソースを使う",
+      "lookupForNamingAndMetadata": "フォルダー名に必要なアルバムアーティストや発売日が不足している場合に検索します。オンラインカタログを優先すると、厳密に一致したリリースから出力用のアルバムタグも取得できます。",
+      "lookupForMetadata": "オンラインカタログを優先すると、厳密に一致したリリースから出力用のアルバムタグを取得できます。",
       "strictOnline": "オンラインのメタデータを使うには、指定されたカタログ順でリリースを厳密に照合する必要があります。",
       "risk": {
         "choose": "音質の判定によって誤ったコピーが選ばれることがあります。特に再エンコードされた場合に起こりやすくなります。",
@@ -206,19 +196,13 @@
         "link": "リンクが別の音源を指すことがあります。",
         "unify": "メタデータの統一により、既存のアルバムタグやカバー画像が上書きされることがあります。",
         "delete": "MusicDrawer は最良のコピーの配置と検証が完了した後、他の検証済みコピー、それらのコピーだけが使用する歌詞ファイル、およびそれらの検証済み管理リンクを完全に削除します。"
-      },
-      "lookupForNamingAndMetadata": "フォルダー名に必要なアルバムアーティストや発売日が不足している場合に検索します。オンラインカタログを優先すると、厳密に一致したリリースから出力用のアルバムタグも取得できます。",
-      "lookupForMetadata": "オンラインカタログを優先すると、厳密に一致したリリースから出力用のアルバムタグを取得できます。"
+      }
     },
     "comparison": {
       "title": "トラックの比較",
       "winner": "選択された音源",
       "quality": "選択理由",
       "candidates": "検証済みの他のコピー",
-      "contributions": "使用されたタグと添付ファイル",
-      "albumLookup": "検索はアルバム全体に対して行われます。実際に出力に使われたものは比較結果に表示されます。",
-      "fingerprintFallback": "一部のコピーでは音声フィンガープリントを取得できませんでした。それらのコピーでは、ファイル内容またはデコード済みの音声が同一かどうかのみを確認しました。",
-      "review": "他のコピーを確認",
       "rejected": "除外された候補",
       "rejectedReason": {
         "unverified_release": "リリースを確認できませんでした",
@@ -234,8 +218,23 @@
         "lyrics": "歌詞の差分",
         "cover": "カバー画像の差分"
       },
-      "detailsUnavailable": "詳細を取得できない"
-    }
+      "detailsUnavailable": "詳細を取得できない",
+      "contributions": "使用されたタグと添付ファイル",
+      "albumLookup": "検索はアルバム全体に対して行われます。実際に出力に使われたものは比較結果に表示されます。",
+      "fingerprintFallback": "一部のコピーでは音声フィンガープリントを取得できませんでした。それらのコピーでは、ファイル内容またはデコード済みの音声が同一かどうかのみを確認しました。",
+      "review": "他のコピーを確認"
+    },
+    "move": "ファイルを移動",
+    "link": "ほかのアルバムには相対シンボリックリンクを作ります。プレーヤーがシンボリックリンクに対応している必要があります。",
+    "copy": "ほかのアルバムには独立したコピーを作ります。追加の容量が必要で、後からの編集は各コピーにのみ反映されます。",
+    "first": "最初のアルバムにだけファイルを置きます。",
+    "attachments": "アルバム全体を移動すると共通の添付ファイルも移動します。一部の曲だけを移動すると添付ファイルはコピーされます。所属が不明なファイルは元の場所に残ります。",
+    "invalid": "開始する前に、強調表示された設定を確認してください。",
+    "ambiguous": "曲の所属アルバムを特定できません。手動で指定するか、同じリリースのアルバムの統合を有効にしてください。",
+    "keptName": "タグが不足しているため元のファイル名を保持しました",
+    "onlyUnchanged": "変更されたファイルはありません。既定のフィルターでは変更なしの結果が非表示になります。",
+    "albumExcluded": "アルバムタグのない曲を除外しました",
+    "invalidOptions": "整理ルール、テンプレート、移動先を確認してください。"
   },
   "cleanup": {
     "scanCategories": "スキャン対象のカテゴリ",
@@ -389,12 +388,12 @@
     }
   },
   "jobKind": {
-    "library_delete": "ライブラリから削除",
-    "cleanup_scan": "ライブラリの整理",
     "scan": "ライブラリをスキャン",
     "find_duplicates": "重複を検索",
     "tag": "タグを付ける",
     "archive_music": "音楽の整理",
+    "cleanup_scan": "ライブラリの整理",
+    "library_delete": "ライブラリから削除",
     "refine": "タグを手動編集",
     "workflow": "ワークフロー"
   },
@@ -406,7 +405,6 @@
     "partially_failed": "一部失敗",
     "failed": "失敗",
     "cancelled": "キャンセル済み",
-    "waiting_for_writes": "変更を収集中",
     "interrupted": "中断"
   },
   "itemStatus": {
@@ -421,10 +419,26 @@
     "cleanup_scan_failed": "整理スキャンを完了できませんでした",
     "workflow_step_interrupted": "ステップが中断されました。",
     "recovery_unavailable": "このジョブは安全に復元できませんでした。",
+    "archive_mapping_ambiguous": "アーカイブの一致候補が複数あります",
+    "archive_mapping_unverified": "アーカイブの一致を確認できません",
+    "archive_mapping_different": "アーカイブ候補の内容が異なります",
+    "archive_already_mapped": "アーカイブ済みの楽曲と照合済み",
+    "archive_unknown_target": "保存先に照合を確認できない楽曲があります",
+    "automation_ignored": "自動化の除外設定で関連ファイルまたはパスが保護されています",
     "archive_peer_changed": "この曲を同じリリースに結び付ける情報が変わったため、ファイルは元の場所に残しました。",
     "album_assignment_ambiguous": "曲の所属アルバムを特定できません。手動で指定するか、同じリリースのアルバムの統合を有効にしてください。",
     "filename_preserved": "タグが不足しているため元のファイル名を保持しました",
+    "archive_other_copy": "他のコピーを元の場所に保持",
+    "archive_copy_moved": "他のコピーを移動済み",
+    "archive_copy_deleted": "他のコピーを完全に削除済み",
+    "archive_selection_changed": "比較後にコピーが変更された",
+    "archive_fingerprint_unavailable": "音声フィンガープリントを取得できない",
+    "archive_disposition_directory": "他のコピー用のフォルダーが今回の整理と競合しています",
+    "archive_units_combined": "トラックの内容を統合済み",
     "non_album_track_excluded": "アルバムタグのない曲を除外しました",
+    "tags_already_complete": "選択したタグはすでに揃っています",
+    "fields_filled_by_previous_sources": "前のソースが選択した項目を補いました",
+    "musicbrainz_fields_only": "残りの項目は MusicBrainz からのみ取得できます",
     "missing_tags": "タグが不足しています",
     "destination_exists": "移動先に同名の項目があります",
     "cross_device": "移動先が別のファイルシステムにあります",
@@ -434,8 +448,8 @@
     "lyrics_unverified": "歌詞・字幕を確認できなかったため、既存の内容を保持しました。",
     "source_changed": "ファイルの検証に失敗しました",
     "source_file_changed": "元のファイルを確認できませんでした",
-    "file_busy_timeout": "ファイルが使用可能になるまでの待機がタイムアウトしたためスキップ",
     "file_busy": "ファイルが使用中です",
+    "file_busy_timeout": "ファイルが使用可能になるまでの待機がタイムアウトしたためスキップ",
     "source_missing": "ジョブの実行中にファイルが見つからなくなりました",
     "invalid_filename": "テンプレートから生成されたファイル名が無効です",
     "invalid_path": "無効なパスです",
@@ -462,6 +476,7 @@
     "archive_conflict": "整理中に競合が発生しました",
     "archive_incomplete": "整理が完了しませんでした",
     "album_metadata_ambiguous": "アルバムを特定できるタグがありません",
+    "directory_unavailable": "フォルダーを利用できません。",
     "album_link_conflict": "アルバムへのリンクのパスはすでに使われています",
     "album_link_failed": "アルバムへのリンクを作成できませんでした",
     "album_link_pending": "リンクの更新が中断されました。再試行します",
@@ -470,6 +485,11 @@
     "album_copy_failed": "アルバムのコピーを作成できませんでした",
     "album_disambiguated": "アルバムフォルダー名を調整しました",
     "album_joined": "既存のアルバムに追加しました",
+    "album_merged": "既存のアルバムに統合済み",
+    "album_collision_kept": "同名の曲を保持",
+    "album_partial": "アルバムの一部をアーカイブ済み",
+    "album_attachments_recovered": "残りのアルバム添付ファイルを処理済み",
+    "album_attachment_failed": "アルバムの添付ファイルを処理できませんでした",
     "album_dependency_cycle": "アルバムの移動が互いに依存しているためスキップしました",
     "album_archive_conflict": "アルバムの整理中に競合が発生しました",
     "refinement_changed": "エディターで開いた後にファイルが変更されました",
@@ -478,39 +498,18 @@
     "fingerprint_unavailable_for_file": "このファイルの音響指紋を取得できませんでした",
     "duplicate_link_skipped": "リンクをスキップしました",
     "unknown": "その他の理由（{{code}}）",
-    "tags_already_complete": "選択したタグはすでに揃っています",
-    "fields_filled_by_previous_sources": "前のソースが選択した項目を補いました",
-    "musicbrainz_fields_only": "残りの項目は MusicBrainz からのみ取得できます",
-    "directory_unavailable": "フォルダーを利用できません。",
-    "album_merged": "既存のアルバムに統合済み",
-    "album_collision_kept": "同名の曲を保持",
-    "album_partial": "アルバムの一部をアーカイブ済み",
-    "album_attachments_recovered": "残りのアルバム添付ファイルを処理済み",
-    "album_attachment_failed": "アルバムの添付ファイルを処理できませんでした",
     "album_info_complete": "ローカルのアルバム情報でフォルダーテンプレートの要件を満たしています",
-    "album_lookup_disabled": "オンラインでのアルバム検索は無効でした",
-    "archive_mapping_ambiguous": "アーカイブの一致候補が複数あります",
-    "archive_mapping_unverified": "アーカイブの一致を確認できません",
-    "archive_mapping_different": "アーカイブ候補の内容が異なります",
-    "archive_already_mapped": "アーカイブ済みの楽曲と照合済み",
-    "archive_unknown_target": "保存先に照合を確認できない楽曲があります",
-    "archive_other_copy": "他のコピーを元の場所に保持",
-    "archive_copy_moved": "他のコピーを移動済み",
-    "archive_copy_deleted": "他のコピーを完全に削除済み",
-    "archive_selection_changed": "比較後にコピーが変更された",
-    "archive_fingerprint_unavailable": "音声フィンガープリントを取得できない",
-    "archive_disposition_directory": "他のコピー用のフォルダーが今回の整理と競合しています",
-    "archive_units_combined": "トラックの内容を統合済み"
+    "album_lookup_disabled": "オンラインでのアルバム検索は無効でした"
   },
   "errors": {
     "library_delete_changed": "プレビューの準備中にファイルが変更されました。もう一度お試しください。",
     "library_delete_unavailable": "選択した項目を削除できる状態ではありません。",
+    "cleanup_candidate_changed": "スキャン後にこの項目が変更されたか、見つからなくなりました。再スキャンして現在の結果を確認してください。",
+    "cleanup_candidate_not_found": "この項目はスキャン結果にありません。",
+    "cleanup_preview_unavailable": "この項目はプレビューできません。",
     "invalid_cleanup_query": "無効なクリーンアップリクエストです。",
     "cleanup_selection_unavailable": "選択項目の一部が利用できないか、別の操作で処理中です。結果を確認するか、全体を再スキャンして候補を更新してください。",
     "cleanup_operation_not_found": "このクリーンアップ操作は利用できません。",
-    "cleanup_preview_unavailable": "この項目はプレビューできません。",
-    "cleanup_candidate_not_found": "この項目はスキャン結果にありません。",
-    "cleanup_candidate_changed": "スキャン後にこの項目が変更されたか、見つからなくなりました。再スキャンして現在の結果を確認してください。",
     "directory_unavailable": "フォルダーを利用できません。",
     "invalid_template": "フォルダー名またはファイル名のテンプレートが無効です。",
     "invalid_page_size": "指定されたページあたりの件数が無効です。",
@@ -523,6 +522,7 @@
     "invalid_job": "ジョブの設定が無効です。",
     "invalid_rule": "ルール名とタスクの設定を確認してください。",
     "rule_changed": "このルールは変更または削除されました。最新のバージョンを表示するには再読み込みしてください。",
+    "rule_directory_conflict": "他のコピーの保存先に、このルールを使用する元フォルダーが含まれています。別のフォルダーを選択してください。",
     "rule_not_found": "このルールは存在しません。",
     "rule_in_use": "このルールを削除する前に、すべてのプランの参照を外してください。",
     "invalid_source": "ソースの設定が無効です。",
@@ -546,7 +546,6 @@
     "unknown": "リクエストが拒否されました（{{code}}）。",
     "invalid_tagging_options": "メタデータの取得元と項目をそれぞれ 1 つ以上選び、重複する選択肢を削除してください。",
     "source_directory_in_use": "このフォルダーにはすでに自動化が設定されています。",
-    "source_action_unavailable": "先にこのタスクの設定を保存してください。",
     "job_already_finished": "このジョブはすでに終了しました。",
     "cancel_preview_changed": "キャンセルの影響が変わりました。"
   },
@@ -561,17 +560,17 @@
   },
   "newJob": {
     "kindDescription": {
-      "cleanup_scan": "このフォルダーとその配下から確認対象を探します。スキャンは読み取り専用です。",
       "find_duplicates": "このフォルダーとサブフォルダーから、同じ録音のファイルを探します。スキャンではファイルを削除しません。スキャン後にグループごとに確認し、削除するファイルを選びます。",
       "scan": "このフォルダーとサブフォルダーにある音声ファイルから、既存のタグ、ジャケット画像、歌詞を読み取ります。ファイルは変更しません。",
+      "cleanup_scan": "このフォルダーとその配下から確認対象を探します。スキャンは読み取り専用です。",
       "tag": "このフォルダーとサブフォルダーにある音声ファイルをオンラインで照合し、見つかったタグを書き込みます。既定では不足しているタグだけを補います。"
     },
     "directory": "フォルダー",
     "sourceDirectory": "処理元フォルダー",
     "browse": "参照…",
     "submit": {
-      "cleanup_scan": "スキャン",
       "scan": "スキャンを開始",
+      "cleanup_scan": "スキャン",
       "find_duplicates": "重複スキャンを開始",
       "tag": "タグ付けを開始"
     },
@@ -598,42 +597,131 @@
     "openFolder": "「{{name}}」を開く"
   },
   "origin": {
-    "detail": "ソース「{{source}}」の{{trigger}}",
+    "detail": "{{plan}} · {{trigger}} · {{source}}",
     "trigger": {
       "manual": "手動実行",
-      "watch": "フォルダー監視",
-      "schedule": "毎日のスケジュール",
-      "discovery": "スキャンで検出"
+      "schedule": "スケジュール実行"
     }
   },
   "sources": {
-    "loadFailed": "ソースフォルダーを読み込めませんでした。",
+    "loadFailed": "自動化フォルダーを読み込めませんでした。",
     "retry": "再試行",
-    "fact": {
-      "action": "処理"
-    },
-    "watchOn": "変更を監視中",
-    "watchOff": "監視オフ",
-    "scheduleNone": "スケジュールなし",
-    "scheduleDaily": "毎日 {{time}}（{{timezone}}）",
-    "schedulePaused": "毎日 {{time}}（{{timezone}}）、一時停止中",
-    "runNow": {
-      "scan": "今すぐスキャン"
-    },
-    "runFailed": "ソースの処理を実行できませんでした。",
-    "runFailedWithDetail": "ソースの処理を実行できませんでした（{{detail}}）。",
-    "edit": "編集",
-    "deleteFailed": "ソースを削除できませんでした。",
-    "deleteFailedWithDetail": "ソースを削除できませんでした（{{detail}}）。",
+    "runNow": "今すぐ実行",
+    "runFailed": "実行をキューに追加できませんでした。",
+    "savedTriggerOnly": "スケジュールを実行する前に、プランの変更をすべて保存してください。",
+    "deleteFailed": "このフォルダーの自動化を削除できませんでした。",
     "form": {
-      "folderLocked": "ソースの作成後はフォルダーを変更できません。",
-      "time": "時刻",
-      "timeInvalid": "03:30 のように時刻を入力してください。",
-      "timezone": "タイムゾーン",
-      "timezoneInvalid": "タイムゾーンを選択してください。",
-      "cancel": "キャンセル",
-      "saveFailed": "ソースを保存できませんでした。",
-      "saveFailedWithDetail": "ソースを保存できませんでした（{{detail}}）。"
+      "folderLocked": "フォルダーは追加後に変更できません。",
+      "saveFailed": "自動化の変更を保存できませんでした。",
+      "conflict": "このフォルダーには新しい設定があります。下書きはここに残っています。エディターを開き直して、最新の保存済み設定から始めてください。"
+    },
+    "status": {
+      "enabled": "有効",
+      "directory": "フォルダーは一時停止中",
+      "plan": "プランは一時停止中",
+      "trigger": "トリガーは一時停止中"
+    },
+    "notice": {
+      "affected_one": "{{count, number}} 件の影響を受ける実行は、送信時の設定のまま続行されます。変更は今後の実行に適用されます。",
+      "affected_other": "{{count, number}} 件の影響を受ける実行は、送信時の設定のまま続行されます。変更は今後の実行に適用されます。",
+      "view": "影響を受ける実行を表示",
+      "viewIndexed": "影響を受ける実行 {{index, number}} を表示"
+    }
+  },
+  "plans": {
+    "risks": {
+      "remove": "完全に削除される可能性",
+      "overwrite": "上書きされる可能性",
+      "attachments": "同名の添付ファイル",
+      "verifiedCopies": "他の確認済みコピーと、そのコピー専用の歌詞および管理対象リンク",
+      "trackMetadata": "曲のタグ、アートワーク、歌詞",
+      "albumMetadata": "アルバムタグとカバーアート",
+      "details": "リスクの詳細"
+    },
+    "add": "プランを追加",
+    "edit": "プランを編集",
+    "save": "プランを保存",
+    "saved": "プランを保存しました。",
+    "deleted": "プランを削除しました。",
+    "delete": "プランを削除",
+    "deleteConfirm": "「{{name}}」とそのスケジュールを削除しますか？",
+    "empty": "このフォルダーにはまだプランがありません。",
+    "name": "プラン名",
+    "nameRequired": "制御文字を含まない 1 から 128 文字のプラン名を入力してください。",
+    "enabled": "プランを有効にする",
+    "latest": "最新の実行 · {{status}}",
+    "noRuns": "実行履歴はありません",
+    "missingReference": "参照されているフォルダー、プラン、またはステップは利用できません。",
+    "steps": "ステップ",
+    "stepsHint": "ステップはこの順番で実行されます。ステップが失敗しても、実行は次のステップに進みます。",
+    "addStep": "ステップを追加",
+    "stepPosition": "{{position, number}}. {{task}}",
+    "dragStep": "ステップ {{position, number}} をドラッグして並べ替え",
+    "moveStepUp": "ステップ {{position, number}} を上へ移動",
+    "moveStepDown": "ステップ {{position, number}} を下へ移動",
+    "removeStep": "ステップ {{position, number}} を削除",
+    "stepRequired": "ステップを 1 つ以上追加してください。",
+    "independent": "独立設定",
+    "rule": "グローバルルール参照",
+    "ruleFollowing": "このステップは、実行がキューに追加されるたびに現在のグローバルルールを使用します。",
+    "ruleMissing": "このルールは利用できません。別のルールを選択するか、独立設定を使用してください。",
+    "chooseRule": "グローバルルールを選択",
+    "convert": "独立設定に変換",
+    "editOriginal": "グローバルルールを編集",
+    "invalidStep": "このステップのタスク設定を完了してください。",
+    "mode": "実行モード",
+    "modes": {
+      "whole_directory": "フォルダー全体",
+      "incremental": "新規または変更されたファイル",
+      "imported": "以前にインポートしたファイル",
+      "full": "完全アーカイブ",
+      "database": "データベース増分",
+      "scan": "スキャン増分"
+    },
+    "targetExtras": "保存先フォルダーのほかの楽曲も整理する（スキャン増分時のみ）",
+    "schedules": "スケジュール",
+    "noSchedules": "スケジュールはまだありません。",
+    "addSchedule": "スケジュールを追加",
+    "removeSchedule": "スケジュール {{position, number}} を削除",
+    "schedulePosition": "スケジュール {{position, number}}",
+    "enableSchedule": "スケジュールを有効にする",
+    "overrides": "ステップモードの上書き",
+    "overrideLabel": "ステップ {{position, number}} のモード · {{task}}",
+    "inheritMode": "ステップモードを使用 · {{mode}}"
+  },
+  "schedules": {
+    "frequency": "繰り返し",
+    "kinds": {
+      "interval": "固定間隔",
+      "hourly": "毎時",
+      "daily": "毎日",
+      "weekly": "毎週",
+      "monthly": "毎月",
+      "cron": "カスタム Cron"
+    },
+    "timezone": "タイムゾーン",
+    "timezoneHint": "Europe/Berlin や UTC などのタイムゾーンを使用してください。",
+    "time": "時刻",
+    "minutes": "間隔（分）",
+    "minute": "時刻の分",
+    "weekdays": "曜日",
+    "monthDay": "日付",
+    "lastDay": "月末",
+    "expression": "Cron 式",
+    "expressionHint": "5 つのフィールドを使用します（例：0 3 * * 1-5）。",
+    "invalid": "スケジュールの値とタイムゾーンを確認してください。",
+    "previewing": "次回実行を確認中…",
+    "previewFailed": "次回実行時刻を読み込めませんでした。",
+    "next": "次回実行 {{time}}（{{timezone}}）",
+    "summary": {
+      "interval_one": "{{count, number}} 分ごと",
+      "interval_other": "{{count, number}} 分ごと",
+      "hourly": "毎時 {{minute}} 分",
+      "daily": "毎日 {{time}}",
+      "weekly": "{{weekdays}} {{time}}",
+      "monthly": "毎月 {{day, number}} 日 {{time}}",
+      "lastDay": "毎月末日 {{time}}",
+      "cron": "Cron {{expression}}"
     }
   },
   "recent": {
@@ -651,6 +739,9 @@
     "archiveFoldersNone": "なし（移動先の直下に配置）",
     "additionalFolder": "リンク先フォルダー",
     "failureReason": "ジョブが失敗しました",
+    "noCause": "このタスクには原因が記録されていません。",
+    "retrying": "直近のエラー",
+    "retryingNote": "タスクは未完了の処理を自動的に再試行します。",
     "matching": "照合条件",
     "matchingStrict": "完全一致のみ",
     "matchingWeak": "完全一致と類似一致",
@@ -662,10 +753,7 @@
     "processedSoFar_one": "{{count, number}} 件のファイルを処理済み",
     "processedSoFar_other": "{{count, number}} 件のファイルを処理済み",
     "resultCount_one": "{{count, number}}件の結果",
-    "resultCount_other": "{{count, number}}件の結果",
-    "noCause": "このタスクには原因が記録されていません。",
-    "retrying": "直近のエラー",
-    "retryingNote": "タスクは未完了の処理を自動的に再試行します。"
+    "resultCount_other": "{{count, number}}件の結果"
   },
   "files": {
     "loadMore": "さらに表示",
@@ -710,15 +798,15 @@
     "findDuplicates": "重複を検索",
     "copyPaths": "パスをコピー",
     "barLabel": "選択したファイルの操作",
+    "hidden_one": "フィルターで {{count, number}} 件が非表示",
     "hidden_other": "フィルターで {{count, number}} 件が非表示",
+    "unavailable_one": "{{count, number}} 件が利用できません",
     "unavailable_other": "{{count, number}} 件が利用できません",
     "removeUnavailable": "除外する",
     "jobStarted": "{{kind}} を開始しました",
     "viewJob": "表示",
     "more": "その他",
-    "loadingMatching": "一致するファイルを検索中…",
-    "hidden_one": "フィルターで {{count, number}} 件が非表示",
-    "unavailable_one": "{{count, number}} 件が利用できません"
+    "loadingMatching": "一致するファイルを検索中…"
   },
   "tagging": {
     "matchMode": "照合モード",
@@ -799,6 +887,39 @@
       "dependency_cycle": "循環内の各フォルダーは、同じジョブ内の別のフォルダーが先に移動するのを待っています。"
     }
   },
+  "fileOrganization": {
+    "updateCue": "CUE の参照先を更新",
+    "updateCueHint": "曲の移動や名前の変更に合わせて CUE の参照先を更新します。オフにすると CUE の内容はそのままになり、参照が無効になることがあります。",
+    "cueOn": "オン",
+    "cueOff": "オフ",
+    "attachmentPolicy": "同名の添付ファイル",
+    "attachmentScope": "カバーやブックレットなど、認識できる添付ファイルが対象です。不明なファイルは元の場所に残し、同名の CUE シートはすべて保持します。",
+    "policy": {
+      "best": "最適なファイルを保持",
+      "keep_all": "すべて保持"
+    },
+    "policyHint": {
+      "best": "画像は開けるかどうか、画素数、ファイルサイズの順に比較します。その他の添付ファイルはサイズが大きい方を優先します。同じ条件の場合は移動先のファイルを保持します。",
+      "keep_all": "内容が異なる場合は連番を付けます。内容が完全に一致すると確認できた添付ファイルは1つだけ残します。"
+    },
+    "reasonCount": "{{reason}}（{{value}}）",
+    "collisionHint": "両方の曲を保持しました。重複検索で同じ録音かどうかを確認できます。",
+    "findDuplicatesHere": "この移動先フォルダーで重複を検索…",
+    "partialHint": "処理済みの曲は移動先に残ります。未完了の項目は下のパスと詳細を確認してください。",
+    "attachments": "添付ファイル",
+    "attachmentSource": "移動元のパス",
+    "attachmentTarget": "移動先のパス",
+    "attachmentAction": {
+      "moved": "移動済み",
+      "renamed": "名前を変更して保持",
+      "kept_target": "移動先を保持し、移動元のコピーを削除",
+      "replaced_target": "置き換えて以前の移動先ファイルを削除",
+      "deduplicated": "同一のコピーを削除",
+      "updated": "更新済み",
+      "retained": "元の場所に保持",
+      "failed": "失敗"
+    }
+  },
   "archiveAlbums": {
     "layoutDescriptions": {
       "artist_album": "アルバムアーティスト別のフォルダーに、アルバムごとのフォルダーを作ります。アーティストを確認できない場合は Various Artists を使います。",
@@ -828,7 +949,6 @@
     "directStrictMatches": "直接一致する組み合わせのみを表示します。完全一致では、ファイルの内容かデコード後の音声が同一です。",
     "directMatches": "直接一致する組み合わせのみを表示します。完全一致ではファイルの内容かデコード後の音声が同一です。類似一致は音響指紋に基づき、初期状態では選択されません。",
     "fingerprintFallback": "指紋を取得できず完全一致のみを調べたファイル数 · {{count, number}}",
-    "scanIncomplete": "スキャンは完了前に終了しました。表示できる重複グループはありません。",
     "recommendationReason": {
       "decodable": "音声をデコード可能",
       "lossless": "可逆圧縮の音声",
@@ -840,6 +960,7 @@
       "stable_order": "同等の品質のため固定のファイル順で選択"
     },
     "scanRunning": "スキャンが完了すると結果が表示されます。",
+    "scanIncomplete": "スキャンは完了前に終了しました。表示できる重複グループはありません。",
     "scanFailed": "スキャンに失敗したため、結果を表示できません。",
     "loadFailed": "重複グループを読み込めませんでした。",
     "retry": "再試行",
@@ -983,56 +1104,31 @@
   },
   "folderAutomation": {
     "addTitle": "フォルダーを追加",
-    "editTitle": "フォルダーの自動化を編集",
+    "editTitle": "フォルダー設定",
     "folder": "フォルダー",
     "save": "設定を保存",
     "empty": "自動化が設定されたフォルダーはありません。",
     "allFolders": "すべてのフォルダー",
-    "scheduleCount": "有効なスケジュール：{{count, number}} 件",
     "disabled": "無効",
-    "enable": "「{{action}}」を有効にする",
-    "automaticTriggers": "オフにすると自動実行が一時停止し、実行条件の設定は保持されます。",
-    "watch": "ファイルの変更を監視する",
-    "watchDescription": "ライブラリの自動スキャンが有効な場合のみ、ファイルの変更を検知し、書き込みが落ち着いてからスキャンします。",
+    "enable": "フォルダーの自動化を有効にする",
+    "pauseHint": "一時停止すると新しいトリガーをスキップします。キューに入っている実行は続行されます。",
     "grace": "書き込み後の猶予時間（秒）",
     "graceDescription": "外部からの書き込み後、ファイル名の変更や置換までこの時間だけ待ちます。既定値は5分です。",
     "graceInvalid": "0〜{{max, number}}の整数で秒数を入力してください。",
     "graceSummary": "書き込み後の猶予時間 {{seconds, number}} 秒",
-    "schedule": {
-      "heading": "毎日の実行時刻",
-      "add": "時刻を追加",
-      "remove": "時刻を削除",
-      "duplicate": "この時刻はすでに登録されています。",
-      "missed": "サーバー停止中に実行時刻を過ぎたタスクはスキップされます。"
-    },
-    "tagScope": {
-      "label": "定期タグ付けの対象ファイル",
-      "incremental": "新規または変更されたファイルのみ",
-      "whole_directory": "毎回フォルダー全体を確認"
-    },
-    "tagOnDiscovery": "スキャンで見つかった新規ファイルにタグを付ける",
-    "tagOnDiscoveryDescription": "手動、スケジュール、またはファイル変更の監視によるスキャンで初めて見つかったファイルにタグを付けます。取り込み済みのファイルはスキップします。",
-    "organizeOnDiscovery": "スキャンで新規ファイルを検出したときに実行",
-    "includeExisting": "取り込み済みの曲にもタグを付ける",
-    "includeExistingDescription": "保存すると、この設定で一度限りのタグ付けタスクを別途キューに追加します。",
-    "duplicatesManualOnly": "重複の自動検索は停止しました。保存済みの設定は保持されます。検索は手動で開始してください。",
+    "ignore": "除外パス",
+    "ignoreHint": "1 行に 1 つのパターンを、このフォルダーからの相対パスで指定します。このフォルダーからのすべての実行は一致するパスをスキップします。",
     "scope": {
       "parentPreview": "保存後、{{folder}} にはこのルールが適用されます。{{parent}} の自動化はこのフォルダーをスキップします。",
       "parent": "独立した設定を適用する親フォルダー",
       "childrenPreview": "保存後も次のフォルダーには各自のルールが適用されます。",
       "children": "個別に管理されるサブフォルダー",
-      "standalonePreview": "このルールは、このフォルダーと個別の設定がないサブフォルダーに適用されます。"
+      "standalonePreview": "これらの設定は、このフォルダーと独自の自動化がないサブフォルダーに適用されます。"
     },
-    "backfillPending": "設定を保存しました。一度限りのタグ付けタスクを追加しています…",
-    "backfillFailed": "設定を保存しましたが、一度限りのタグ付けタスクは追加できませんでした。",
-    "backfillFailedWithDetail": "設定を保存しましたが、一度限りのタグ付けタスクは追加できませんでした（{{detail}}）。",
-    "remove": "削除",
     "removeTitle": "フォルダーの自動化を削除",
-    "removeConfirm": "{{folder}} の自動化を削除しますか？登録済みのタスクは登録時の設定で続行します。",
-    "watchQuiet": "変更後の静止時間（秒）",
-    "watchQuietDescription": "監視中のフォルダーは、新しい変更がないまま この時間が経過してからジョブを開始します。既定は 10 秒です。",
-    "watchQuietInvalid": "1 から {{max, number}} までの整数の秒数を入力してください。",
-    "watchQuietSummary": "変更がない状態が {{seconds, number}} 秒続くと開始"
+    "removeConfirm": "{{folder}} のすべてのプランとスケジュールを削除しますか？",
+    "saved": "フォルダー設定を保存しました。",
+    "deleted": "フォルダーの自動化を削除しました。"
   },
   "jobControl": {
     "queue": "ジョブキュー",
@@ -1110,8 +1206,7 @@
   },
   "trigger": {
     "manual": "手動",
-    "automatic": "スケジュール",
-    "watch": "監視"
+    "automatic": "スケジュール"
   },
   "folders": {
     "heading": "フォルダー",
@@ -1130,35 +1225,30 @@
     "blockedBy_one": "他のジョブ {{count, number}} 件を待機中",
     "blockedBy_other": "他のジョブ {{count, number}} 件を待機中",
     "conflictingPaths": "競合するパス",
-    "watchWindow": "ファイル数：{{count, number}} · 最初の変更：{{first}} · 最後の変更：{{last}}",
     "waitingForJob": "<job/> を待機中",
     "rateLimited": "{{provider}} のリクエスト制限中",
     "busyFiles": "使用中のファイル（{{count, number}} 件）",
     "sharedBlocker": "待機の連鎖内に表示済み",
     "waitChain": "待機の連鎖",
-    "combinedTriggers": "{{count, number}} 回の実行トリガーを統合",
     "showBusySkipped": "使用中のためスキップしたファイルを表示（{{count, number}} 件）",
     "heading": "キュー",
     "summaryIdle": "実行中のジョブはありません。",
     "cancelling": "キャンセル中…",
     "cancelJob": "{{kind}} をキャンセル",
-    "processed_other": "{{count, number}} 件",
-    "activeCount_other": "実行中のジョブ {{count, number}} 件",
-    "originOn": "{{trigger}} · {{folder}}",
     "processed_one": "{{count, number}} 件",
-    "activeCount_one": "実行中のジョブ {{count, number}} 件"
+    "processed_other": "{{count, number}} 件",
+    "activeCount_one": "実行中のジョブ {{count, number}} 件",
+    "activeCount_other": "実行中のジョブ {{count, number}} 件",
+    "originOn": "{{trigger}} · {{folder}}"
   },
   "jobState": {
-    "collecting_other": "変更を収集中 · {{count, number}} 件 · 最後の変更 {{when}}",
-    "collectingNoFiles": "変更を収集中 · 最初のファイルを待っています",
     "cancelledResumable": "キャンセルしました。ここまでの結果は保持されます。",
     "cancelledKept": "キャンセルしました。ここまでの結果は保持されます。このジョブは再開できません。",
     "interrupted": "このジョブの実行中にサービスが再起動しました。ここまでの結果は保持されます。",
     "resume": "未完了のファイルを続行",
     "resumeHint": "未完了のファイルを元の設定のまま続行します。",
     "resumeFailed": "ジョブを再開できませんでした。",
-    "scanAgain": "{{folder}} を再スキャン",
-    "collecting_one": "変更を収集中 · {{count, number}} 件 · 最後の変更 {{when}}"
+    "scanAgain": "{{folder}} を再スキャン"
   },
   "runProgress": {
     "phase": {
@@ -1243,13 +1333,13 @@
     "deleted": "削除済み",
     "cantRead": "現在開けません · タグは前回の読み取り時のもの",
     "cantReadHint": "現在このファイルを読み取れません。表示しているのは、前回読み取れた曲名・アーティスト・アルバムです。",
+    "matching_one": "{{count, number}} 件",
     "matching_other": "{{count, number}} 件",
     "updatingLive": "ファイルの処理に合わせて更新中",
     "noSelected": "選択したファイルは一覧にありません。",
     "noMatches": "これらのフィルターに一致するファイルはありません。",
     "resultsAppear": "ファイルの処理が進むと、結果がここに表示されます。",
     "noResults": "このジョブにはファイルの結果がありません。",
-    "matching_one": "{{count, number}} 件",
     "selectableMatching_one": "選択可能な一致 {{count, number}} 件",
     "selectableMatching_other": "選択可能な一致 {{count, number}} 件",
     "groupsLabel": "列のグループ"
@@ -1260,6 +1350,7 @@
     "searchPlaceholder": "ファイル名、パス、タイトル、アーティスト、アルバム",
     "removeCondition": "条件 {{condition}} を削除",
     "tagFilters": "タグフィルター",
+    "tagFiltersActive_one": "タグフィルター（{{count, number}} 件が有効）",
     "tagFiltersActive_other": "タグフィルター（{{count, number}} 件が有効）",
     "field": "項目",
     "equals": "等しい",
@@ -1267,33 +1358,32 @@
     "removeRow": "{{field}} の条件を削除",
     "addCondition": "条件を追加",
     "apply": "適用",
-    "allMustMatch": "すべての条件に一致するファイルが対象です。",
-    "tagFiltersActive_one": "タグフィルター（{{count, number}} 件が有効）"
+    "allMustMatch": "すべての条件に一致するファイルが対象です。"
   },
   "actions": {
-    "scope_other": "選択した {{count, number}} 件",
-    "scopeWithHidden_other": "選択した {{count, number}} 件 · 現在のフィルターで {{hidden, number}} 件が非表示",
-    "skippedUnavailable_other": "{{count, number}} 件は利用できないためスキップされます。",
     "scope_one": "選択した {{count, number}} 件",
+    "scope_other": "選択した {{count, number}} 件",
     "scopeWithHidden_one": "選択した {{count, number}} 件 · 現在のフィルターで {{hidden, number}} 件が非表示",
-    "skippedUnavailable_one": "{{count, number}} 件は利用できないためスキップされます。"
+    "scopeWithHidden_other": "選択した {{count, number}} 件 · 現在のフィルターで {{hidden, number}} 件が非表示",
+    "skippedUnavailable_one": "{{count, number}} 件は利用できないためスキップされます。",
+    "skippedUnavailable_other": "{{count, number}} 件は利用できないためスキップされます。"
   },
   "actionTitle": {
-    "cleanup_scan": "ライブラリの整理",
     "scan": "ファイルをスキャン",
     "find_duplicates": "重複を検索",
     "tag": "ソースからタグ付け",
     "archive_music": "音楽を整理",
+    "cleanup_scan": "ライブラリの整理",
     "refine": "タグを編集"
   },
   "outcome": {
     "all": "すべての結果 {{formatted}}",
     "byReason": "理由で絞り込む",
-    "wholeJob": "件数はジョブ全体のものです。現在の検索やタグフィルターは反映されません。",
     "noData": "データなし",
     "noneSelectedHint": "結果の種類が選択されていないため、結果は表示されません。",
     "showAll": "すべての結果を表示",
-    "reset": "初期設定に戻す"
+    "reset": "初期設定に戻す",
+    "wholeJob": "件数はジョブ全体のものです。現在の検索やタグフィルターは反映されません。"
   },
   "observation": {
     "discovered": "新規",
@@ -1308,6 +1398,8 @@
     "title": "この結果の理由",
     "loading": "詳細を読み込み中",
     "loadFailed": "この結果の詳細を読み込めませんでした。",
+    "noCause": "この失敗した結果には原因が記録されていません。",
+    "copies": "コピー",
     "fileErrors": "ファイルのエラー",
     "sources": "ソース",
     "stage": {
@@ -1335,8 +1427,6 @@
       "strict": "厳密な一致",
       "relaxed": "緩やかな一致"
     },
-    "noCause": "この失敗した結果には原因が記録されていません。",
-    "copies": "コピー",
     "albumSources": "アルバムの検索ソース",
     "lookupUsageHint": "集計には、カタログの検索で使われた補助サービスも含まれます。",
     "albumLookupHint": "検索はアルバム全体が対象です。フォルダー名の情報に加え、オンラインカタログを優先する場合は、厳密に一致したリリースからアルバムタグも取得できます。",
@@ -1418,6 +1508,7 @@
     "jobDetails": "ジョブの詳細",
     "details": "詳細",
     "targetFolder": "フォルダー {{folder}}",
+    "targetMissing_one": "タグが不足している {{count, number}} 件",
     "targetMissing_other": "タグが不足している {{count, number}} 件",
     "started": "{{kind}} を開始しました",
     "replacedNotice": "このファイルは置き換えられました。ジョブが記録した内容のみ表示しています。",
@@ -1425,8 +1516,7 @@
     "unidentifiedNotice": "ジョブはこのファイルを特定できませんでした。記録された内容のみ表示しています。",
     "duplicatesView": "重複の表示",
     "groups": "グループ",
-    "files": "ファイル",
-    "targetMissing_one": "タグが不足している {{count, number}} 件"
+    "files": "ファイル"
   },
   "scanFile": {
     "action": "ファイルをスキャン",
@@ -1460,38 +1550,5 @@
     "seek": "再生位置",
     "show": "表示",
     "close": "再生を停止"
-  },
-  "fileOrganization": {
-    "updateCue": "CUE の参照先を更新",
-    "updateCueHint": "曲の移動や名前の変更に合わせて CUE の参照先を更新します。オフにすると CUE の内容はそのままになり、参照が無効になることがあります。",
-    "cueOn": "オン",
-    "cueOff": "オフ",
-    "attachmentPolicy": "同名の添付ファイル",
-    "attachmentScope": "カバーやブックレットなど、認識できる添付ファイルが対象です。不明なファイルは元の場所に残し、同名の CUE シートはすべて保持します。",
-    "policy": {
-      "best": "最適なファイルを保持",
-      "keep_all": "すべて保持"
-    },
-    "policyHint": {
-      "best": "画像は開けるかどうか、画素数、ファイルサイズの順に比較します。その他の添付ファイルはサイズが大きい方を優先します。同じ条件の場合は移動先のファイルを保持します。",
-      "keep_all": "内容が異なる場合は連番を付けます。内容が完全に一致すると確認できた添付ファイルは1つだけ残します。"
-    },
-    "reasonCount": "{{reason}}（{{value}}）",
-    "collisionHint": "両方の曲を保持しました。重複検索で同じ録音かどうかを確認できます。",
-    "findDuplicatesHere": "この移動先フォルダーで重複を検索…",
-    "partialHint": "処理済みの曲は移動先に残ります。未完了の項目は下のパスと詳細を確認してください。",
-    "attachments": "添付ファイル",
-    "attachmentSource": "移動元のパス",
-    "attachmentTarget": "移動先のパス",
-    "attachmentAction": {
-      "moved": "移動済み",
-      "renamed": "名前を変更して保持",
-      "kept_target": "移動先を保持し、移動元のコピーを削除",
-      "replaced_target": "置き換えて以前の移動先ファイルを削除",
-      "deduplicated": "同一のコピーを削除",
-      "updated": "更新済み",
-      "retained": "元の場所に保持",
-      "failed": "失敗"
-    }
   }
 }

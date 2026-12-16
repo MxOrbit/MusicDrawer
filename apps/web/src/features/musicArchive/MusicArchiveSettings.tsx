@@ -92,15 +92,14 @@ function RuleSettings({ rule, scope }: { rule: Paths | AlbumPaths; scope: string
   );
 }
 
-export function MusicArchiveSettings({ options, sourceDirectory, discovery }: {
+export function MusicArchiveSettings({ options, sourceDirectory }: {
   options: MusicArchiveOptions;
   sourceDirectory?: string;
-  discovery: boolean;
 }) {
   const { t } = useTranslation();
   const form = toMusicArchiveForm(options);
   const { albums, tracks } = form;
-  const mode = discovery ? 'database' : form.mode;
+  const mode = form.mode;
   const includesExtras = sourceDirectory !== undefined && mode === 'scan' && form.includeTargetExtras
     && archiveTargets(form, sourceDirectory).length > 0;
   return (

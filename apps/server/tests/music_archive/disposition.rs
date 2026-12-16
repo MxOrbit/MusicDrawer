@@ -1,12 +1,13 @@
 use std::{
     fs,
     os::unix::fs::{MetadataExt, symlink},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use anyhow::Result;
 use axum::http::StatusCode;
 use musicdrawer::domain::{
+    diagnostics::{AttachmentAction, JobFileDetails},
     inventory::FileAvailability,
     jobs::{ItemStatus, Job, JobStatus},
     stats::WorkWaitReason,
@@ -17,6 +18,7 @@ use sqlx::SqlitePool;
 use super::{
     archive,
     fixture::{Console, Library, until},
+    incremental::{assert_ignored, automated_archive},
     library,
     media::{FIRST, Song},
     moved, result, selected,
@@ -64,6 +66,116 @@ fn link_rules(destination: &str) -> Value {
             "lookup_release_date": false,
         },
     })
+}
+
+#[tokio::test]
+async fn automated_disposition_leaves_the_loser_and_its_protected_managed_lyric() -> Result<()> {
+    for (disposition, destination, loser_path) in [
+        ("delete", None, "Inbox/B/Song.wav"),
+        ("move_to_directory", Some("Retained"), "Inbox/B/Song.wav"),
+        ("standard_path", None, "Albums/Record/Song.wav"),
+    ] {
+        let lib = library()?;
+        fs::create_dir(lib.root.join("Protected"))?;
+        fs::create_dir(lib.root.join("Retained"))?;
+        let loser = candidate("Song").write(&lib, loser_path)?;
+        let winner = candidate("Song").write(&lib, "Inbox/A/Song.wav")?;
+        let lyric = b"[00:01.00]Synthetic lyric";
+        fs::write(lib.root.join(loser_path).with_extension("lrc"), lyric)?;
+        fs::write(lib.root.join("Inbox/A/Song.lrc"), lyric)?;
+        let app = lib.start().await?;
+        app.scan(if disposition == "standard_path" {
+            ""
+        } else {
+            "Inbox"
+        })
+        .await?;
+        let loser_id = app.file(loser_path).await?.id;
+        app.run(selected(
+            std::slice::from_ref(&loser_id),
+            link_rules("Protected"),
+        ))
+        .await?;
+        let alias = "Protected/Record/Song.lrc";
+        let before = fs::symlink_metadata(lib.root.join(alias))?.ino();
+        let pool = database(&lib).await?;
+        let run = automated_archive(
+            &app,
+            "full",
+            rules(Some("Albums"), disposition, destination),
+            &[alias],
+        )
+        .await?;
+        let run = app.finished(&run, JobStatus::Completed).await?;
+        let rows = app.rows(&run).await?;
+        assert_ignored(&app, &run, result(&rows, loser_path)?, loser_path, alias).await?;
+        let target = moved(&rows, "Inbox/A/Song.wav")?;
+        winner.check(&lib, target)?;
+        assert_ne!(target, loser_path);
+        loser.check(&lib, loser_path)?;
+        assert_eq!(fs::symlink_metadata(lib.root.join(alias))?.ino(), before);
+        assert_eq!(fs::read(lib.root.join(alias))?, lyric);
+        let registered: String =
+            sqlx::query_scalar("SELECT target_path FROM managed_links WHERE link_path = ?")
+                .bind(alias)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(registered, loser_path.replace(".wav", ".lrc"));
+        assert_eq!(app.file(loser_path).await?.id, loser_id);
+        assert_eq!(fs::read_dir(lib.root.join("Retained"))?.count(), 0);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn automated_move_retains_an_attachment_with_a_protected_managed_link() -> Result<()> {
+    let lib = library()?;
+    fs::create_dir(lib.root.join("Protected"))?;
+    let track = "Inbox/Record/Song.wav";
+    let source = "Inbox/Record/Booklet.pdf";
+    let alias = "Protected/Record/Booklet.pdf";
+    let original = candidate("Song").write(&lib, track)?;
+    fs::write(lib.root.join(source), b"Synthetic booklet")?;
+    let app = lib.start().await?;
+    app.run(archive("Inbox", link_rules("Protected"))).await?;
+    let pool = database(&lib).await?;
+    let saved: String = sqlx::query_scalar("SELECT receipt FROM managed_links WHERE link_path = ?")
+        .bind(alias)
+        .fetch_one(&pool)
+        .await?;
+    let run =
+        automated_archive(&app, "full", rules(Some("Albums"), "keep", None), &[alias]).await?;
+    let run = app.finished(&run, JobStatus::Completed).await?;
+    let rows = app.rows(&run).await?;
+    original.check(&lib, moved(&rows, track)?)?;
+    assert_eq!(fs::read(lib.root.join(alias))?, b"Synthetic booklet");
+    assert_eq!(fs::read(lib.root.join(source))?, b"Synthetic booklet");
+    assert!(!lib.root.join("Albums/Record/Booklet.pdf").exists());
+    let details: JobFileDetails = app
+        .get(&format!(
+            "/api/jobs/{}/items/{}/details",
+            run.id,
+            result(&rows, track)?.id
+        ))
+        .await?;
+    assert!(
+        details.attachments.iter().any(|attachment| {
+            attachment.source == source
+                && attachment.action == AttachmentAction::Retained
+                && attachment
+                    .message
+                    .as_ref()
+                    .is_some_and(|message| message.contains(alias))
+        }),
+        "{details:?}"
+    );
+    let current: String =
+        sqlx::query_scalar("SELECT receipt FROM managed_links WHERE link_path = ?")
+            .bind(alias)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(saved, current);
+    Ok(())
 }
 
 async fn wait_reconciling(app: &Console, job: &Job, needle: &str) -> Result<()> {
@@ -533,6 +645,7 @@ fn lost_delete_ack_converges_after_foreign_replacements_and_restart() -> Result<
 #[test]
 fn cancellation_between_yield_and_publication_replays_once_after_restart() -> Result<()> {
     let lib = library()?;
+    fs::create_dir(lib.root.join("Aliases"))?;
     let loser = candidate("Song").write(&lib, "Record/Song.wav")?;
     let winner = candidate("Song").write(&lib, "Inbox/A/Song.wav")?;
     let lyric = lib.root.join("Record/Song.lrc");
@@ -542,6 +655,7 @@ fn cancellation_between_yield_and_publication_replays_once_after_restart() -> Re
 
     let job = runtime()?.block_on(async {
         let app = lib.start().await?;
+        app.run(archive("Record", link_rules("Aliases"))).await?;
         let pool = database(&lib).await?;
         sqlx::query(
             r#"CREATE TRIGGER hold_yield_receipt
@@ -584,6 +698,17 @@ fn cancellation_between_yield_and_publication_replays_once_after_restart() -> Re
 
     runtime()?.block_on(async {
         let app = lib.start().await?;
+        until(
+            "startup retargets the published loser's aliases",
+            || async {
+                let audio = fs::read_link(lib.root.join("Aliases/Record/Song.wav"))?;
+                let lyric = fs::read_link(lib.root.join("Aliases/Record/Song.lrc"))?;
+                Ok((audio == Path::new("../../Record/Song (2).wav")
+                    && lyric == Path::new("../../Record/Song (2).lrc"))
+                .then_some(()))
+            },
+        )
+        .await?;
         let _: Job = app
             .post(
                 &format!("/api/jobs/{}/resume", job.id),

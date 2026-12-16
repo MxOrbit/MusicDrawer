@@ -8,7 +8,7 @@ use super::{
 use crate::{
     application::albums::{AlbumDestination, outputs::OutputPath},
     domain::{
-        jobs::JobPhase,
+        jobs::{ItemStatus, JobPhase},
         organization::{
             AlbumRule, ArchiveOutput, ArchiveReleaseTrackError, MusicBranch, MusicTarget,
             ReleaseMode, music_releases,
@@ -336,9 +336,10 @@ impl MusicRun {
             for mut target in others {
                 // A move reserves audio and all lyric names as a unit for
                 // every release, including the optional extra alias.
-                let chosen = match app.output_path(member, mode, &target).await? {
+                let chosen = match app.output_path(job, member, mode, &target).await? {
                     OutputPath::Verified(path) => path,
                     OutputPath::InPlace => continue,
+                    OutputPath::Rejected(item) if item.status == ItemStatus::Skipped => continue,
                     OutputPath::Rejected(item) => {
                         return Err(anyhow::anyhow!(
                             "Unable to plan {:?}: {:?}",

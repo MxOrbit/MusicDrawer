@@ -15,7 +15,7 @@ use crate::{
 };
 use evidence::{Album, Unit, UnitKey};
 
-pub(super) use evidence::{digest, stamp};
+pub(super) use evidence::{digest, stamp, stamp_in_scope};
 
 const AMBIGUOUS: &str = "archive_mapping_ambiguous";
 const UNVERIFIED: &str = "archive_mapping_unverified";
@@ -33,17 +33,28 @@ pub(super) struct Comparison {
     pub stamps: BTreeMap<String, String>,
 }
 
-pub(super) fn compare(
+#[cfg(test)]
+fn compare(
     root: &Path,
     sources: &Inputs,
     targets: &Inputs,
     merge_albums: bool,
 ) -> Result<Comparison> {
+    compare_in_scope(root, sources, targets, merge_albums, &|_| false)
+}
+
+pub(super) fn compare_in_scope(
+    root: &Path,
+    sources: &Inputs,
+    targets: &Inputs,
+    merge_albums: bool,
+    ignored: &dyn Fn(&str) -> bool,
+) -> Result<Comparison> {
     if targets.is_empty() {
         return Ok(Comparison::default());
     }
-    let sources = Observed::read(root, sources)?;
-    let targets = Observed::read(root, targets)?;
+    let sources = Observed::read(root, sources, ignored)?;
+    let targets = Observed::read(root, targets, ignored)?;
     let mut result = Comparison::default();
     for (&path, target) in &targets.tracks {
         let reason = if target.unit.is_some()
@@ -107,6 +118,7 @@ impl Track<'_> {
 struct Observed<'a> {
     tracks: BTreeMap<&'a str, Track<'a>>,
     albums: BTreeMap<&'a str, AlbumTracks<'a>>,
+    ignored: &'a dyn Fn(&str) -> bool,
 }
 
 struct AlbumTracks<'a> {
@@ -115,18 +127,18 @@ struct AlbumTracks<'a> {
 }
 
 impl<'a> Observed<'a> {
-    fn read(root: &Path, inputs: &'a Inputs) -> Result<Self> {
+    fn read(root: &Path, inputs: &'a Inputs, ignored: &'a dyn Fn(&str) -> bool) -> Result<Self> {
         let mut tracks = BTreeMap::new();
         let mut containers = BTreeMap::<&str, Vec<&str>>::new();
         for (path, input) in inputs {
             check_cancelled()?;
-            if input.branch.is_none() {
+            if input.branch.is_none() || ignored(&input.member.path) {
                 continue;
             }
             if input.branch == Some(MusicBranch::Album) {
                 containers.entry(&input.album).or_default().push(path);
             }
-            let unit = available(Unit::read(root, input))?;
+            let unit = available(Unit::read(root, input, ignored))?;
             tracks.insert(path.as_str(), Track { input, unit });
         }
         let mut albums = BTreeMap::new();
@@ -138,10 +150,15 @@ impl<'a> Observed<'a> {
                 members
                     .iter()
                     .map(|path| tracks[path].input.member.path.as_str()),
+                ignored,
             ))?;
             albums.insert(name, AlbumTracks { members, evidence });
         }
-        Ok(Self { tracks, albums })
+        Ok(Self {
+            tracks,
+            albums,
+            ignored,
+        })
     }
 
     fn explicit_discs(&self, album: &AlbumTracks<'_>) -> Option<BTreeSet<u32>> {
@@ -159,7 +176,7 @@ impl<'a> Observed<'a> {
             let Some(unit) = &track.unit else {
                 return Ok(false);
             };
-            if available(unit.verify(root, &track.input.member.path))?.is_none() {
+            if available(unit.verify(root, &track.input.member.path, self.ignored))?.is_none() {
                 return Ok(false);
             }
         }
@@ -354,7 +371,7 @@ fn compare_albums(
                     .evidence
                     .as_ref()
                     .expect("matched album evidence")
-                    .verify(root, name),
+                    .verify(root, name, sources.ignored),
             )
         };
         if !sources.current(root, source.members.iter().copied())?

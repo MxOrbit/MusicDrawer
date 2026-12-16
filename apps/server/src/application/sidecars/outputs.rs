@@ -48,6 +48,10 @@ pub(super) struct Output {
 }
 
 impl Output {
+    pub(super) fn clear_pending(&mut self) {
+        self.pending = None;
+    }
+
     pub(super) fn for_contribution(mode: ArchiveOutput, conflict: OutputConflict) -> Self {
         Self {
             rule: Rule {
@@ -177,6 +181,13 @@ impl Application {
         };
         let directory = self.sidecar_directory(job, source).await?;
         let folder = folder_plan.map_or_else(|| parent(target), |plan| plan.target.as_str());
+        if !self
+            .source_archive_candidate_allowed(job, &directory)
+            .await?
+            || job.automation_ignores(target)
+        {
+            return Ok(());
+        }
         ensure!(
             contains_path(anchor, folder) && contains_path(folder, target),
             "Output outside selected rule"
@@ -184,16 +195,14 @@ impl Application {
         let protected =
             Box::pin(self.finish_before_reuse(job, &directory, folder, parent(target))).await?;
         let key = rule.key(&directory);
-        if self.store.has_job_sidecars(&job.id, &key).await?
-            || !self.source_path_owned(job, &directory).await?
-        {
+        if self.store.has_job_sidecars(&job.id, &key).await? {
             return Ok(());
         }
         let mut layout = self.capture_source_layout(job, &directory).await?;
         let root = self.root.clone();
         let track = source.to_owned();
         let expected = identity.clone();
-        let scope = job.directory.clone();
+        let frozen = job.clone();
         let captured_directory = directory.clone();
         let mut snapshot = spawn_blocking(move || {
             let directory = captured_directory;
@@ -204,7 +213,7 @@ impl Application {
                 &layout.discs,
                 &track,
                 Some((&directory, AttachmentPolicy::KeepAll)),
-                &scope,
+                &frozen,
                 &protected,
             )?;
             if !snapshot.files.is_empty() {
@@ -215,14 +224,13 @@ impl Application {
                         .any(|(path, file)| path == &track && file == &expected),
                     "Source changed while capturing shared files at {track:?}"
                 );
-                snapshot.capture_music(&root, &directory, layout, None)?;
+                snapshot.capture_music(&frozen, &root, &directory, layout, None)?;
             }
             snapshot.cleanup = None;
             anyhow::Ok(snapshot)
         })
         .await??;
         if job.selection.is_some()
-            && job.origin.is_none()
             && let Some(music) = &mut snapshot.music
         {
             let selected = self
@@ -232,7 +240,7 @@ impl Application {
             music.selected = Some(
                 selected
                     .into_values()
-                    .filter(|path| contains_path(&directory, path))
+                    .filter(|path| contains_path(&directory, path) && !job.automation_ignores(path))
                     .collect(),
             );
         }
@@ -372,7 +380,9 @@ impl Application {
                 let rule = work.output.as_ref().context("Missing output policy")?.rule;
                 if job.selection.is_some()
                     || !contains_path(&job.directory, &work.source)
-                    || !self.source_path_owned(job, &work.source).await?
+                    || !self
+                        .source_archive_candidate_allowed(job, &work.source)
+                        .await?
                     || Rule::for_job(job, rule.album) != Some((rule, &work.anchor))
                     || update_cue(job) != work.update_cue
                 {
@@ -395,11 +405,12 @@ impl Application {
             else {
                 continue;
             };
-            let snapshot: Snapshot = serde_json::from_str(&payload)?;
+            let mut snapshot: Snapshot = serde_json::from_str(&payload)?;
             if snapshot.files.is_empty() && snapshot.notices.is_empty() {
                 continue;
             }
             let departures = moves.get(&directory);
+            let excluded_audio = snapshot.separate_excluded_audio(job);
             let mut work = Work {
                 job: job.id.clone(),
                 owners: members
@@ -416,6 +427,7 @@ impl Application {
                     .map(|receipt| (receipt.member.source.clone(), receipt.member.target.clone()))
                     .collect(),
                 proofs: snapshot.audio,
+                excluded_audio,
                 files: snapshot.files,
                 notices: snapshot.notices,
                 cleanup: None,

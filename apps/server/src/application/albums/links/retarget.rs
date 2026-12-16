@@ -72,12 +72,43 @@ impl Application {
         published_only: bool,
         checkpoint: Option<&RetargetState>,
     ) -> Result<Option<RetargetState>> {
+        self.retarget_managed_links_in_scope(
+            source,
+            target,
+            original,
+            current,
+            published_only,
+            checkpoint,
+            |_| false,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::application) async fn retarget_managed_links_in_scope(
+        &self,
+        source: &str,
+        target: &str,
+        original: &FileIdentity,
+        current: &FileIdentity,
+        published_only: bool,
+        checkpoint: Option<&RetargetState>,
+        ignored: impl Fn(&str) -> bool,
+    ) -> Result<Option<RetargetState>> {
+        if ignored(source) || ignored(target) {
+            return Ok(None);
+        }
         if !published_only {
             queue::check_cancelled()?;
         }
         let key = self.inventory_root_key()?;
         if let Some(saved) = checkpoint {
             let previous = &saved.previous;
+            ensure!(
+                !ignored(&previous.link_path),
+                "Cannot retarget managed link {:?} because it is excluded from this folder automation",
+                previous.link_path
+            );
             ensure!(
                 previous.target_path == source,
                 "managed link source changed"
@@ -131,6 +162,7 @@ impl Application {
             }
         }
         for previous in self.store.managed_links(key, source).await? {
+            let protected = ignored(&previous.link_path);
             let root = self.root.clone();
             let row = previous.clone();
             let original = original.clone();
@@ -157,6 +189,12 @@ impl Application {
                     // A legacy version mismatch is insufficient Linux proof.
                     return Ok(None);
                 }
+                ensure!(
+                    !protected || row.target_path == target,
+                    "Cannot retarget managed link {:?} because it is excluded from this folder automation",
+                    row.link_path
+                );
+                // A replacement at the same path only refreshes its receipt.
                 links::prepare_retarget(&root, &receipt, &target, &current).map(Some)
             })
             .await??;
@@ -173,9 +211,10 @@ impl Application {
                     }
                 }
                 Some(Preparation::Conflict(error)) => return Err(error),
-                None => {
+                None if !protected => {
                     self.store.forget_managed_link(key, &previous).await?;
                 }
+                None => {}
             }
         }
         Ok(None)

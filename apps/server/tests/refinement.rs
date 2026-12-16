@@ -584,7 +584,9 @@ async fn rejects_invalid_requests_and_other_refinement_entry_points() -> Result<
         ("/api/jobs", json!({"kind":"refine"}), "invalid_job"),
         (
             "/api/sources",
-            json!({"directory":"Inbox","actions":[{"action":{"kind":"refine"}}]}),
+            json!({"directory":"Inbox","plans":[{"id":"edit","name":"Edit","steps":[{
+                "id":"edit","mode":"whole_directory","task":{"kind":"inline","config":{"kind":"refine"}}
+            }]}]}),
             "invalid_source",
         ),
     ] {
@@ -647,8 +649,10 @@ async fn catalogs_list_configured_services_and_report_unavailable_catalogs() -> 
         ),
         (
             "/api/sources",
-            json!({"directory":"Inbox","actions":[{"enabled":true,
-                "action":{"kind":"tag","tagging":{"catalogs":["discogs"]}}}]}),
+            json!({"directory":"Inbox","plans":[{"id":"tag","name":"Tag","steps":[{
+                "id":"tag","mode":"incremental","task":{"kind":"inline",
+                    "config":{"kind":"tag","tagging":{"catalogs":["discogs"]}}}
+            }]}]}),
         ),
     ] {
         assert_eq!(

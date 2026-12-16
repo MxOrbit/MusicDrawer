@@ -20,9 +20,6 @@ use crate::{
 
 type JobActivity = HashMap<(String, bool), Grace>;
 type BusyFiles = HashMap<String, HashMap<PathBuf, Instant>>;
-type WatchChanges = HashMap<std::path::PathBuf, (Instant, Option<activity::EntryStamp>)>;
-const WATCH_CHANGE_LIMIT: usize = 8192;
-const WATCH_CHANGE_INTERVAL: Duration = Duration::from_secs(15);
 
 #[derive(Debug)]
 struct ObservationError(anyhow::Error);
@@ -43,7 +40,6 @@ impl std::error::Error for ObservationError {
 pub(super) struct Activity {
     waiting: Arc<Mutex<HashMap<String, JobActivity>>>,
     busy: Arc<Mutex<HashMap<String, BusyFiles>>>,
-    watch_changes: Arc<Mutex<WatchChanges>>,
 }
 
 impl Activity {
@@ -187,19 +183,6 @@ impl Activity {
     }
 
     fn record_changes(&self, changes: &[activity::OwnChange]) {
-        {
-            let mut recent = self.watch_changes.lock().expect("watch activity");
-            let now = Instant::now();
-            if recent.len().saturating_add(changes.len()) > WATCH_CHANGE_LIMIT {
-                recent.retain(|_, (time, _)| now.duration_since(*time) <= WATCH_CHANGE_INTERVAL);
-            }
-            if recent.len().saturating_add(changes.len()) > WATCH_CHANGE_LIMIT {
-                recent.clear();
-            }
-            for change in changes.iter().take(WATCH_CHANGE_LIMIT) {
-                recent.insert(change.path.clone(), (now, change.after.clone()));
-            }
-        }
         let mut waiting = self.waiting.lock().expect("activity observations");
         for paths in waiting.values_mut() {
             for state in paths.values_mut() {
@@ -212,27 +195,6 @@ impl Activity {
                 }
             }
         }
-    }
-
-    pub(super) fn is_own_watch_change(
-        &self,
-        path: &str,
-        stamp: &Option<activity::EntryStamp>,
-        at: Instant,
-    ) -> bool {
-        let recorded = self
-            .watch_changes
-            .lock()
-            .expect("watch activity")
-            .get(Path::new(path))
-            .cloned();
-        let Some((recorded_at, expected)) = recorded else {
-            return false;
-        };
-        let age = at
-            .saturating_duration_since(recorded_at)
-            .max(recorded_at.saturating_duration_since(at));
-        age <= WATCH_CHANGE_INTERVAL && stamp == &expected
     }
 
     pub(super) fn forget_path(&self, job: &str, path: &str, album: bool) {

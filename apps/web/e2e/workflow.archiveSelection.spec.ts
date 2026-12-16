@@ -1,12 +1,13 @@
 import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
+import type { Job, Source } from '../src/api/types';
 import {
   expectJobCounts, expectReasonCounts, fileBrowser, fileRow, inspector, openJob, openLibrary, openRunPanel, startSelectionAction,
   submitAction,
 } from './support/console.ts';
 import { wavFile } from './support/fixture.ts';
 import { allItems, musicPath, pathExists } from './support/jobs.ts';
-import { text, useLocale } from './support/text.ts';
+import { folderText, text, useLocale } from './support/text.ts';
 import { archiveRule, chooseArchiveDestination, labelIsWhole, openArchiveSection } from './support/ui.ts';
 
 const selectionLabel = (key: string) => text(`musicArchive.selection.${key}`);
@@ -234,9 +235,18 @@ test('explains which differences linked output keeps and which candidate was rej
     .toContainText(`/${peer}`);
 });
 
-test('saves strict online album metadata and keeps automation risk visible with the rule closed', async ({ page }) => {
-  const input = 'T05 automation';
+test('runs a saved archive schedule and explains its risks in the collapsed German plan editor', async ({ page, request }) => {
+  const input = 'T10 archive intake';
+  const output = 'T10 archive output';
+  const kept = `${input}/winner.wav`;
+  const removed = `${input}/older.wav`;
+  const bytes = wavFile({ artist: 'Artist', title: 'T10 scheduled track' }, 3000);
   mkdirSync(musicPath(input));
+  mkdirSync(musicPath(output));
+  for (const path of [kept, removed]) writeFileSync(musicPath(path), bytes);
+  utimesSync(musicPath(kept), new Date('2021-01-01'), new Date('2021-01-01'));
+  utimesSync(musicPath(removed), new Date('2020-01-01'), new Date('2020-01-01'));
+
   await page.setViewportSize({ width: 1024, height: 870 });
   await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
   await page.goto('/automation');
@@ -246,16 +256,35 @@ test('saves strict online album metadata and keeps automation risk visible with 
   try {
     const title = text('folderAutomation.addTitle');
     await page.getByRole('button', { name: title, exact: true }).click();
-    const dialog = page.getByRole('dialog', { name: title, exact: true });
-    await dialog.getByRole('button', { name: text('newJob.browse'), exact: true }).click();
+    const folderEditor = page.getByRole('dialog', { name: title, exact: true });
+    await folderEditor.getByRole('button', { name: text('newJob.browse'), exact: true }).click();
     const picker = page.getByRole('dialog', { name: text('directoryPicker.title'), exact: true });
     await picker.getByRole('button', { name: text('directoryPicker.openFolder', { name: input }), exact: true }).click();
     await picker.getByRole('button', { name: text('directoryPicker.selectNamed', { name: input }), exact: true }).click();
+    await folderEditor.getByLabel(text('folderAutomation.grace'), { exact: true }).fill('0');
+    const [created] = await Promise.all([
+      page.waitForResponse((response) => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/sources'),
+      folderEditor.getByRole('button', { name: text('folderAutomation.save'), exact: true }).click(),
+    ]);
+    expect(created.status(), await created.text()).toBe(201);
+    const source = await created.json() as Source;
+    await expect(folderEditor).toBeHidden();
 
-    const rule = dialog.getByRole('button', { name: `${text('musicArchive.title')} ${text('sources.scheduleNone')}`, exact: true });
-    await rule.click();
-    const albums = archiveRule(dialog, 'albums');
-    const tracks = archiveRule(dialog, 'tracks');
+    const card = page.getByRole('listitem').filter({
+      has: page.getByRole('heading', { name: folderText(input), exact: true }),
+    });
+    const name = 'Monatliche Musikarchivierung mit Abgleich von Albumdaten und dauerhafter Bereinigung doppelter Titel';
+    await card.getByRole('button', { name: text('plans.add'), exact: true }).click();
+    const editor = page.getByRole('dialog', { name: text('plans.add'), exact: true });
+    await editor.getByRole('textbox', { name: text('plans.name'), exact: true }).fill(name);
+    await editor.getByRole('button', { name: text('plans.addStep'), exact: true }).click();
+    await editor.getByRole('menuitem', { name: text('jobKind.archive_music'), exact: true }).click();
+    await editor.getByRole('button', { name: text('plans.removeStep', { position: 1 }), exact: true }).click();
+    const stepLabel = text('plans.stepPosition', { position: 1, task: text('jobKind.archive_music') });
+    const step = editor.getByRole('button', { name: stepLabel, exact: true });
+    await expect(step).toHaveAttribute('aria-expanded', 'true');
+    const albums = archiveRule(editor, 'albums');
+    const tracks = archiveRule(editor, 'tracks');
     await openArchiveSection(albums, 'online');
     const online = albums.getByRole('checkbox', { name: text('archiveAlbums.lookupReleaseDate'), exact: true });
     const relaxed = albums.getByText(text('tagging.matchModes.relaxed'), { exact: true });
@@ -275,29 +304,71 @@ test('saves strict online album metadata and keeps automation risk visible with 
     await expect(preferOnline).toHaveCount(0);
     await online.check();
     await preferOnline.check();
+    await chooseArchiveDestination(tracks, page, output);
+    await tracks.getByLabel(text('musicArchive.folder'), { exact: true }).selectOption('{artist}');
     await tracks.getByRole('radio', { name: selectionLabel('strategy.best'), exact: true }).check();
     await tracks.getByRole('radio', { name: selectionLabel('disposition.delete'), exact: true }).check();
-    await rule.click();
-    const warning = dialog.getByRole('note', { name: text('automaticDecision.warning'), exact: true });
+    await step.click();
+    await expect(step).toHaveAttribute('aria-expanded', 'false');
+    const warning = editor.getByRole('note', { name: text('automaticDecision.warning'), exact: true });
     await expect(warning).toHaveCount(1);
     await expect(warning).toContainText(selectionLabel('risk.unify'));
     await expect(warning).toContainText(selectionLabel('risk.delete'));
     await expect(warning).toBeInViewport({ ratio: 0.99 });
 
+    await editor.getByRole('button', { name: text('plans.addSchedule'), exact: true }).click();
+    const timezone = 'Europe/Berlin';
+    const hour = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: timezone })
+      .format(Date.now() + 3 * 60 * 60 * 1000);
+    const expression = `0 ${Number(hour)} 1 * *`;
+    await editor.getByLabel(text('schedules.frequency'), { exact: true }).selectOption('cron');
+    await editor.getByLabel(text('schedules.timezone'), { exact: true }).fill(timezone);
+    await editor.getByLabel(text('schedules.expression'), { exact: true }).fill(expression);
+    const modeLabel = text('plans.overrideLabel', { position: 1, task: text('jobKind.archive_music') });
+    await editor.getByLabel(modeLabel, { exact: true }).selectOption('scan');
+    const save = editor.getByRole('button', { name: text('plans.save'), exact: true });
+    await expect(save).toBeInViewport({ ratio: 0.99 });
     const [saved] = await Promise.all([
-      page.waitForResponse((response) => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/sources'),
-      dialog.getByRole('button', { name: text('folderAutomation.save'), exact: true }).click(),
+      page.waitForResponse((response) => response.request().method() === 'PUT' && new URL(response.url()).pathname === `/api/sources/${source.id}`),
+      save.click(),
     ]);
-    expect(saved.ok()).toBe(true);
-    expect(saved.request().postDataJSON().actions).toContainEqual(expect.objectContaining({
-      action: { kind: 'archive_music', archive_music: expect.objectContaining({
-        albums: expect.objectContaining({
-          unify_album_metadata: true, album_metadata_preference: 'online', match_mode: 'strict',
-          unit_selection: { strategy: 'merge', disposition: 'keep' },
-        }),
-        tracks: expect.objectContaining({ unit_selection: { strategy: 'best', disposition: 'delete' } }),
-      }) },
-    }));
+    expect(saved.ok(), await saved.text()).toBe(true);
+    await expect(editor).toBeHidden();
+    const savedSource = await saved.json() as Source;
+    const [plan] = savedSource.config.plans!;
+    const [trigger] = plan!.triggers!;
+    const archiveOptions = {
+      albums: {
+        unify_album_metadata: true, album_metadata_preference: 'online', match_mode: 'strict',
+        unit_selection: { strategy: 'merge', disposition: 'keep' },
+      },
+      tracks: { destination: output, unit_selection: { strategy: 'best', disposition: 'delete' } },
+    };
+    expect(plan).toMatchObject({
+      name,
+      steps: [{ task: { kind: 'inline', config: { kind: 'archive_music', archive_music: archiveOptions } }, mode: 'database' }],
+      triggers: [{ schedule: { kind: 'cron', timezone, expression }, overrides: [{ step_id: plan!.steps[0]!.id, mode: 'scan' }] }],
+    });
+
+    await expect(card.getByRole('heading', { name, exact: true })).toBeVisible();
+    await card.getByRole('link', { name: text('plans.edit'), exact: true }).click();
+    const reopened = page.getByRole('dialog', { name: text('plans.edit'), exact: true });
+    await expect(reopened.getByRole('note', { name: text('automaticDecision.warning'), exact: true }))
+      .toContainText(selectionLabel('risk.delete'));
+    await expect(reopened.getByLabel(text('schedules.expression'), { exact: true })).toHaveValue(expression);
+    const [started] = await Promise.all([
+      page.waitForResponse((response) => response.request().method() === 'POST'
+        && new URL(response.url()).pathname === `/api/sources/${source.id}/plans/${plan!.id}/triggers/${trigger!.id}/run`),
+      reopened.getByRole('button', { name: text('sources.runNow'), exact: true }).click(),
+    ]);
+    expect(started.status(), await started.text()).toBe(202);
+    const job = await started.json() as Job;
+    expect(job).toMatchObject({ kind: 'archive_music', origin: { trigger: 'manual', mode: 'scan' }, archive_music: { mode: 'scan', ...archiveOptions } });
+    await expect(page).toHaveURL(`/jobs/${job.id}`);
+    await expectJobCounts(request, job.id, { updated: 2, skipped: 0, failed: 0 });
+    await expectReasonCounts(request, job.id, { archive_copy_deleted: 1 });
+    expect(pathExists(removed)).toBe(false);
+    expect(readFileSync(musicPath(`${output}/Artist/winner.wav`))).toEqual(bytes);
   } finally {
     useLocale('en');
   }

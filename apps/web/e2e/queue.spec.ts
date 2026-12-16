@@ -8,7 +8,11 @@ for (const layout of ['desktop', 'mobile'] as const) {
     await page.emulateMedia({ colorScheme: layout === 'desktop' ? 'light' : 'dark' });
     const tag = makeJob({ id: 'tag-wait', kind: 'tag', status: 'running', directory: 'Incoming' });
     const archive = makeJob({ id: 'archive', kind: 'archive_music', status: 'queued', directory: 'Incoming' });
-    const scan = makeJob({ id: 'scan', status: 'queued', directory: 'Albums', trigger_count: 2, trigger: 'automatic' });
+    const scan = makeJob({ id: 'scan', status: 'queued', directory: 'Albums', trigger: 'automatic', origin: {
+      source_id: 'albums', plan_id: 'library', plan_name: 'Album index', trigger_id: 'daily', trigger: 'schedule',
+      step_id: 'scan', mode: 'whole_directory', ignore: [], excluded_directories: [], grace_seconds: 300,
+      schedule: { kind: 'daily', time: '03:00', timezone: 'UTC' },
+    } });
     let released = false;
     let requests = 0;
 
@@ -33,7 +37,7 @@ for (const layout of ['desktop', 'mobile'] as const) {
 
     await page.goto('/jobs/scan');
     const main = page.getByRole('main');
-    await expect(main.getByText(text('queue.combinedTriggers', { count: 2 }))).toBeVisible();
+    await expect(main.getByText('Album index', { exact: true }).first()).toBeVisible();
     await expect(main.getByRole('link', { name: `${text('jobKind.archive_music')} #archive` })).toBeVisible();
     await expect(main.getByRole('link', { name: `${text('jobKind.tag')} #tag-wait` })).toBeVisible();
     await expect(main.getByRole('link', { name: text('directoryPicker.root') })).toHaveAttribute('href', '/?dir=');

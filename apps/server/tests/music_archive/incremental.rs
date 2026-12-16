@@ -1,12 +1,36 @@
-use std::{fs, os::unix::fs::MetadataExt};
+use std::{
+    fs,
+    os::unix::fs::{MetadataExt, symlink},
+    path::Path,
+};
 
 use anyhow::{Context, Result};
-use musicdrawer::domain::jobs::JobStatus;
+use axum::{
+    body::to_bytes,
+    http::{Method, StatusCode},
+};
+use musicdrawer::{
+    domain::{
+        diagnostics::JobFileDetails,
+        inventory::JobFile,
+        jobs::{ItemStatus, Job, JobStatus},
+        sources::Source,
+    },
+    infrastructure::{
+        filesystem::{identity, links},
+        storage::Store,
+    },
+};
+use rustix::fs::{FlockOperation, flock};
 use serde_json::{Value, json};
 
 use super::{
-    archive, library,
+    Console, album_rule, archive,
+    fixture::until,
+    library,
     media::{FIRST, Song},
+    moved,
+    occupants::{archive_plan, archive_step, run_archive_plan},
     result,
 };
 
@@ -22,6 +46,611 @@ fn tracks(destination: &str, mode: &str, output: &str) -> Value {
 
 fn inode(library: &super::Library, path: &str) -> Result<u64> {
     Ok(fs::metadata(library.root.join(path))?.ino())
+}
+
+pub(super) async fn automated_archive(
+    app: &Console,
+    mode: &str,
+    rules: Value,
+    ignore: &[&str],
+) -> Result<Job> {
+    let saved = save_archive_plan(app, mode, rules, ignore).await?;
+    run_archive_plan(app, &saved, "library").await
+}
+
+async fn save_archive_plan(
+    app: &Console,
+    mode: &str,
+    mut rules: Value,
+    ignore: &[&str],
+) -> Result<Source> {
+    // Schedules specify the execution mode on the step.
+    rules
+        .as_object_mut()
+        .context("Archive rule options")?
+        .remove("mode");
+    app.post(
+        "/api/sources",
+        json!({"directory":"Inbox", "grace_seconds":0, "ignore":ignore,
+            "plans":[archive_plan("library", vec![archive_step("archive", mode, rules)])]
+        }),
+        StatusCode::CREATED,
+    )
+    .await
+}
+
+pub(super) async fn assert_ignored(
+    app: &Console,
+    job: &Job,
+    row: &JobFile,
+    retained: &str,
+    excluded: &str,
+) -> Result<()> {
+    assert_eq!(row.result.status, ItemStatus::Skipped, "{row:?}");
+    assert_eq!(
+        row.result.reason.as_deref(),
+        Some("automation_ignored"),
+        "{row:?}"
+    );
+    assert_eq!(row.result.actual_path, retained);
+    let details: JobFileDetails = app
+        .get(&format!("/api/jobs/{}/items/{}/details", job.id, row.id))
+        .await?;
+    assert!(
+        details
+            .file_errors
+            .iter()
+            .any(|error| error.message.contains(excluded)),
+        "expected {excluded:?} in {details:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn automated_move_keeps_audio_and_lyrics_required_by_protected_links() -> Result<()> {
+    let lib = library()?;
+    let app = lib.start().await?;
+    let mut originals = Vec::new();
+    for (stem, title) in [("both", "Both"), ("lyric", "Only"), ("free", "Free")] {
+        let source = format!("Inbox/{stem}.wav");
+        let original = Song::loose(title).write(&lib, &source)?;
+        fs::write(
+            lib.root.join(format!("Inbox/{stem}.lrc")),
+            b"[00:01]Synthetic lyric",
+        )?;
+        originals.push((source, original));
+    }
+    fs::create_dir(lib.root.join("Inbox/Protected"))?;
+    let link = app
+        .run(archive("Inbox", tracks("Inbox/Protected", "full", "link")))
+        .await?;
+    let store = Store::connect(&lib.database).await?;
+    let key = store.root_key(&link.id).await?.context("archive root")?;
+    let mut protected = Vec::new();
+    for alias in ["Both.wav", "Both.lrc", "Only.lrc"] {
+        let alias = format!("Inbox/Protected/{alias}");
+        let row = store
+            .managed_link(&key, &alias)
+            .await?
+            .context("managed dependency")?;
+        let path = lib.root.join(&alias);
+        protected.push((row, fs::symlink_metadata(&path)?.ino(), fs::read(&path)?));
+    }
+    lib.wav("outside.wav", Some("Outside"))?;
+    let stale = lib.root.join("Inbox/Protected/Free.wav");
+    fs::remove_file(&stale)?;
+    symlink("../../outside.wav", &stale)?;
+
+    let run = automated_archive(
+        &app,
+        "full",
+        tracks("Singles", "full", "move"),
+        &[
+            "Protected/Both.*",
+            "Protected/Only.lrc",
+            "Protected/Free.wav",
+        ],
+    )
+    .await?;
+    let run = app.finished(&run, JobStatus::Completed).await?;
+    let rows = app.rows(&run).await?;
+    for (source, alias) in [
+        ("Inbox/both.wav", "Inbox/Protected/Both.wav"),
+        ("Inbox/lyric.wav", "Inbox/Protected/Only.lrc"),
+    ] {
+        assert_ignored(&app, &run, result(&rows, source)?, source, alias).await?;
+    }
+    originals[0].1.check(&lib, &originals[0].0)?;
+    originals[1].1.check(&lib, &originals[1].0)?;
+    assert_eq!(moved(&rows, "Inbox/free.wav")?, "Singles/Free.wav");
+    assert_eq!(fs::read_link(stale)?.to_str(), Some("../../outside.wav"));
+    for (row, inode, bytes) in &protected {
+        let path = lib.root.join(&row.link_path);
+        assert_eq!(fs::symlink_metadata(&path)?.ino(), *inode);
+        assert_eq!(fs::read(&path)?, *bytes);
+        assert_eq!(
+            store.managed_link(&key, &row.link_path).await?.as_ref(),
+            Some(row)
+        );
+    }
+
+    let manual = app
+        .run(archive("Inbox", tracks("Singles", "full", "move")))
+        .await?;
+    let rows = app.rows(&manual).await?;
+    assert_eq!(moved(&rows, "Inbox/both.wav")?, "Singles/Both.wav");
+    assert_eq!(moved(&rows, "Inbox/lyric.wav")?, "Singles/Only.wav");
+    for (row, _, bytes) in protected {
+        let alias = store
+            .managed_link(&key, &row.link_path)
+            .await?
+            .context("retargeted alias")?;
+        assert!(alias.target_path.starts_with("Singles/"));
+        assert!(links::verify(
+            &lib.root,
+            &serde_json::from_str(&alias.receipt)?,
+            &alias.target_path,
+            &identity(&lib.root, &alias.target_path)?
+        )?);
+        assert_eq!(fs::read(lib.root.join(&row.link_path))?, bytes);
+    }
+    Ok(())
+}
+
+#[test]
+fn resumed_automation_rechecks_protected_links_using_frozen_ignore_rules() -> Result<()> {
+    let lib = library()?;
+    let source = "Inbox/raw.wav";
+    let alias = "Inbox/Protected/Song.wav";
+    let lyric = "Inbox/Protected/Song.lrc";
+    let original = Song::loose("Song").write(&lib, source)?;
+    fs::write(lib.root.join("Inbox/raw.lrc"), b"[00:01]Synthetic lyric")?;
+    fs::create_dir(lib.root.join("Inbox/Protected"))?;
+    let runtime = || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+    };
+    let cancelled = runtime()?.block_on(async {
+        let app = lib.start().await?;
+        app.run(archive("Inbox", tracks("Inbox/Protected", "full", "link")))
+            .await?;
+        let writer = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(lib.root.join(source))?;
+        flock(&writer, FlockOperation::NonBlockingLockExclusive)?;
+        let mut saved = save_archive_plan(
+            &app,
+            "full",
+            tracks("Singles", "full", "move"),
+            &["Protected/**"],
+        )
+        .await?;
+        let run = run_archive_plan(&app, &saved, "library").await?;
+        until("protected input waiting for its write lock", || async {
+            Ok((app.stats(&run).await?.file_waiting.count > 0).then_some(()))
+        })
+        .await?;
+        app.cancel(&run).await?;
+        let cancelled = app.finished(&run, JobStatus::Cancelled).await?;
+        assert!(cancelled.can_resume);
+        assert_eq!(cancelled.updated, 0);
+        saved.config.ignore.clear();
+        let response = app
+            .request(
+                Method::PUT,
+                &format!("/api/sources/{}", saved.id),
+                json!({"revision":saved.revision,"config":saved.config}),
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        anyhow::Ok(cancelled)
+    })?;
+    runtime()?.block_on(async {
+        let app = lib.start().await?;
+        let resumed: Job = app
+            .post(
+                &format!("/api/jobs/{}/resume", cancelled.id),
+                Value::Null,
+                StatusCode::ACCEPTED,
+            )
+            .await?;
+        let done = app.finished(&resumed, JobStatus::Completed).await?;
+        let rows = app.rows(&done).await?;
+        assert_ignored(&app, &done, result(&rows, source)?, source, alias).await?;
+        original.check(&lib, source)?;
+        assert_eq!(
+            fs::read(lib.root.join(alias))?,
+            fs::read(lib.root.join(source))?
+        );
+        assert_eq!(fs::read(lib.root.join(lyric))?, b"[00:01]Synthetic lyric");
+        assert_eq!(fs::read_dir(lib.root.join("Singles"))?.count(), 0);
+        Ok(())
+    })
+}
+
+#[tokio::test]
+async fn ignored_cue_keeps_its_referenced_audio_and_allows_unrelated_moves() -> Result<()> {
+    for (directory, reference) in [("Record", "raw.wav"), ("Record/CD1", "CD1/raw.wav")] {
+        let lib = library()?;
+        let app = lib.start().await?;
+        let source = format!("Inbox/{directory}/raw.wav");
+        let track = Song::album("Record", "Song").write(&lib, &source)?;
+        let free = "Inbox/Other/other.wav";
+        Song::album("Other", "Free").write(&lib, free)?;
+        let sheet = "Inbox/Record/disc.cue";
+        let contents =
+            format!("FILE \"{reference}\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n");
+        fs::write(lib.root.join(sheet), &contents)?;
+        let rule = json!({"albums": {"destination":"Albums", "directory_template":"{album}",
+            "filename_template":"{title}", "lookup_release_date":false}});
+        let run = automated_archive(&app, "full", rule.clone(), &["disc.cue"]).await?;
+        let run = app.finished(&run, JobStatus::Completed).await?;
+        let rows = app.rows(&run).await?;
+        assert_ignored(&app, &run, result(&rows, &source)?, &source, sheet).await?;
+        track.check(&lib, &source)?;
+        assert_eq!(fs::read_to_string(lib.root.join(sheet))?, contents);
+        assert_eq!(moved(&rows, free)?, "Albums/Other/Free.wav");
+        assert!(!lib.root.join("Albums/Record").exists());
+        let manual = app.run(archive("Inbox", rule)).await?;
+        let rows = app.rows(&manual).await?;
+        let output = moved(&rows, &source)?;
+        let moved_sheet = std::path::Path::new(output).with_file_name("disc.cue");
+        let updated = fs::read_to_string(lib.root.join(moved_sheet))?;
+        assert!(updated.contains("FILE \"Song.wav\" WAVE"), "{updated:?}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn ignored_cue_destination_keeps_the_source_track_readable() -> Result<()> {
+    for (occupied, excluded) in [
+        (false, "Record/disc.cue"),
+        (true, "Record/disc.cue"),
+        (true, "Record/disc (2).cue"),
+    ] {
+        let lib = library()?;
+        let app = lib.start().await?;
+        let source = "Inbox/Upload/raw.wav";
+        let original = Song::album("Record", "Song").write(&lib, source)?;
+        let sheet = "Inbox/Upload/disc.cue";
+        let original_sheet = b"FILE \"raw.wav\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n";
+        fs::write(lib.root.join(sheet), original_sheet)?;
+        let occupant = lib.root.join("Albums/Record/disc.cue");
+        if occupied {
+            fs::create_dir_all(occupant.parent().context("CUE output parent")?)?;
+            fs::write(&occupant, b"Existing CUE bytes")?;
+        }
+
+        let rule = json!({"albums":{"destination":"Albums","directory_template":"{album}",
+            "filename_template":"{title}","lookup_release_date":false}});
+        let run = automated_archive(&app, "full", rule.clone(), &[excluded]).await?;
+        let run = app.finished(&run, JobStatus::Completed).await?;
+        let rows = app.rows(&run).await?;
+        assert_ignored(
+            &app,
+            &run,
+            result(&rows, source)?,
+            source,
+            &format!("Albums/{excluded}"),
+        )
+        .await?;
+        original.check(&lib, source)?;
+        assert_eq!(fs::read(lib.root.join(sheet))?, original_sheet);
+        assert!(!lib.root.join("Albums/Record/Song.wav").exists());
+        if occupied {
+            assert_eq!(fs::read(&occupant)?, b"Existing CUE bytes");
+        } else {
+            assert!(!occupant.exists());
+        }
+
+        let manual = app.run(archive("Inbox", rule)).await?;
+        assert_eq!(
+            moved(&app.rows(&manual).await?, source)?,
+            "Albums/Record/Song.wav"
+        );
+        let output_sheet = if occupied {
+            occupant.with_file_name("disc (2).cue")
+        } else {
+            occupant
+        };
+        assert!(fs::read_to_string(output_sheet)?.contains("FILE \"Song.wav\" WAVE"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn managed_links_follow_the_original_target_spelling_after_ignores_are_cleared() -> Result<()>
+{
+    for suffix in ["wav", "lrc"] {
+        let lib = library()?;
+        let app = lib.start().await?;
+        let original = Song::loose("Song").write(&lib, "Inbox/Upload/raw.wav")?;
+        fs::write(
+            lib.root.join("Inbox/Upload/raw.lrc"),
+            b"[00:01]Synthetic lyric",
+        )?;
+        fs::create_dir(lib.root.join("Inbox/Protected"))?;
+        let linked = app
+            .run(archive("Inbox", tracks("Inbox/Protected", "full", "link")))
+            .await?;
+        let store = Store::connect(&lib.database).await?;
+        let key = store.root_key(&linked.id).await?.context("archive root")?;
+        let mut aliases = Vec::new();
+        for name in ["Song.wav", "Song.lrc"] {
+            let path = format!("Inbox/Protected/{name}");
+            let alias = lib.root.join(&path);
+            let row = store
+                .managed_link(&key, &path)
+                .await?
+                .context("registered link")?;
+            aliases.push((
+                row,
+                fs::read_link(&alias)?,
+                fs::read(&alias)?,
+                fs::symlink_metadata(alias)?.ino(),
+            ));
+        }
+
+        let source = "Inbox/UPLOAD/RAW.WAV";
+        let insensitive = lib.root.join(source).exists();
+        if insensitive {
+            fs::rename(
+                lib.root.join("Inbox/Upload"),
+                lib.root.join("Inbox/Temporary"),
+            )?;
+            fs::rename(
+                lib.root.join("Inbox/Temporary"),
+                lib.root.join("Inbox/UPLOAD"),
+            )?;
+            for (lower, upper) in [("raw.wav", "RAW.WAV"), ("raw.lrc", "RAW.LRC")] {
+                let dir = lib.root.join("Inbox/UPLOAD");
+                fs::rename(dir.join(lower), dir.join("temp"))?;
+                fs::rename(dir.join("temp"), dir.join(upper))?;
+            }
+        }
+        let different = if insensitive {
+            "Inbox/ＵＰＬＯＡＤ/RAW.WAV"
+        } else {
+            source
+        };
+        let distinct = if lib.root.join(different).exists() {
+            None
+        } else {
+            let draft = Path::new(different).with_file_name("distinct.wav");
+            let original =
+                Song::loose("Distinct").write(&lib, draft.to_str().context("fixture path")?)?;
+            fs::rename(lib.root.join(draft), lib.root.join(different))?;
+            Some(original)
+        };
+        for (row, _, bytes, _) in &aliases {
+            assert_eq!(fs::read(lib.root.join(&row.link_path))?, *bytes);
+        }
+        let mut saved = save_archive_plan(
+            &app,
+            "full",
+            tracks("Singles", "full", "move"),
+            &[&format!("Protected/Song.{suffix}")],
+        )
+        .await?;
+        let run = run_archive_plan(&app, &saved, "library").await?;
+        let run = app.finished(&run, JobStatus::Completed).await?;
+        let rows = app.rows(&run).await?;
+        let (source, audio_target) = if insensitive {
+            (source, "Singles/Song.WAV")
+        } else {
+            ("Inbox/Upload/raw.wav", "Singles/Song.wav")
+        };
+        let alias = format!("Inbox/Protected/Song.{suffix}");
+        assert_ignored(&app, &run, result(&rows, source)?, source, &alias).await?;
+        original.check(&lib, source)?;
+        assert!(!lib.root.join(audio_target).exists());
+        if let Some(distinct) = distinct {
+            assert_eq!(moved(&rows, different)?, "Singles/Distinct.WAV");
+            distinct.check(&lib, "Singles/Distinct.WAV")?;
+        }
+        for (row, text, bytes, inode) in &aliases {
+            let alias = lib.root.join(&row.link_path);
+            assert_eq!(fs::read_link(&alias)?, *text);
+            assert_eq!(fs::symlink_metadata(&alias)?.ino(), *inode);
+            assert_eq!(fs::read(alias)?, *bytes);
+            assert_eq!(
+                store.managed_link(&key, &row.link_path).await?.as_ref(),
+                Some(row)
+            );
+        }
+
+        saved.config.ignore.clear();
+        let response = app
+            .request(
+                Method::PUT,
+                &format!("/api/sources/{}", saved.id),
+                json!({"revision":saved.revision,"config":saved.config}),
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let updated: Source =
+            serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await?)?;
+        let run = run_archive_plan(&app, &updated, "library").await?;
+        let run = app.finished(&run, JobStatus::Completed).await?;
+        assert_eq!(moved(&app.rows(&run).await?, source)?, audio_target);
+        original.check(&lib, audio_target)?;
+        assert!(!lib.root.join(source).exists());
+        for ((old, _, bytes, _), target) in
+            aliases.into_iter().zip([audio_target, "Singles/Song.lrc"])
+        {
+            let alias = lib.root.join(&old.link_path);
+            assert_eq!(fs::read_link(&alias)?, Path::new("../../").join(target));
+            assert_eq!(fs::read(&alias)?, bytes);
+            let row = store
+                .managed_link(&key, &old.link_path)
+                .await?
+                .context("new link receipt")?;
+            assert_eq!(row.target_path, target);
+            assert!(links::verify(
+                &lib.root,
+                &serde_json::from_str(&row.receipt)?,
+                target,
+                &identity(&lib.root, target)?
+            )?);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn automation_reports_the_ignored_lyric_path_for_move_and_copy() -> Result<()> {
+    for (mode, output) in [
+        ("full", "move"),
+        ("scan", "move"),
+        ("database", "move"),
+        ("full", "copy"),
+    ] {
+        for (pattern, excluded) in [
+            ("raw.lrc", "Inbox/raw.lrc"),
+            ("Song.lrc", "Singles/Song.lrc"),
+        ] {
+            let lib = library()?;
+            let app = lib.start().await?;
+            let source = "Inbox/raw.wav";
+            let track = Song::loose("Song").write(&lib, source)?;
+            fs::write(lib.root.join("Inbox/raw.lrc"), b"[00:01]Synthetic lyric")?;
+            if mode == "database" {
+                app.scan("Inbox").await?;
+            }
+            let run =
+                automated_archive(&app, mode, tracks("Singles", mode, output), &[pattern]).await?;
+            let run = app.finished(&run, JobStatus::Completed).await?;
+            assert_ignored(
+                &app,
+                &run,
+                result(&app.rows(&run).await?, source)?,
+                source,
+                excluded,
+            )
+            .await?;
+            track.check(&lib, source)?;
+            assert_eq!(
+                fs::read(lib.root.join("Inbox/raw.lrc"))?,
+                b"[00:01]Synthetic lyric"
+            );
+            assert_eq!(fs::read_dir(lib.root.join("Singles"))?.count(), 0);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn automated_archive_ignores_nested_source_target_and_attachments() -> Result<()> {
+    for mode in ["full", "scan"] {
+        let lib = library()?;
+        let app = lib.start().await?;
+        let source_track = "Inbox/Record/raw.wav";
+        Song::album("Record", "Song").write(&lib, source_track)?;
+        let ignored_source = "Inbox/Record/CD2/untouched.wav";
+        let source = Song::album("Record", "Source guard").write(&lib, ignored_source)?;
+        let ignored_target = "Albums/#recycle/untouched.wav";
+        let target = Song::album("Record", "Target guard").write(&lib, ignored_target)?;
+        let blocked = "Inbox/blocked.wav";
+        let blocked_output = Song::album("Blocked", "Song").write(&lib, blocked)?;
+        let other_source = "Inbox/OtherSource/raw.wav";
+        let nested = Song::album("Nested", "Song").write(&lib, other_source)?;
+        let _: Source = app
+            .post(
+                "/api/sources",
+                json!({"directory":"Inbox/OtherSource","enabled":false}),
+                StatusCode::CREATED,
+            )
+            .await?;
+        fs::create_dir(lib.root.join("Albums/Record"))?;
+        let wanted_booklet = "Inbox/Record/Booklet.pdf";
+        fs::write(lib.root.join(wanted_booklet), b"booklet")?;
+        let source_cover = "Inbox/Record/cover.jpg";
+        let target_cover = "Albums/Record/cover.jpg";
+        fs::write(lib.root.join(source_cover), b"source artwork")?;
+        fs::write(lib.root.join(target_cover), b"target artwork")?;
+        let ignored_empty = "Inbox/Record/Scans/600dpi";
+        fs::create_dir_all(lib.root.join(ignored_empty))?;
+
+        let mut step = archive_step("archive", mode, json!({"albums":album_rule()}));
+        step["include_target_extras"] = json!(mode == "scan");
+        let saved: Source = app
+            .post(
+                "/api/sources",
+                json!({"directory":"Inbox", "grace_seconds":0,
+                    "ignore":["**/#recycle/**","**/CD2/**","**/cover.jpg","600dpi","Blocked/**"],
+                    "plans":[archive_plan("library", vec![step])]
+                }),
+                StatusCode::CREATED,
+            )
+            .await?;
+        let run = run_archive_plan(&app, &saved, "library").await?;
+        let run = app.finished(&run, JobStatus::Completed).await?;
+        let rows = app.rows(&run).await?;
+        assert!(moved(&rows, source_track)?.starts_with("Albums/Record/"));
+        for path in [ignored_source, ignored_target, other_source] {
+            assert!(rows.iter().all(|row| row.result.path != path), "{rows:?}");
+        }
+        source.check(&lib, ignored_source)?;
+        target.check(&lib, ignored_target)?;
+        nested.check(&lib, other_source)?;
+        blocked_output.check(&lib, blocked)?;
+        assert!(!lib.root.join("Albums/Blocked").exists());
+        for (path, expected) in [
+            (source_cover, &b"source artwork"[..]),
+            (target_cover, &b"target artwork"[..]),
+            ("Albums/Record/Booklet.pdf", &b"booklet"[..]),
+            (wanted_booklet, &b"booklet"[..]),
+        ] {
+            let content = fs::read(lib.root.join(path))
+                .with_context(|| format!("Missing {path:?} after {mode} archive with {rows:?}"))?;
+            assert_eq!(content, expected, "{mode} archive changed {path:?}");
+        }
+        assert!(lib.root.join(ignored_empty).is_dir());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn database_archive_progress_is_independent_for_matching_plans() -> Result<()> {
+    let lib = library()?;
+    let app = lib.start().await?;
+    let path = "Inbox/raw.wav";
+    Song::loose("Song").write(&lib, path)?;
+    app.scan("Inbox").await?;
+    let step = archive_step(
+        "archive",
+        "database",
+        json!({"tracks":{
+            "destination":"Singles","directory_template":"","filename_template":"{title}",
+            "output":"copy"
+        }}),
+    );
+    let saved: Source = app
+        .post(
+            "/api/sources",
+            json!({"directory":"Inbox", "grace_seconds":0,"plans":[
+                archive_plan("first", vec![step.clone()]), archive_plan("second", vec![step])
+            ]}),
+            StatusCode::CREATED,
+        )
+        .await?;
+
+    let run = run_archive_plan(&app, &saved, "first").await?;
+    let run = app.finished(&run, JobStatus::Completed).await?;
+    assert_eq!(app.rows(&run).await?.len(), 1);
+    let copied = inode(&lib, "Singles/Song.wav")?;
+
+    let run = run_archive_plan(&app, &saved, "second").await?;
+    let run = app.finished(&run, JobStatus::Completed).await?;
+    result(&app.rows(&run).await?, path)?;
+    assert_eq!(inode(&lib, "Singles/Song.wav")?, copied);
+
+    let rerun = run_archive_plan(&app, &saved, "first").await?;
+    let rerun = app.finished(&rerun, JobStatus::Completed).await?;
+    assert!(app.rows(&rerun).await?.is_empty());
+    Ok(())
 }
 
 #[tokio::test]

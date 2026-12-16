@@ -46,7 +46,8 @@
     "references": "计划引用",
     "noReferences": "没有计划引用此规则。",
     "referencesLoadFailed": "无法加载计划引用。",
-    "referenceLocation": "计划 {{plan}} · 步骤 {{step}}",
+    "referenceLocation": "{{plan}} · 步骤 {{step}}",
+    "referenceLink": "{{plan}} · {{step}}",
     "inUse": "删除前，请先从所有计划步骤中移除此规则。",
     "scanOnly": "仅扫描",
     "rememberMode": "记住此匹配模式",
@@ -81,8 +82,20 @@
     "folderScope": "整个文件夹（含子文件夹）",
     "selectedScope": "仅选中的文件",
     "selectedHint": "同一专辑中的其他曲目会留在原处。",
+    "scopeLabel": "归档范围",
+    "scopeMode": {
+      "full": "全量",
+      "database": "数据库增量",
+      "scan": "扫描增量"
+    },
+    "scopeHelp": {
+      "full": "按当前规则重新规划来源及目标目录中的全部音乐。",
+      "database": "根据音乐库数据库处理已知变化。",
+      "scan": "扫描增量"
+    },
+    "scopeTargets": "目标目录：{{directories}}。",
+    "scopeExtras": "同时整理目标目录中的其他音乐",
     "automationRun": "立即运行 · {{action}}",
-    "automationDiscoveryScope": "发现新文件时始终使用数据库增量。",
     "albums": "按专辑",
     "tracks": "按曲目",
     "albumScope": "带有专辑标签的曲目",
@@ -144,31 +157,6 @@
     "merge": "合并同一发行版本的专辑",
     "separate": "保留各个现有专辑",
     "separateHint": "如果曲目可能属于多张专辑，会留在原处供核对。",
-    "move": "移动文件",
-    "link": "其他专辑使用相对符号链接。播放器需要支持符号链接。",
-    "copy": "其他专辑会得到独立副本。副本占用额外空间，后续编辑只影响各自的副本。",
-    "first": "只有第一张专辑会收录此文件。",
-    "attachments": "整张专辑移动时，共用附件会随专辑移动。只移动部分曲目时会复制共用附件。归属不明的文件会留在原处。",
-    "invalid": "请检查标出的归档设置，再开始归档。",
-    "ambiguous": "无法确定曲目所属专辑。请手动指定专辑，或启用同一发行版本合并。",
-    "keptName": "因缺少标签而保留原文件名",
-    "onlyUnchanged": "所有文件均未变更。默认筛选会隐藏未变更的结果。",
-    "albumExcluded": "已跳过无专辑标签的曲目",
-    "invalidOptions": "请检查归档规则、模板和目标目录。",
-    "scopeLabel": "归档范围",
-    "scopeMode": {
-      "full": "全量",
-      "database": "数据库增量",
-      "scan": "扫描增量"
-    },
-    "scopeHelp": {
-      "full": "按当前规则重新规划来源及目标目录中的全部音乐。",
-      "database": "根据音乐库数据库处理已知变化。",
-      "scan": "扫描增量"
-    },
-    "scopeTargets": "目标目录：{{directories}}。",
-    "scopeExtras": "同时整理目标目录中的其他音乐",
-    "automationRunScope": "手动及定时运行使用「{{mode}}」。",
     "selection": {
       "strategyLabel": "重复曲目处理",
       "strategy": {
@@ -199,6 +187,8 @@
         "online": "优先在线数据库（严格匹配）"
       },
       "useOnline": "使用在线来源获取专辑元数据",
+      "lookupForNamingAndMetadata": "为文件夹命名查找缺失的专辑艺人或发行日期。优先使用在线数据库时，严格匹配到的发行版也可为输出提供专辑标签。",
+      "lookupForMetadata": "优先使用在线数据库时，严格匹配到的发行版可以为输出提供专辑标签。",
       "strictOnline": "在线专辑元数据须按来源顺序严格核验发行版本。",
       "risk": {
         "choose": "转码可能影响质量判断，导致系统选错副本。",
@@ -206,19 +196,13 @@
         "link": "链接可能指向错误的来源录音。",
         "unify": "统一专辑元数据可能覆盖已有专辑标签和封面。",
         "delete": "发布并核验最佳副本后，MusicDrawer 会永久删除其他已核验的副本、仅由这些副本使用的歌词文件及已核验的受管链接。"
-      },
-      "lookupForNamingAndMetadata": "为文件夹命名查找缺失的专辑艺人或发行日期。优先使用在线数据库时，严格匹配到的发行版也可为输出提供专辑标签。",
-      "lookupForMetadata": "优先使用在线数据库时，严格匹配到的发行版可以为输出提供专辑标签。"
+      }
     },
     "comparison": {
       "title": "曲目比较",
       "winner": "选中的音频来源",
       "quality": "入选依据",
       "candidates": "其他已核验的副本",
-      "contributions": "采用的标签和附件",
-      "albumLookup": "每次查询针对整张专辑。曲目比较会显示输出实际采用了哪些内容。",
-      "fingerprintFallback": "部分副本无法获取音频指纹，仅检查文件内容或解码后的音频是否完全相同。",
-      "review": "查看其他副本",
       "rejected": "未通过比较的候选",
       "rejectedReason": {
         "unverified_release": "发行版无法核验",
@@ -234,8 +218,23 @@
         "lyrics": "歌词差异",
         "cover": "封面差异"
       },
-      "detailsUnavailable": "详细信息不可用"
-    }
+      "detailsUnavailable": "详细信息不可用",
+      "contributions": "采用的标签和附件",
+      "albumLookup": "每次查询针对整张专辑。曲目比较会显示输出实际采用了哪些内容。",
+      "fingerprintFallback": "部分副本无法获取音频指纹，仅检查文件内容或解码后的音频是否完全相同。",
+      "review": "查看其他副本"
+    },
+    "move": "移动文件",
+    "link": "其他专辑使用相对符号链接。播放器需要支持符号链接。",
+    "copy": "其他专辑会得到独立副本。副本占用额外空间，后续编辑只影响各自的副本。",
+    "first": "只有第一张专辑会收录此文件。",
+    "attachments": "整张专辑移动时，共用附件会随专辑移动。只移动部分曲目时会复制共用附件。归属不明的文件会留在原处。",
+    "invalid": "请检查标出的归档设置，再开始归档。",
+    "ambiguous": "无法确定曲目所属专辑。请手动指定专辑，或启用同一发行版本合并。",
+    "keptName": "因缺少标签而保留原文件名",
+    "onlyUnchanged": "所有文件均未变更。默认筛选会隐藏未变更的结果。",
+    "albumExcluded": "已跳过无专辑标签的曲目",
+    "invalidOptions": "请检查归档规则、模板和目标目录。"
   },
   "cleanup": {
     "scanCategories": "扫描类别",
@@ -389,12 +388,12 @@
     }
   },
   "jobKind": {
-    "library_delete": "删除音乐",
-    "cleanup_scan": "音乐库清理",
     "scan": "扫描音乐库",
     "find_duplicates": "查找重复音频",
     "tag": "补全标签",
     "archive_music": "音乐归档",
+    "cleanup_scan": "音乐库清理",
+    "library_delete": "删除音乐",
     "refine": "手动编辑标签",
     "workflow": "工作流"
   },
@@ -406,7 +405,6 @@
     "partially_failed": "部分失败",
     "failed": "失败",
     "cancelled": "已取消",
-    "waiting_for_writes": "正在收集变更",
     "interrupted": "已中断"
   },
   "itemStatus": {
@@ -421,10 +419,26 @@
     "cleanup_scan_failed": "清理扫描未能完成",
     "workflow_step_interrupted": "某个步骤已中断。",
     "recovery_unavailable": "无法安全恢复此任务。",
+    "archive_mapping_ambiguous": "有多个可能的归档匹配",
+    "archive_mapping_unverified": "无法核验归档匹配",
+    "archive_mapping_different": "归档候选内容不同",
+    "archive_already_mapped": "已匹配归档音乐",
+    "archive_unknown_target": "目标目录中有尚未确认对应关系的音乐",
+    "automation_ignored": "自动化忽略规则保护了关联文件或路径",
     "archive_peer_changed": "用于确认此曲目属于同一发行版本的依据已变更，文件已留在原处。",
     "album_assignment_ambiguous": "无法确定曲目所属专辑。请手动指定专辑，或启用同一发行版本合并。",
     "filename_preserved": "因缺少标签而保留原文件名",
+    "archive_other_copy": "其他副本保留原位",
+    "archive_copy_moved": "已移动其他副本",
+    "archive_copy_deleted": "已永久删除其他副本",
+    "archive_selection_changed": "副本在比较后发生变化",
+    "archive_fingerprint_unavailable": "音频指纹不可用",
+    "archive_disposition_directory": "其他副本的文件夹与本次归档冲突",
+    "archive_units_combined": "已合并曲目内容",
     "non_album_track_excluded": "已跳过无专辑标签的曲目",
+    "tags_already_complete": "所选标签已经齐全",
+    "fields_filled_by_previous_sources": "前面的来源已补齐所选字段",
+    "musicbrainz_fields_only": "剩余字段只能从 MusicBrainz 获取",
     "missing_tags": "缺少标签",
     "destination_exists": "目标位置已存在同名文件或文件夹",
     "cross_device": "目标位置在另一个文件系统上",
@@ -434,8 +448,8 @@
     "lyrics_unverified": "歌词或字幕无法确认，已保留原内容。",
     "source_changed": "文件校验未通过",
     "source_file_changed": "无法确认原文件",
-    "file_busy_timeout": "等待文件解除占用超时，已跳过",
     "file_busy": "文件正忙",
+    "file_busy_timeout": "等待文件解除占用超时，已跳过",
     "source_missing": "文件在任务运行期间消失",
     "invalid_filename": "模板生成了无效的文件名",
     "invalid_path": "路径无效",
@@ -462,6 +476,7 @@
     "archive_conflict": "归档冲突",
     "archive_incomplete": "归档未完成",
     "album_metadata_ambiguous": "无法根据标签确定专辑信息",
+    "directory_unavailable": "此文件夹不可用。",
     "album_link_conflict": "专辑链接路径已被占用",
     "album_link_failed": "无法创建专辑链接",
     "album_link_pending": "链接更新中断，将重试",
@@ -470,6 +485,11 @@
     "album_copy_failed": "无法创建专辑副本",
     "album_disambiguated": "已调整专辑目录名",
     "album_joined": "已加入现有专辑",
+    "album_merged": "已合并到现有专辑",
+    "album_collision_kept": "已保留同名曲目",
+    "album_partial": "专辑部分归档",
+    "album_attachments_recovered": "已恢复剩余专辑附件",
+    "album_attachment_failed": "无法处理专辑附件",
     "album_dependency_cycle": "专辑移动互相依赖，已跳过",
     "album_archive_conflict": "专辑归档冲突",
     "refinement_changed": "文件在编辑器中打开后发生了变化",
@@ -478,39 +498,18 @@
     "fingerprint_unavailable_for_file": "此文件没有可用的音频指纹",
     "duplicate_link_skipped": "已跳过链接",
     "unknown": "其他原因（{{code}}）",
-    "tags_already_complete": "所选标签已经齐全",
-    "fields_filled_by_previous_sources": "前面的来源已补齐所选字段",
-    "musicbrainz_fields_only": "剩余字段只能从 MusicBrainz 获取",
-    "directory_unavailable": "此文件夹不可用。",
-    "album_merged": "已合并到现有专辑",
-    "album_collision_kept": "已保留同名曲目",
-    "album_partial": "专辑部分归档",
-    "album_attachments_recovered": "已恢复剩余专辑附件",
-    "album_attachment_failed": "无法处理专辑附件",
     "album_info_complete": "本地专辑信息已满足文件夹模板要求",
-    "album_lookup_disabled": "已关闭在线专辑查询",
-    "archive_mapping_ambiguous": "有多个可能的归档匹配",
-    "archive_mapping_unverified": "无法核验归档匹配",
-    "archive_mapping_different": "归档候选内容不同",
-    "archive_already_mapped": "已匹配归档音乐",
-    "archive_unknown_target": "目标目录中有尚未确认对应关系的音乐",
-    "archive_other_copy": "其他副本保留原位",
-    "archive_copy_moved": "已移动其他副本",
-    "archive_copy_deleted": "已永久删除其他副本",
-    "archive_selection_changed": "副本在比较后发生变化",
-    "archive_fingerprint_unavailable": "音频指纹不可用",
-    "archive_disposition_directory": "其他副本的文件夹与本次归档冲突",
-    "archive_units_combined": "已合并曲目内容"
+    "album_lookup_disabled": "已关闭在线专辑查询"
   },
   "errors": {
     "library_delete_changed": "生成预览时文件发生了变化。请重试。",
     "library_delete_unavailable": "此选区已无法删除。",
+    "cleanup_candidate_changed": "该项目在扫描后已变化或消失。请重新扫描以查看当前结果。",
+    "cleanup_candidate_not_found": "该项目已不在扫描结果中。",
+    "cleanup_preview_unavailable": "无法预览此项目。",
     "invalid_cleanup_query": "清理请求无效。",
     "cleanup_selection_unavailable": "部分所选项目已无法清理，或正在由其他清理操作处理。请查看结果，或重新完整扫描以获取最新候选项。",
     "cleanup_operation_not_found": "此清理操作不可用。",
-    "cleanup_preview_unavailable": "无法预览此项目。",
-    "cleanup_candidate_not_found": "该项目已不在扫描结果中。",
-    "cleanup_candidate_changed": "该项目在扫描后已变化或消失。请重新扫描以查看当前结果。",
     "directory_unavailable": "此文件夹不可用。",
     "invalid_template": "文件夹或文件名模板无效。",
     "invalid_page_size": "每页条数无效。",
@@ -523,6 +522,7 @@
     "invalid_job": "任务选项无效。",
     "invalid_rule": "请检查规则名称和任务设置。",
     "rule_changed": "此规则已更改或删除，请重新加载以查看最新版本。",
+    "rule_directory_conflict": "其他副本的存放目录包含使用此规则的来源目录。请选择其他目录。",
     "rule_not_found": "此规则已不存在。",
     "rule_in_use": "删除此规则前，请先移除所有计划引用。",
     "invalid_source": "音乐来源设置无效。",
@@ -546,7 +546,6 @@
     "unknown": "请求被拒绝（{{code}}）。",
     "invalid_tagging_options": "请至少选择一个元数据来源和一个字段，并移除重复选项。",
     "source_directory_in_use": "此目录已配置自动化。",
-    "source_action_unavailable": "请先保存此任务的设置。",
     "job_already_finished": "这项任务已结束。",
     "cancel_preview_changed": "取消操作的影响已发生变化。"
   },
@@ -561,17 +560,17 @@
   },
   "newJob": {
     "kindDescription": {
-      "cleanup_scan": "查找此目录及其子目录中需要查看的项目。扫描为只读操作。",
       "find_duplicates": "在所选文件夹及其子文件夹中查找同一录音的多个副本。扫描不会删除文件，完成后可逐组检查并选择要删除的文件。",
       "scan": "读取所选文件夹及其子文件夹中音频文件的现有标签、封面和歌词，不会修改文件。",
+      "cleanup_scan": "查找此目录及其子目录中需要查看的项目。扫描为只读操作。",
       "tag": "在线查找所选文件夹及其子文件夹中每个音频文件的标签，并写入匹配结果。默认只补全缺失的标签。"
     },
     "directory": "文件夹",
     "sourceDirectory": "来源文件夹",
     "browse": "浏览…",
     "submit": {
-      "cleanup_scan": "扫描",
       "scan": "开始扫描",
+      "cleanup_scan": "扫描",
       "find_duplicates": "开始查重",
       "tag": "开始补全标签"
     },
@@ -598,42 +597,131 @@
     "openFolder": "打开 {{name}}"
   },
   "origin": {
-    "detail": "音乐来源 {{source}} · {{trigger}}",
+    "detail": "{{plan}} · {{trigger}} · {{source}}",
     "trigger": {
       "manual": "手动运行",
-      "watch": "文件夹监视",
-      "schedule": "每日定时",
-      "discovery": "扫描发现"
+      "schedule": "定时运行"
     }
   },
   "sources": {
-    "loadFailed": "无法加载音乐来源。",
+    "loadFailed": "无法加载自动化目录。",
     "retry": "重试",
-    "fact": {
-      "action": "操作"
-    },
-    "watchOn": "正在监视文件变化",
-    "watchOff": "未开启监视",
-    "scheduleNone": "未设置定时运行",
-    "scheduleDaily": "每天 {{time}}（{{timezone}}）",
-    "schedulePaused": "每天 {{time}}（{{timezone}}），已暂停",
-    "runNow": {
-      "scan": "立即扫描"
-    },
-    "runFailed": "无法运行此来源的任务。",
-    "runFailedWithDetail": "无法运行此来源的任务（{{detail}}）。",
-    "edit": "编辑",
-    "deleteFailed": "无法删除来源。",
-    "deleteFailedWithDetail": "无法删除来源（{{detail}}）。",
+    "runNow": "立即运行",
+    "runFailed": "无法将此次运行加入队列。",
+    "savedTriggerOnly": "请先保存计划的所有更改，再立即运行。",
+    "deleteFailed": "无法移除此目录的自动化。",
     "form": {
-      "folderLocked": "创建来源后无法更改文件夹。",
-      "time": "时间",
-      "timeInvalid": "请输入时间，例如 03:30。",
-      "timezone": "时区",
-      "timezoneInvalid": "请选择时区。",
-      "cancel": "取消",
-      "saveFailed": "无法保存来源。",
-      "saveFailedWithDetail": "无法保存来源（{{detail}}）。"
+      "folderLocked": "添加后无法更改目录。",
+      "saveFailed": "无法保存自动化更改。",
+      "conflict": "此目录有更新的设置。你的草稿仍保留在这里。请重新打开编辑器，以从最新保存的设置开始。"
+    },
+    "status": {
+      "enabled": "已启用",
+      "directory": "目录已暂停",
+      "plan": "计划已暂停",
+      "trigger": "触发器已暂停"
+    },
+    "notice": {
+      "affected_one": "{{count, number}} 个受影响的运行将按提交时的设置继续。更改将应用于之后的运行。",
+      "affected_other": "{{count, number}} 个受影响的运行将按提交时的设置继续。更改将应用于之后的运行。",
+      "view": "查看受影响的运行",
+      "viewIndexed": "查看受影响的运行 {{index, number}}"
+    }
+  },
+  "plans": {
+    "risks": {
+      "remove": "可能永久删除",
+      "overwrite": "可能覆盖",
+      "attachments": "同名附件",
+      "verifiedCopies": "其他已核验副本及其专用歌词和受管链接",
+      "trackMetadata": "曲目的标签、封面和歌词",
+      "albumMetadata": "专辑标签和封面",
+      "details": "风险详情"
+    },
+    "add": "添加计划",
+    "edit": "编辑计划",
+    "save": "保存计划",
+    "saved": "计划已保存。",
+    "deleted": "计划已删除。",
+    "delete": "删除计划",
+    "deleteConfirm": "删除“{{name}}”及其定时？",
+    "empty": "此目录中还没有计划。",
+    "name": "计划名称",
+    "nameRequired": "请输入 1 到 128 个字符且不含控制字符的计划名称。",
+    "enabled": "启用计划",
+    "latest": "最近运行 · {{status}}",
+    "noRuns": "尚无运行记录",
+    "missingReference": "引用的目录、计划或步骤已不可用。",
+    "steps": "步骤",
+    "stepsHint": "步骤按此顺序运行。如果某个步骤失败，运行会继续执行下一步。",
+    "addStep": "添加步骤",
+    "stepPosition": "{{position, number}}. {{task}}",
+    "dragStep": "拖动步骤 {{position, number}} 以重新排序",
+    "moveStepUp": "将步骤 {{position, number}} 上移",
+    "moveStepDown": "将步骤 {{position, number}} 下移",
+    "removeStep": "移除步骤 {{position, number}}",
+    "stepRequired": "请至少添加一个步骤。",
+    "independent": "独立配置",
+    "rule": "全局规则引用",
+    "ruleFollowing": "每次将运行加入队列时，此步骤都会使用当前的全局规则。",
+    "ruleMissing": "此规则不可用。请选择其他规则或使用独立设置。",
+    "chooseRule": "选择全局规则",
+    "convert": "转为独立配置",
+    "editOriginal": "编辑全局规则",
+    "invalidStep": "请完成此步骤的任务设置。",
+    "mode": "执行模式",
+    "modes": {
+      "whole_directory": "整个目录",
+      "incremental": "新增或更改的文件",
+      "imported": "之前导入的文件",
+      "full": "完整归档",
+      "database": "数据库增量",
+      "scan": "扫描增量"
+    },
+    "targetExtras": "同时整理目标目录中的其他音乐（仅扫描增量）",
+    "schedules": "定时",
+    "noSchedules": "尚无定时。",
+    "addSchedule": "添加定时",
+    "removeSchedule": "移除定时 {{position, number}}",
+    "schedulePosition": "定时 {{position, number}}",
+    "enableSchedule": "启用定时",
+    "overrides": "步骤模式覆盖",
+    "overrideLabel": "步骤 {{position, number}} 的模式 · {{task}}",
+    "inheritMode": "使用步骤模式 · {{mode}}"
+  },
+  "schedules": {
+    "frequency": "重复",
+    "kinds": {
+      "interval": "固定间隔",
+      "hourly": "每小时",
+      "daily": "每天",
+      "weekly": "每周",
+      "monthly": "每月",
+      "cron": "自定义 Cron"
+    },
+    "timezone": "时区",
+    "timezoneHint": "使用时区，例如 Europe/Berlin 或 UTC。",
+    "time": "时间",
+    "minutes": "间隔分钟数",
+    "minute": "小时中的分钟",
+    "weekdays": "星期",
+    "monthDay": "每月日期",
+    "lastDay": "每月最后一天",
+    "expression": "Cron 表达式",
+    "expressionHint": "使用五个字段，例如 0 3 * * 1-5。",
+    "invalid": "请检查定时值和时区。",
+    "previewing": "正在检查下次运行…",
+    "previewFailed": "无法加载下次运行时间。",
+    "next": "下次运行 {{time}}（{{timezone}}）",
+    "summary": {
+      "interval_one": "每 {{count, number}} 分钟",
+      "interval_other": "每 {{count, number}} 分钟",
+      "hourly": "每小时第 {{minute}} 分钟",
+      "daily": "每天 {{time}}",
+      "weekly": "{{weekdays}} {{time}}",
+      "monthly": "每月 {{day, number}} 日 {{time}}",
+      "lastDay": "每月最后一天 {{time}}",
+      "cron": "Cron {{expression}}"
     }
   },
   "recent": {
@@ -651,6 +739,9 @@
     "archiveFoldersNone": "无，文件直接放入目标文件夹",
     "additionalFolder": "链接文件夹",
     "failureReason": "任务失败",
+    "noCause": "此任务没有记录原因。",
+    "retrying": "最近的错误",
+    "retryingNote": "任务会自动重试未完成的工作。",
     "matching": "匹配",
     "matchingStrict": "仅严格匹配",
     "matchingWeak": "严格匹配和弱匹配",
@@ -662,10 +753,7 @@
     "processedSoFar_one": "已处理 {{count, number}} 个文件",
     "processedSoFar_other": "已处理 {{count, number}} 个文件",
     "resultCount_one": "{{count, number}} 条结果",
-    "resultCount_other": "{{count, number}} 条结果",
-    "noCause": "此任务没有记录原因。",
-    "retrying": "最近的错误",
-    "retryingNote": "任务会自动重试未完成的工作。"
+    "resultCount_other": "{{count, number}} 条结果"
   },
   "files": {
     "loadMore": "加载更多",
@@ -710,15 +798,15 @@
     "findDuplicates": "查找重复项",
     "copyPaths": "复制路径",
     "barLabel": "所选文件的操作",
+    "hidden_one": "{{count, number}} 个被筛选条件隐藏",
     "hidden_other": "{{count, number}} 个被筛选条件隐藏",
+    "unavailable_one": "{{count, number}} 个已不可用",
     "unavailable_other": "{{count, number}} 个已不可用",
     "removeUnavailable": "移除",
     "jobStarted": "已开始{{kind}}",
     "viewJob": "查看",
     "more": "更多",
-    "loadingMatching": "正在查找匹配的文件…",
-    "hidden_one": "{{count, number}} 个被筛选条件隐藏",
-    "unavailable_one": "{{count, number}} 个已不可用"
+    "loadingMatching": "正在查找匹配的文件…"
   },
   "tagging": {
     "matchMode": "匹配模式",
@@ -799,6 +887,39 @@
       "dependency_cycle": "循环中的每个目录都需要等待同一任务中的另一个目录先移动。"
     }
   },
+  "fileOrganization": {
+    "updateCue": "同步更新 CUE 引用",
+    "updateCueHint": "随曲目的移动或改名更新 CUE 引用。关闭后会保留 CUE 原内容，引用可能失效。",
+    "cueOn": "开启",
+    "cueOff": "关闭",
+    "attachmentPolicy": "同名附件策略",
+    "attachmentScope": "适用于封面、册页等可识别的附件。未知文件留在原处，同名 CUE 文件全部保留。",
+    "policy": {
+      "best": "自动择优保留",
+      "keep_all": "全部保留"
+    },
+    "policyHint": {
+      "best": "图片先比较能否打开，再比较像素数和文件大小。其他附件优先保留较大的文件。并列时保留目标文件。",
+      "keep_all": "内容不同时追加序号。经核验内容完全相同的附件只保留一份。"
+    },
+    "reasonCount": "{{reason}}（{{value}}）",
+    "collisionHint": "两首曲目都已保留。可以查找重复音乐，确认是否为同一份录音。",
+    "findDuplicatesHere": "在此目标文件夹查找重复音乐…",
+    "partialHint": "已处理的曲目留在目标文件夹。请查看下方的路径和详情了解未完成的部分。",
+    "attachments": "附件",
+    "attachmentSource": "源路径",
+    "attachmentTarget": "目标路径",
+    "attachmentAction": {
+      "moved": "已移动",
+      "renamed": "已改名保留",
+      "kept_target": "已保留目标并删除源副本",
+      "replaced_target": "已替换并删除原目标",
+      "deduplicated": "已删除相同副本",
+      "updated": "已更新",
+      "retained": "已留在原处",
+      "failed": "失败"
+    }
+  },
   "archiveAlbums": {
     "layoutDescriptions": {
       "artist_album": "每位专辑艺人一个文件夹，旗下专辑各有子文件夹。无法确认专辑艺人时使用 Various Artists。",
@@ -828,7 +949,6 @@
     "directStrictMatches": "仅显示有直接证据的匹配。严格匹配要求文件内容或解码后的音频完全相同。",
     "directMatches": "仅显示有直接证据的匹配。严格匹配要求文件内容或解码后的音频完全相同。弱匹配依据相似指纹，默认不勾选。",
     "fingerprintFallback": "因无法取得指纹而仅做严格匹配的文件数 · {{count, number}}",
-    "scanIncomplete": "扫描提前结束，没有可用的重复组。",
     "recommendationReason": {
       "decodable": "音频可解码",
       "lossless": "无损音频",
@@ -840,6 +960,7 @@
       "stable_order": "质量相同，按固定文件顺序选取"
     },
     "scanRunning": "扫描完成后将显示结果。",
+    "scanIncomplete": "扫描提前结束，没有可用的重复组。",
     "scanFailed": "扫描失败，没有可显示的结果。",
     "loadFailed": "无法加载重复文件分组。",
     "retry": "重试",
@@ -983,56 +1104,31 @@
   },
   "folderAutomation": {
     "addTitle": "添加目录",
-    "editTitle": "编辑目录自动化",
+    "editTitle": "目录设置",
     "folder": "目录",
     "save": "保存设置",
     "empty": "尚未配置任何自动化目录。",
     "allFolders": "所有目录",
-    "scheduleCount": "已启用 {{count, number}} 个定时",
     "disabled": "已禁用",
-    "enable": "启用「{{action}}」",
-    "automaticTriggers": "关闭后暂停自动运行，并保留触发设置。",
-    "watch": "实时监控文件变化",
-    "watchDescription": "仅在启用「扫描音乐库」自动化时，文件变化才会在写入稳定后触发扫描。",
+    "enable": "启用目录自动化",
+    "pauseHint": "暂停会跳过新的触发器。已排队的运行会继续。",
     "grace": "写入宽限期（秒）",
     "graceDescription": "外部写入结束后，等待这段时间再改名或替换文件。默认为 5 分钟。",
     "graceInvalid": "请输入 0 到 {{max, number}} 之间的整数秒数。",
     "graceSummary": "写入宽限期 {{seconds, number}} 秒",
-    "schedule": {
-      "heading": "每日执行时间",
-      "add": "添加时间",
-      "remove": "移除时间",
-      "duplicate": "此时间已在计划中。",
-      "missed": "服务器停机期间错过的任务会跳过。"
-    },
-    "tagScope": {
-      "label": "定时刮削范围",
-      "incremental": "仅新增或变更的文件",
-      "whole_directory": "每次检查整个目录"
-    },
-    "tagOnDiscovery": "扫描发现新文件时立即补全",
-    "tagOnDiscoveryDescription": "手动、定时或文件监控触发的扫描首次发现文件时，会为其写入标签。已导入的文件会跳过。",
-    "organizeOnDiscovery": "扫描发现新文件时执行",
-    "includeExisting": "同时补全已导入的音乐",
-    "includeExistingDescription": "保存时会按此设置提交一个独立的一次性刮削任务。",
-    "duplicatesManualOnly": "自动查重已停用，原设置已保留。请手动发起查重。",
+    "ignore": "忽略的路径",
+    "ignoreHint": "每行一个模式，相对于此目录。此目录的所有运行都会跳过匹配的路径。",
     "scope": {
       "parentPreview": "保存后，{{folder}} 将使用本页规则。{{parent}} 的自动化将跳过此目录。",
       "parent": "独立于上级目录",
       "childrenPreview": "保存后，这些子目录会保留自己的规则。",
       "children": "单独管理的子目录",
-      "standalonePreview": "本页规则将应用于此目录及未单独配置的子目录。"
+      "standalonePreview": "这些设置适用于此目录及没有自身自动化的子目录。"
     },
-    "backfillPending": "设置已保存，正在提交一次性刮削任务…",
-    "backfillFailed": "设置已保存，但无法提交一次性刮削任务。",
-    "backfillFailedWithDetail": "设置已保存，但无法提交一次性刮削任务（{{detail}}）。",
-    "remove": "移除",
     "removeTitle": "移除目录自动化",
-    "removeConfirm": "移除 {{folder}} 的自动化？已提交的任务会按提交时的设置继续运行。",
-    "watchQuiet": "变更后的静默时间（秒）",
-    "watchQuietDescription": "监听的文件夹在这段时间内没有新变更后才会启动任务。默认值为 10 秒。",
-    "watchQuietInvalid": "请输入 1 到 {{max, number}} 之间的整数秒数。",
-    "watchQuietSummary": "{{seconds, number}} 秒内无变更后开始"
+    "removeConfirm": "移除 {{folder}} 的所有计划和定时？",
+    "saved": "目录设置已保存。",
+    "deleted": "目录自动化已移除。"
   },
   "jobControl": {
     "queue": "任务队列",
@@ -1110,8 +1206,7 @@
   },
   "trigger": {
     "manual": "手动",
-    "automatic": "定时",
-    "watch": "监听"
+    "automatic": "定时"
   },
   "folders": {
     "heading": "文件夹",
@@ -1130,35 +1225,30 @@
     "blockedBy_one": "等待 {{count, number}} 个其他任务",
     "blockedBy_other": "等待 {{count, number}} 个其他任务",
     "conflictingPaths": "冲突路径",
-    "watchWindow": "文件数：{{count, number}} · 首次变化：{{first}} · 最后变化：{{last}}",
     "waitingForJob": "等待 <job/>",
     "rateLimited": "{{provider}} 正在限速",
     "busyFiles": "文件占用（{{count, number}} 个）",
     "sharedBlocker": "已在等待链上方列出",
     "waitChain": "等待链",
-    "combinedTriggers": "已合并 {{count, number}} 次触发",
     "showBusySkipped": "查看因文件占用而跳过的结果（{{count, number}}）",
     "heading": "队列",
     "summaryIdle": "没有正在运行的任务。",
     "cancelling": "正在取消…",
     "cancelJob": "取消{{kind}}",
-    "processed_other": "{{count, number}} 个文件",
-    "activeCount_other": "{{count, number}} 个进行中的任务",
-    "originOn": "{{trigger}} · {{folder}}",
     "processed_one": "{{count, number}} 个文件",
-    "activeCount_one": "{{count, number}} 个进行中的任务"
+    "processed_other": "{{count, number}} 个文件",
+    "activeCount_one": "{{count, number}} 个进行中的任务",
+    "activeCount_other": "{{count, number}} 个进行中的任务",
+    "originOn": "{{trigger}} · {{folder}}"
   },
   "jobState": {
-    "collecting_other": "正在收集变更 · {{count, number}} 个文件 · 最近变更 {{when}}",
-    "collectingNoFiles": "正在收集变更 · 等待第一个文件",
     "cancelledResumable": "已取消。目前的结果已保留。",
     "cancelledKept": "已取消。目前的结果已保留。此任务无法继续。",
     "interrupted": "此任务运行期间服务已重启。目前的结果已保留。",
     "resume": "继续未完成的文件",
     "resumeHint": "使用原有设置继续处理未完成的文件。",
     "resumeFailed": "无法继续该任务。",
-    "scanAgain": "重新扫描 {{folder}}",
-    "collecting_one": "正在收集变更 · {{count, number}} 个文件 · 最近变更 {{when}}"
+    "scanAgain": "重新扫描 {{folder}}"
   },
   "runProgress": {
     "phase": {
@@ -1243,13 +1333,13 @@
     "deleted": "已删除",
     "cantRead": "暂时打不开 · 标签来自上次读取",
     "cantReadHint": "目前无法读取这个文件。这里显示的是上次读到的曲名、艺人和专辑。",
+    "matching_one": "{{count, number}} 个文件",
     "matching_other": "{{count, number}} 个文件",
     "updatingLive": "随文件处理实时更新",
     "noSelected": "列表中没有已选择的文件。",
     "noMatches": "没有符合这些筛选条件的文件。",
     "resultsAppear": "文件处理后，结果会显示在这里。",
     "noResults": "此任务没有记录任何文件结果。",
-    "matching_one": "{{count, number}} 个文件",
     "selectableMatching_one": "{{count, number}} 个可选文件匹配",
     "selectableMatching_other": "{{count, number}} 个可选文件匹配",
     "groupsLabel": "列分组"
@@ -1260,6 +1350,7 @@
     "searchPlaceholder": "文件名、路径、标题、艺术家或专辑",
     "removeCondition": "移除条件 {{condition}}",
     "tagFilters": "标签筛选",
+    "tagFiltersActive_one": "标签筛选（{{count, number}} 个生效）",
     "tagFiltersActive_other": "标签筛选（{{count, number}} 个生效）",
     "field": "字段",
     "equals": "等于",
@@ -1267,33 +1358,32 @@
     "removeRow": "移除 {{field}} 的条件",
     "addCondition": "添加条件",
     "apply": "应用",
-    "allMustMatch": "文件必须满足所有条件。",
-    "tagFiltersActive_one": "标签筛选（{{count, number}} 个生效）"
+    "allMustMatch": "文件必须满足所有条件。"
   },
   "actions": {
-    "scope_other": "已选择 {{count, number}} 个文件",
-    "scopeWithHidden_other": "已选择 {{count, number}} 个文件 · 其中 {{hidden, number}} 个被当前筛选条件隐藏",
-    "skippedUnavailable_other": "{{count, number}} 个文件已不可用，将被跳过。",
     "scope_one": "已选择 {{count, number}} 个文件",
+    "scope_other": "已选择 {{count, number}} 个文件",
     "scopeWithHidden_one": "已选择 {{count, number}} 个文件 · 其中 {{hidden, number}} 个被当前筛选条件隐藏",
-    "skippedUnavailable_one": "{{count, number}} 个文件已不可用，将被跳过。"
+    "scopeWithHidden_other": "已选择 {{count, number}} 个文件 · 其中 {{hidden, number}} 个被当前筛选条件隐藏",
+    "skippedUnavailable_one": "{{count, number}} 个文件已不可用，将被跳过。",
+    "skippedUnavailable_other": "{{count, number}} 个文件已不可用，将被跳过。"
   },
   "actionTitle": {
-    "cleanup_scan": "音乐库清理",
     "scan": "扫描文件",
     "find_duplicates": "查找重复项",
     "tag": "从来源打标签",
     "archive_music": "音乐归档",
+    "cleanup_scan": "音乐库清理",
     "refine": "编辑标签"
   },
   "outcome": {
     "all": "全部结果 {{formatted}}",
     "byReason": "按原因筛选",
-    "wholeJob": "数量统计整个任务，不受当前搜索或标签筛选影响。",
     "noData": "无数据",
     "noneSelectedHint": "未选择任何结果类型，因此不显示任何结果。",
     "showAll": "显示全部结果",
-    "reset": "恢复默认"
+    "reset": "恢复默认",
+    "wholeJob": "数量统计整个任务，不受当前搜索或标签筛选影响。"
   },
   "observation": {
     "discovered": "新增",
@@ -1308,6 +1398,8 @@
     "title": "结果原因",
     "loading": "正在加载详情",
     "loadFailed": "无法加载此结果的详情。",
+    "noCause": "此失败结果没有记录原因。",
+    "copies": "副本",
     "fileErrors": "文件错误",
     "sources": "来源",
     "stage": {
@@ -1335,8 +1427,6 @@
       "strict": "严格匹配",
       "relaxed": "宽松匹配"
     },
-    "noCause": "此失败结果没有记录原因。",
-    "copies": "副本",
     "albumSources": "专辑查询来源",
     "lookupUsageHint": "计数包含目录查询所用辅助服务的活动。",
     "albumLookupHint": "每次查询针对整张专辑。查询结果可用于文件夹命名，优先使用在线数据库时，也可从严格匹配的发行版获取专辑标签。",
@@ -1418,6 +1508,7 @@
     "jobDetails": "任务详情",
     "details": "详情",
     "targetFolder": "文件夹 {{folder}}",
+    "targetMissing_one": "{{count, number}} 个缺少标签的文件",
     "targetMissing_other": "{{count, number}} 个缺少标签的文件",
     "started": "已开始{{kind}}",
     "replacedNotice": "此文件已被替换，仅显示任务记录的内容。",
@@ -1425,8 +1516,7 @@
     "unidentifiedNotice": "任务无法识别此文件，仅显示其记录的内容。",
     "duplicatesView": "重复项视图",
     "groups": "分组",
-    "files": "文件",
-    "targetMissing_one": "{{count, number}} 个缺少标签的文件"
+    "files": "文件"
   },
   "scanFile": {
     "action": "扫描文件",
@@ -1460,38 +1550,5 @@
     "seek": "播放位置",
     "show": "显示",
     "close": "停止播放"
-  },
-  "fileOrganization": {
-    "updateCue": "同步更新 CUE 引用",
-    "updateCueHint": "随曲目的移动或改名更新 CUE 引用。关闭后会保留 CUE 原内容，引用可能失效。",
-    "cueOn": "开启",
-    "cueOff": "关闭",
-    "attachmentPolicy": "同名附件策略",
-    "attachmentScope": "适用于封面、册页等可识别的附件。未知文件留在原处，同名 CUE 文件全部保留。",
-    "policy": {
-      "best": "自动择优保留",
-      "keep_all": "全部保留"
-    },
-    "policyHint": {
-      "best": "图片先比较能否打开，再比较像素数和文件大小。其他附件优先保留较大的文件。并列时保留目标文件。",
-      "keep_all": "内容不同时追加序号。经核验内容完全相同的附件只保留一份。"
-    },
-    "reasonCount": "{{reason}}（{{value}}）",
-    "collisionHint": "两首曲目都已保留。可以查找重复音乐，确认是否为同一份录音。",
-    "findDuplicatesHere": "在此目标文件夹查找重复音乐…",
-    "partialHint": "已处理的曲目留在目标文件夹。请查看下方的路径和详情了解未完成的部分。",
-    "attachments": "附件",
-    "attachmentSource": "源路径",
-    "attachmentTarget": "目标路径",
-    "attachmentAction": {
-      "moved": "已移动",
-      "renamed": "已改名保留",
-      "kept_target": "已保留目标并删除源副本",
-      "replaced_target": "已替换并删除原目标",
-      "deduplicated": "已删除相同副本",
-      "updated": "已更新",
-      "retained": "已留在原处",
-      "failed": "失败"
-    }
   }
 }

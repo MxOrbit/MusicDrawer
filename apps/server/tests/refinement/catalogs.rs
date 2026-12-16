@@ -4,11 +4,15 @@ use axum::{Json, extract::Query, routing::get};
 use musicdrawer::domain::{
     refinement::{EditableTags, ReleaseDetail, ReleaseSummary},
     source_cache::Confidence,
-    sources::{JobOrigin, Trigger},
+    sources::Source,
 };
 use tokio::{net::TcpListener, task::JoinHandle};
 
 use super::*;
+
+#[path = "../sources/plans.rs"]
+mod source_plans;
+use source_plans::{inline_step, plan, run_path, source_config};
 
 const ARTIST: &str = "林岚";
 const TITLE: &str = "夜渡";
@@ -123,40 +127,40 @@ async fn run_source(fixture: &Fixture, catalog: &str) -> Result<Job> {
         .json(
             "POST",
             "/api/sources",
-            json!({
-                "directory":"Inbox",
-                "watch":false,
-                "grace_seconds":0,
-                "actions":[{"enabled":true,"scope":"incremental",
-                    "action":{"kind":"tag","tagging":{"catalogs":[catalog],"overwrite":true}}}]
-            }),
+            source_config(
+                "Inbox",
+                0,
+                [plan(
+                    "tag",
+                    [inline_step(
+                        "tag",
+                        json!({"kind":"tag","tagging":{"catalogs":[catalog],"overwrite":true}}),
+                        "incremental",
+                    )],
+                )],
+            ),
         )
         .await?;
     ensure!(
         status == StatusCode::CREATED,
         "source create: {status} {source}"
     );
-    let source_id = source["id"].as_str().context("missing source ID")?;
+    let source: Source = serde_json::from_value(source)?;
     let (status, accepted) = fixture
-        .json(
-            "POST",
-            &format!("/api/sources/{source_id}/run/tag"),
-            Value::Null,
-        )
+        .json("POST", &run_path(&source, "tag", "daily"), Value::Null)
         .await?;
     ensure!(
         status == StatusCode::ACCEPTED,
-        "source scan: {status} {accepted}"
+        "source trigger: {status} {accepted}"
     );
     let accepted: Job = serde_json::from_value(accepted)?;
     assert_eq!(accepted.kind, JobKind::Tag);
     assert_eq!(
-        accepted.origin,
-        Some(JobOrigin {
-            source_id: source_id.into(),
-            trigger: Trigger::Manual,
-            batch_id: None,
-        })
+        accepted
+            .origin
+            .as_ref()
+            .map(|origin| origin.source_id.as_str()),
+        Some(source.id.as_str())
     );
     let uri = format!("/api/jobs/{}", accepted.id);
     tokio::time::timeout(Duration::from_secs(15), async {

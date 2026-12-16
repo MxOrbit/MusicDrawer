@@ -6,7 +6,7 @@ use super::{
     discovery, duplicate_delete, files, reconcile, retry, spawn_publication,
 };
 use crate::domain::{
-    diagnostics::{ArchiveDeletionCounts, ArchiveDeletionPreview},
+    diagnostics::{ArchiveDeletionCounts, ArchiveDeletionPreview, FileError, FileErrorStage},
     inventory::{InventoryObservation, ObservationChange},
 };
 
@@ -19,6 +19,8 @@ pub(super) struct Delete {
     prepared_managed_links: Option<usize>,
     #[serde(default)]
     removed_managed_links: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    protection: Option<String>,
 }
 
 impl Delete {
@@ -80,12 +82,26 @@ pub(super) async fn prepare(
     let Some(intent) = intent else {
         return Ok(State::Finished(Outcome::Kept));
     };
+    if let Some(detail) = journal
+        .app
+        .protected_link_dependency(
+            journal.job,
+            unit.paths()
+                .filter(|path| intent.plans_path(path))
+                .collect(),
+        )
+        .await
+        .map_err(retry)?
+    {
+        return Ok(State::Finished(Outcome::Protected(link_issue(detail))));
+    }
     let mut removal = Delete {
         intent,
         aliases: Vec::new(),
         completed: false,
         prepared_managed_links: None,
         removed_managed_links: 0,
+        protection: None,
     };
     removal.capture_aliases(journal, unit).await?;
     Ok(State::Delete(Box::new(removal)))
@@ -121,6 +137,21 @@ pub(super) async fn advance(
         let mut intent = removal.intent.clone();
         if mode == Mode::Reconcile {
             intent.stop_archive("archive stopped before this removal was published");
+        } else {
+            if removal.protection.is_none() {
+                removal.protection = app
+                    .protected_link_dependency(
+                        journal.job,
+                        unit.paths()
+                            .filter(|path| intent.plans_path(path) && !intent.removed_path(path))
+                            .collect(),
+                    )
+                    .await
+                    .map_err(retry)?;
+            }
+            if let Some(detail) = &removal.protection {
+                intent.stop_archive(detail);
+            }
         }
         let stage = intent.staging_path();
         let _lease = if let Some(stage) = &stage {
@@ -216,8 +247,17 @@ pub(super) async fn advance(
     };
     let outcome = if deleted {
         Outcome::Deleted
+    } else if let Some(detail) = removal.protection {
+        Outcome::Protected(link_issue(detail))
     } else {
         Outcome::Kept
     };
     Ok((State::Finished(outcome), observation))
+}
+
+fn link_issue(message: String) -> FileError {
+    FileError {
+        stage: FileErrorStage::Link,
+        message,
+    }
 }

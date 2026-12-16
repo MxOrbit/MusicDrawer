@@ -3,6 +3,7 @@ import type { Job } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { cleanupCategories } from '../cleanup/options';
 import { MusicArchiveSettings } from '../musicArchive/MusicArchiveSettings';
+import { ScheduleDescription } from '../sources/ScheduleDescription';
 import { catalogName } from '../tagging/catalogs';
 import { normalizeTagging } from '../tagging/options';
 import classes from './JobSettings.module.css';
@@ -13,7 +14,7 @@ import { jobScopeLabel, selectedTagFieldLabel } from './labels';
 export function JobSettings({ job }: { job: Job }) {
   const { t, i18n } = useTranslation();
   const format = useFormatters();
-  const batch = job.watch_batch;
+  const origin = job.origin;
   const tagging = normalizeTagging(job.tagging);
   const formatList = new Intl.ListFormat(i18n.resolvedLanguage ?? i18n.language);
   const archive = job.kind === 'archive_music' ? job.archive_music : null;
@@ -29,20 +30,36 @@ export function JobSettings({ job }: { job: Job }) {
       <dt>{t('detail.startedBy')}</dt>
       <dd><JobOriginText job={job} /></dd>
     </div>
-    {batch ? (
+    {origin?.schedule ? (
       <div>
-        <dt>{t('trigger.watch')}</dt>
-        <dd>{t('queue.watchWindow', {
-          first: format.dateTime(batch.first_event_at),
-          last: format.dateTime(batch.last_event_at),
-          count: batch.file_count,
-        })}</dd>
+        <dt>{t('plans.schedules')}</dt>
+        <dd>
+          <ScheduleDescription schedule={origin.schedule} />
+          {origin.tick != null ? ` · ${format.dateTime(origin.tick)}` : null}
+        </dd>
+      </div>
+    ) : null}
+    {origin?.rule_name ? (
+      <div>
+        <dt>{t('rules.title')}</dt>
+        <dd>{origin.rule_name} · {t('rules.version', { version: origin.rule_version })}</dd>
+      </div>
+    ) : null}
+    {origin && job.kind === 'tag' ? (
+      <div>
+        <dt>{t('plans.mode')}</dt>
+        <dd>{t(`plans.modes.${origin.mode}`)}</dd>
+      </div>
+    ) : null}
+    {origin && (origin.ignore.length > 0 || origin.excluded_directories.length > 0) ? (
+      <div>
+        <dt>{t('folderAutomation.ignore')}</dt>
+        <dd className={classes.path}>{formatList.format([...origin.ignore, ...origin.excluded_directories.map((path) => `/${path}`)])}</dd>
       </div>
     ) : null}
     {archive ? (
       <>
-        <MusicArchiveSettings options={archive} sourceDirectory={job.selected_count == null ? job.directory : undefined}
-          discovery={job.origin?.trigger === 'discovery'} />
+        <MusicArchiveSettings options={archive} sourceDirectory={job.selected_count == null ? job.directory : undefined} />
         <div>
           <dt>{t('fileOrganization.updateCue')}</dt>
           <dd>{t(archive.update_cue === false ? 'fileOrganization.cueOff' : 'fileOrganization.cueOn')}</dd>

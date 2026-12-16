@@ -1,262 +1,111 @@
-import { Accordion, Alert, Button, Group, Modal, NumberInput, Stack, Text, TextInput } from '@mantine/core';
-import { useDisclosure } from '@mantine/hooks';
+import { Alert, Button, Group, Modal, NumberInput, Stack, Switch, Text, Textarea } from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ApiError } from '../../api/errors';
-import type { Job, Source } from '../../api/types';
-import { errorLabel } from '../jobs/labels';
+import type { Source } from '../../api/types';
 import { DirectoryPicker } from '../library/DirectoryPicker';
-import { archiveDecisionRisks, needsCatalogs } from '../musicArchive/options';
-import { AutomaticDecisionNotice } from '../organization/AutomaticDecisionNotice';
-import { useCatalogs } from '../refinement/queries';
-import { defaultTaggingOptions } from '../tagging/options';
+import type { AutomationNotice } from './AffectedRunsNotice';
+import { DEFAULT_GRACE_SECONDS, MAX_GRACE_SECONDS } from './form';
 import { FolderScope } from './FolderScope';
-import {
-  browserTimezone,
-  createSourceForm,
-  getSourceFormErrors,
-  hasRule,
-  needsSourceList,
-  MAX_GRACE_SECONDS,
-  SOURCE_ACTION_KINDS,
-  sourceToForm,
-  timezoneOptions,
-  toSourceConfig,
-  validScheduleCount,
-  type EditableSourceAction,
-  type SourceForm,
-} from './form';
-import { sourceActionLabel, sourceFolderLabel } from './labels';
-import { useRunSource, useSaveSource } from './queries';
-import { RuleStatus } from './RuleStatus';
-import { SourceRuleFields } from './SourceRuleFields';
-import { SourceArchiveSummary } from './SourceArchiveSummary';
+import { sourceFolderLabel } from './labels';
+import { sourceError, useDeleteSource, useSaveSource } from './queries';
+import { integerValue } from './scheduleForm';
 import classes from './SourcesPanel.module.css';
 
-interface SourceFormModalProps {
-  source: Source | null;
+interface Props {
+  source?: Source;
   sources: readonly Source[];
   onClose: () => void;
-  onSaved: (source: Source) => void;
-  onJobStarted: (job: Job) => void;
+  onSaved: (notice: AutomationNotice) => void;
 }
 
-export function SourceFormModal({ opened, ...props }: SourceFormModalProps & { opened: boolean }) {
-  return opened ? <SourceFormBody key={props.source?.id ?? 'new'} {...props} /> : null;
-}
-
-function SourceFormBody({ source, sources, onClose, onSaved, onJobStarted }: SourceFormModalProps) {
+export function SourceFormModal({ source, sources, onClose, onSaved }: Props) {
   const { t } = useTranslation();
-  const [pickerOpened, picker] = useDisclosure(false);
-  const [form, setForm] = useState(() => source === null ? createSourceForm() : sourceToForm(source));
-  const [timezone] = useState(browserTimezone);
-  const [timezones] = useState(() => timezoneOptions([
-    timezone,
-    ...Object.values(form.rules).flatMap((rule) => rule.schedules.map((schedule) => schedule.timezone)),
-  ]));
+  const fullScreen = useMediaQuery('(width < 48em)', false, { getInitialValueInEffect: false });
+  const [directory, setDirectory] = useState(source?.config.directory ?? '');
+  const [enabled, setEnabled] = useState(source?.config.enabled ?? true);
+  const [grace, setGrace] = useState<number | string>(source?.config.grace_seconds ?? DEFAULT_GRACE_SECONDS);
+  const [ignore, setIgnore] = useState(() => source?.config.ignore?.join('\n') ?? '');
+  const [choosing, setChoosing] = useState(false);
   const [attempted, setAttempted] = useState(false);
-  const [openedRules, setOpenedRules] = useState<EditableSourceAction[]>([]);
-  const [saved, setSaved] = useState<Source | null>(null);
-  const catalogs = useCatalogs();
-  const tagging = form.tagging ?? defaultTaggingOptions(catalogs.data);
-  const backfill = useRunSource('backfill', (job) => {
-    onClose();
-    onJobStarted(job);
-  });
-  const save = useSaveSource(source?.id ?? null, (updated, includeExisting) => {
-    if (includeExisting) {
-      setSaved(updated);
-      backfill.mutate(updated.id);
-    } else {
-      onSaved(updated);
-    }
-  });
-  const errors = getSourceFormErrors(form, tagging, catalogs.data);
-  const editing = source !== null;
-  const pending = save.isPending || backfill.isPending;
-  const waitingForCatalogs = needsSourceList(form) && !catalogs.isSuccess;
-  const catalogPickerVisible = openedRules.includes('tag')
-    || (openedRules.includes('archive_music') && needsCatalogs(form.musicArchive));
-  const showsPolicy = (kind: EditableSourceAction) =>
-    form.rules[kind].enabled && (hasRule(form, kind) || openedRules.includes(kind));
-  const archiveRisks = hasRule(form, 'archive_music') || openedRules.includes('archive_music')
-    ? archiveDecisionRisks(form.musicArchive) : undefined;
-
-  function update(changes: Partial<SourceForm>) {
-    setForm((current) => ({ ...current, ...changes }));
-  }
-
-  function chooseSource(directory: string) {
-    if (directory !== form.directory) {
-      update({ directory, musicArchive: { ...form.musicArchive, includeTargetExtras: false } });
-    }
-  }
-
-  function updateRule(kind: EditableSourceAction, changes: Partial<SourceForm['rules'][EditableSourceAction]>) {
-    setForm((current) => ({
-      ...current,
-      includeExisting: kind === 'tag' && changes.enabled === false ? false : current.includeExisting,
-      rules: { ...current.rules, [kind]: { ...current.rules[kind], ...changes } },
-    }));
-  }
-
-  function close() {
-    if (pending) return;
-    if (saved !== null) onSaved(saved);
-    else onClose();
-  }
+  const save = useSaveSource(source);
+  const duplicate = sources.some((entry) => entry.id !== source?.id && entry.config.directory === directory);
+  const graceSeconds = integerValue(grace, 0, MAX_GRACE_SECONDS);
 
   function submit() {
     setAttempted(true);
-    if (errors.grace || errors.quiet || errors.actions.length > 0 || pending || waitingForCatalogs) {
-      setOpenedRules((current) => [...new Set([...current, ...errors.actions])]);
-      return;
-    }
-    save.mutate({ config: toSourceConfig(form, tagging, catalogs.data), includeExisting: form.includeExisting });
+    if (save.isPending || graceSeconds === null || duplicate) return;
+    save.mutate({ directory, enabled, grace_seconds: graceSeconds, ignore: ignore.split(/\r?\n/).filter((line) => line.trim() !== ''),
+      plans: source?.config.plans ?? [] }, {
+      onSuccess: ({ affected_runs }) => onSaved({ message: 'folderAutomation.saved', affectedRuns: affected_runs }),
+    });
   }
 
   return (
-    <Modal
-      opened
-      onClose={close}
-      returnFocus={false}
-      title={t(editing ? 'folderAutomation.editTitle' : 'folderAutomation.addTitle')}
-      closeButtonProps={{ 'aria-label': t('controls.closeDialog'), disabled: pending }}
-      classNames={saved === null ? { content: classes.editorContent, body: classes.editorLayout } : undefined}
-      size="lg"
-      centered
-    >
-      {saved !== null ? (
-        <Stack gap="md">
-          {backfill.isError ? (
-            <Alert color="red" role="alert">
-              {backfill.error instanceof ApiError
-                ? t('folderAutomation.backfillFailedWithDetail', { detail: errorLabel(t, backfill.error) })
-                : t('folderAutomation.backfillFailed')}
-            </Alert>
-          ) : <Text size="sm" role="status">{t('folderAutomation.backfillPending')}</Text>}
+    <>
+      <Modal opened onClose={onClose} centered fullScreen={fullScreen} size="lg" trapFocus={!choosing}
+        title={t(source ? 'folderAutomation.editTitle' : 'folderAutomation.addTitle')}
+        closeButtonProps={{ 'aria-label': t('controls.closeDialog'), disabled: save.isPending || choosing }}
+        closeOnEscape={!save.isPending && !choosing} closeOnClickOutside={false}
+        classNames={{ content: classes.editorContent, body: classes.editorBody }}>
+        <Stack className={classes.editorScroll} gap="sm">
+          <fieldset className={classes.fields} disabled={save.isPending}>
+            <Stack gap="md">
+              <div>
+                <Text fw={500} size="sm">{t('folderAutomation.folder')}</Text>
+                <Group justify="space-between" gap="xs">
+                  <Text className={classes.path}><bdi>{sourceFolderLabel(t, directory)}</bdi></Text>
+                  {!source ? <Button variant="default" size="compact-sm" data-autofocus onClick={() => setChoosing(true)}>
+                    {t('newJob.browse')}
+                  </Button> : null}
+                </Group>
+                {source ? <Text size="xs" c="var(--md-ink-muted)">{t('sources.form.folderLocked')}</Text> : null}
+                {duplicate ? <Text size="sm" c="red" role="alert">{t('errors.source_directory_in_use')}</Text> : null}
+              </div>
+              <FolderScope directory={directory} sources={sources} preview={!source} />
+              <Switch label={t('folderAutomation.enable')} aria-label={t('folderAutomation.enable')}
+                description={t('folderAutomation.pauseHint')} checked={enabled}
+                onChange={(event) => setEnabled(event.currentTarget.checked)} />
+              <NumberInput label={t('folderAutomation.grace')} description={t('folderAutomation.graceDescription')}
+                value={grace} onChange={setGrace} min={0} max={MAX_GRACE_SECONDS}
+                allowNegative={false} allowDecimal={false} clampBehavior="none"
+                error={attempted && graceSeconds === null ? t('folderAutomation.graceInvalid', { max: MAX_GRACE_SECONDS }) : undefined} />
+              <Textarea label={t('folderAutomation.ignore')} description={t('folderAutomation.ignoreHint')}
+                value={ignore} onChange={(event) => setIgnore(event.currentTarget.value)} autosize minRows={3} maxRows={8} spellCheck={false} />
+            </Stack>
+          </fieldset>
+        </Stack>
+        <Stack className={classes.editorFooter} gap="xs">
+          {save.error ? <Alert color="red" role="alert">{sourceError(t, save.error, 'sources.form.saveFailed')}</Alert> : null}
           <Group gap="xs" justify="flex-end">
-            <Button variant="default" disabled={pending} onClick={close}>{t('controls.closeDialog')}</Button>
-            {backfill.isError ? <Button onClick={() => backfill.mutate(saved.id)}>{t('sources.retry')}</Button> : null}
+            <Button variant="default" disabled={save.isPending} onClick={onClose}>{t('controls.cancel')}</Button>
+            <Button loading={save.isPending} disabled={duplicate} onClick={submit}>{t('folderAutomation.save')}</Button>
           </Group>
         </Stack>
-      ) : (
-        <form onSubmit={(event) => event.preventDefault()} className={classes.editorLayout} noValidate>
-          <div className={classes.editorScroll}>
-            <fieldset disabled={save.isPending} className={classes.formFields}>
-              <Stack gap="xs">
-                <Group gap="xs" align="flex-end" wrap="nowrap">
-                  <TextInput
-                    flex={1}
-                    label={t('folderAutomation.folder')}
-                    description={editing ? t('sources.form.folderLocked') : undefined}
-                    value={sourceFolderLabel(t, form.directory)}
-                    readOnly
-                    classNames={{ input: classes.pathInput }}
-                  />
-                  {editing ? null : (
-                    <Button variant="default" onClick={picker.open} aria-haspopup="dialog">{t('newJob.browse')}</Button>
-                  )}
-                </Group>
-                <FolderScope directory={form.directory} sources={sources} preview />
-              </Stack>
-              {form.watch ? (
-                <NumberInput
-                  label={t('folderAutomation.watchQuiet')}
-                  description={t('folderAutomation.watchQuietDescription')}
-                  min={1}
-                  max={MAX_GRACE_SECONDS}
-                  clampBehavior="none"
-                  allowDecimal={false}
-                  allowNegative={false}
-                  value={form.watchQuietSeconds}
-                  onChange={(watchQuietSeconds) => update({ watchQuietSeconds })}
-                  error={attempted && errors.quiet ? t('folderAutomation.watchQuietInvalid', { max: MAX_GRACE_SECONDS }) : undefined}
-                />
-              ) : null}
-              <NumberInput
-                label={t('folderAutomation.grace')}
-                description={t('folderAutomation.graceDescription')}
-                min={0}
-                max={MAX_GRACE_SECONDS}
-                clampBehavior="none"
-                allowDecimal={false}
-                allowNegative={false}
-                value={form.graceSeconds}
-                onChange={(graceSeconds) => update({ graceSeconds })}
-                error={attempted && errors.grace ? t('folderAutomation.graceInvalid', { max: MAX_GRACE_SECONDS }) : undefined}
-              />
-              <Text size="sm" c="dimmed">{t('folderAutomation.schedule.missed')}</Text>
-              {form.savedRules.some(({ action }) => action.kind === 'find_duplicates') ? (
-                <Text size="sm" role="note">{t('folderAutomation.duplicatesManualOnly')}</Text>
-              ) : null}
-              <Accordion
-                multiple
-                variant="separated"
-                value={openedRules}
-                onChange={(values) => setOpenedRules(SOURCE_ACTION_KINDS.filter((kind) => values.includes(kind)))}
-              >
-                {SOURCE_ACTION_KINDS.map((kind) => (
-                  <Accordion.Item key={kind} value={kind}>
-                    <Accordion.Control>
-                      <Group gap="xs">
-                        <Text size="sm" fw={500}>{sourceActionLabel(t, kind)}</Text>
-                        <RuleStatus
-                          kind={kind}
-                          enabled={form.rules[kind].enabled}
-                          scheduleCount={validScheduleCount(form.rules[kind].schedules)}
-                          watch={kind === 'scan' && form.watch ? true : undefined}
-                          onDiscovery={form.rules[kind].onDiscovery}
-                        />
-                      </Group>
-                    </Accordion.Control>
-                    {kind === 'archive_music' && hasRule(form, kind) && !openedRules.includes(kind) ? (
-                      <section aria-label={sourceActionLabel(t, kind)} className={classes.collapsedSummary}>
-                        <SourceArchiveSummary form={form.musicArchive} sourceDirectory={form.directory} onDiscovery={form.rules.archive_music.onDiscovery} />
-                      </section>
-                    ) : null}
-                    <Accordion.Panel>
-                      <SourceRuleFields
-                        kind={kind}
-                        form={form}
-                        tagging={form.tagging !== null || catalogs.isSuccess ? tagging : null}
-                        timezone={timezone}
-                        timezones={timezones}
-                        showErrors={attempted && errors.actions.includes(kind)}
-                        update={update}
-                        updateRule={updateRule}
-                      />
-                    </Accordion.Panel>
-                  </Accordion.Item>
-                ))}
-              </Accordion>
-              {save.isError ? (
-                <Alert color="red" role="alert">
-                  {save.error instanceof ApiError ? t('sources.form.saveFailedWithDetail', { detail: errorLabel(t, save.error) }) : t('sources.form.saveFailed')}
-                </Alert>
-              ) : null}
-              {waitingForCatalogs && catalogs.isError && !catalogPickerVisible ? (
-                <Alert color="red" role="alert">
-                  <Group justify="space-between" gap="xs">
-                    {t('tagging.catalogLoadFailed')}
-                    <Button size="compact-xs" variant="subtle" onClick={() => void catalogs.refetch()}>{t('tagging.retryCatalogs')}</Button>
-                  </Group>
-                </Alert>
-              ) : null}
-            </fieldset>
-          </div>
-          <Stack gap="xs" className={classes.saveArea} role="group" aria-label={t('folderAutomation.save')}>
-            <AutomaticDecisionNotice {...archiveRisks} tags={showsPolicy('tag') && tagging.overwrite} />
-            <Group justify="flex-end" gap="xs">
-              <Button variant="default" onClick={close} disabled={pending}>{t('sources.form.cancel')}</Button>
-              <Button type="button" onClick={submit} loading={save.isPending} disabled={waitingForCatalogs}>
-                {t('folderAutomation.save')}
-              </Button>
-            </Group>
-          </Stack>
-          <DirectoryPicker opened={pickerOpened} initialPath={form.directory} onClose={picker.close} onSelect={chooseSource} />
-        </form>
-      )}
+      </Modal>
+      <DirectoryPicker opened={choosing} initialPath={directory} onClose={() => setChoosing(false)} onSelect={setDirectory} />
+    </>
+  );
+}
+
+export function DeleteSourceModal({ source, onClose, onSaved }: Omit<Props, 'source' | 'sources'> & { source: Source }) {
+  const { t } = useTranslation();
+  const remove = useDeleteSource(source);
+
+  return (
+    <Modal opened onClose={onClose} centered title={t('folderAutomation.removeTitle')}
+      closeButtonProps={{ 'aria-label': t('controls.closeDialog'), disabled: remove.isPending }}
+      closeOnEscape={!remove.isPending} closeOnClickOutside={!remove.isPending}>
+      <Stack gap="sm">
+        <Text className={classes.notice}>{t('folderAutomation.removeConfirm', { folder: sourceFolderLabel(t, source.config.directory) })}</Text>
+        {remove.error ? <Alert color="red" role="alert">{sourceError(t, remove.error, 'sources.deleteFailed')}</Alert> : null}
+        <Group justify="flex-end" gap="xs">
+          <Button variant="default" data-autofocus disabled={remove.isPending} onClick={onClose}>{t('controls.cancel')}</Button>
+          <Button color="red" loading={remove.isPending} onClick={() => remove.mutate(undefined, {
+            onSuccess: ({ affected_runs }) => onSaved({ message: 'folderAutomation.deleted', affectedRuns: affected_runs }),
+          })}>{t('folderAutomation.removeTitle')}</Button>
+        </Group>
+      </Stack>
     </Modal>
   );
 }

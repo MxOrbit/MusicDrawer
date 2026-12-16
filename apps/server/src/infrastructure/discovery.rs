@@ -54,8 +54,22 @@ impl WalkError {
 pub fn walk(
     root: &Path,
     directory: &str,
+    visit: impl FnMut(Result<String, WalkError>) -> bool,
+) -> Result<()> {
+    walk_filtered(root, directory, |_| false, visit)
+}
+
+/// The filter receives library-root-relative paths. Matching a directory
+/// skips its subtree. The visitor can stop the walk by returning false.
+pub fn walk_filtered(
+    root: &Path,
+    directory: &str,
+    mut should_ignore: impl FnMut(&str) -> bool,
     mut visit: impl FnMut(Result<String, WalkError>) -> bool,
 ) -> Result<()> {
+    if should_ignore(directory) {
+        return Ok(());
+    }
     let selected = resolve_directory(root, directory).context("open discovery directory")?;
     let mut walker = WalkDir::new(&selected)
         .follow_links(false)
@@ -81,6 +95,9 @@ pub fn walk(
                     .unwrap_or(Path::new(directory))
                     .to_string_lossy()
                     .into_owned();
+                if should_ignore(&relative) {
+                    continue;
+                }
                 let cause = match error.into_io_error() {
                     Some(error) => anyhow::Error::new(error).context("enumerate directory entry"),
                     None => anyhow::anyhow!("directory traversal encountered a loop"),
@@ -94,6 +111,12 @@ pub fn walk(
 
         let relative = entry.path().strip_prefix(root)?;
         let file_type = entry.file_type();
+        if entry.depth() != 0 && relative.to_str().is_some_and(&mut should_ignore) {
+            if file_type.is_dir() {
+                walker.skip_current_dir();
+            }
+            continue;
+        }
         if file_type.is_symlink() {
             continue;
         }
@@ -558,7 +581,7 @@ impl ScanRoot {
         &self,
         directory: &str,
         candidates: Option<&[String]>,
-        exclusions: &[String],
+        should_ignore: impl Fn(&str) -> bool,
         mut visit: impl FnMut(ScanEvent) -> bool,
         running: impl Fn() -> bool,
     ) {
@@ -578,7 +601,7 @@ impl ScanRoot {
             {
                 continue;
             }
-            if excluded(exclusions, &path) {
+            if should_ignore(&path) {
                 if !visit(ScanEvent::Excluded(path)) {
                     break;
                 }
@@ -591,8 +614,13 @@ impl ScanRoot {
             };
             let continue_walk = match selection {
                 Ok(ScanPath::Directory(stamp)) => {
-                    let walked =
-                        self.walk_directory(path.clone(), stamp, exclusions, &mut visit, &running);
+                    let walked = self.walk_directory(
+                        path.clone(),
+                        stamp,
+                        &should_ignore,
+                        &mut visit,
+                        &running,
+                    );
                     last_recursive = Some(path);
                     walked
                 }
@@ -629,7 +657,7 @@ impl ScanRoot {
         &self,
         path: String,
         stamp: DirectoryStamp,
-        exclusions: &[String],
+        should_ignore: &impl Fn(&str) -> bool,
         visit: &mut impl FnMut(ScanEvent) -> bool,
         running: &impl Fn() -> bool,
     ) -> bool {
@@ -655,9 +683,7 @@ impl ScanRoot {
                         anyhow::anyhow!("directory changed before coverage could be verified"),
                     ))),
                 },
-                ScanEntry::Child(path) if excluded(exclusions, &path) => {
-                    visit(ScanEvent::Excluded(path))
-                }
+                ScanEntry::Child(path) if should_ignore(&path) => visit(ScanEvent::Excluded(path)),
                 ScanEntry::Child(path) => match self.probe(&path) {
                     Ok(ScanPath::Directory(stamp)) => {
                         self.add_directory(path, stamp, &mut pending, visit, running)
@@ -765,10 +791,6 @@ pub(crate) fn in_scope(directory: &str, path: &str) -> bool {
         || path
             .strip_prefix(directory)
             .is_some_and(|rest| rest.starts_with('/'))
-}
-
-fn excluded(exclusions: &[String], path: &str) -> bool {
-    exclusions.iter().any(|folder| in_scope(folder, path))
 }
 
 #[cfg(test)]
@@ -1112,7 +1134,7 @@ mod tests {
         scan.walk(
             "",
             None,
-            &["a/nested".into()],
+            |path| in_scope("a/nested", path),
             |event| {
                 match event {
                     ScanEvent::Audio(path) => states.push(("audio", path)),
@@ -1143,7 +1165,7 @@ mod tests {
         scan.walk(
             "",
             None,
-            &[],
+            |_| false,
             |event| {
                 completed += usize::from(matches!(event, ScanEvent::Covered(..)));
                 !matches!(event, ScanEvent::Audio(_))
@@ -1175,7 +1197,7 @@ mod tests {
                 "inbox/alive/found.wav".into(),
                 "outside.wav".into(),
             ]),
-            &[],
+            |_| false,
             |event| {
                 match event {
                     ScanEvent::Missing(path, proof) => missing.push((path, proof)),

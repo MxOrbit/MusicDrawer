@@ -72,8 +72,6 @@ pub struct Application {
     refinement_reads: Arc<Semaphore>,
     cleanup_grace_ms: i64,
     reload_sources: mpsc::Sender<oneshot::Sender<()>>,
-    // An event from a move or tag replacement may arrive before the result is
-    // committed. Serialize watch submissions with the filesystem+receipt step.
     mutation: Arc<Mutex<()>>,
 }
 
@@ -152,6 +150,18 @@ impl Application {
 
     async fn run(&self, job: &Job) -> Result<()> {
         queue::check_cancelled()?;
+        let mut resolved;
+        let job = if job.origin.is_some() {
+            resolved = job.clone();
+            let origin = resolved.origin.as_mut().expect("automation job");
+            self.normalize_directory_paths(
+                std::iter::once(&mut resolved.directory).chain(&mut origin.excluded_directories),
+            )
+            .await?;
+            &resolved
+        } else {
+            job
+        };
         tracing::info!(job = %job.id, kind = ?job.kind, "processing job");
         if job.kind == JobKind::CleanupScan {
             return self.run_cleanup_scan(job).boxed().await;
@@ -224,10 +234,7 @@ impl Application {
 
     async fn run_scan(&self, job: &Job) -> Result<()> {
         queue::check_cancelled()?;
-        let candidates = self.watch_scan_paths(job).await?;
-        self.run_library_scan(job, candidates.as_deref())
-            .boxed()
-            .await?;
+        self.run_library_scan(job, None).boxed().await?;
         queue::check_cancelled()?;
         if self
             .store
@@ -237,11 +244,7 @@ impl Application {
         {
             self.telemetry
                 .set_progress(&job.id, JobPhase::Finalizing, None, None);
-            if self.store.is_workflow_step(&job.id).await? {
-                self.store.finish_workflow_scan(job).await?;
-            } else {
-                self.finish_scan_discovery(job).boxed().await?;
-            }
+            self.store.finish_scan(job).await?;
         }
         Ok(())
     }
@@ -556,8 +559,6 @@ pub(crate) fn queued(kind: JobKind, directory: String) -> Result<Job> {
         selection: None,
         origin: None,
         trigger: JobTrigger::Manual,
-        trigger_count: 1,
-        watch_batch: None,
         can_resume: false,
         recovery: None,
         progress: None,

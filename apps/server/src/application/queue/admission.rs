@@ -88,7 +88,7 @@ impl Application {
 
 fn plan(entries: Vec<AdmissionEntry>) -> Vec<QueueNode> {
     let mut nodes = Vec::with_capacity(entries.len());
-    let mut predecessors = Vec::<(_, _, _, Vec<Scope>)>::with_capacity(entries.len());
+    let mut predecessors = Vec::<(_, String, Vec<Scope>)>::with_capacity(entries.len());
     for entry in entries {
         let active_step = entry.steps.first();
         let step = active_step.map(|step| QueueStep {
@@ -113,17 +113,11 @@ fn plan(entries: Vec<AdmissionEntry>) -> Vec<QueueNode> {
             .unwrap_or_else(|| job.id.clone());
         let mut blockers = Vec::new();
         if job.status != JobStatus::Running {
-            for (other_root, other_id, other_dir, earlier) in &predecessors {
+            for (other_root, other_id, earlier) in &predecessors {
                 if other_root != &entry.root_key {
                     continue;
                 }
-                let overlap = scope_conflict(&scopes, earlier).or_else(|| {
-                    // A persisted prerequisite can only point backwards. A
-                    // resumed predecessor has a new position at the tail.
-                    (entry.wait_for.as_ref() == Some(other_id))
-                        .then(|| (job.directory.clone(), String::clone(other_dir)))
-                });
-                if let Some((path, blocking_path)) = overlap {
+                if let Some((path, blocking_path)) = scope_conflict(&scopes, earlier) {
                     blockers.push(QueueBlocker {
                         id: other_id.clone(),
                         path,
@@ -132,7 +126,7 @@ fn plan(entries: Vec<AdmissionEntry>) -> Vec<QueueNode> {
                 }
             }
         }
-        predecessors.push((entry.root_key, id.clone(), job.directory, scopes));
+        predecessors.push((entry.root_key, id.clone(), scopes));
         nodes.push(QueueNode {
             position: entry.position,
             id,

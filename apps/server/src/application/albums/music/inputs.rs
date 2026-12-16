@@ -72,22 +72,13 @@ impl Application {
         } else {
             self.telemetry
                 .set_progress(&job.id, JobPhase::Enumerating, Some(0), None);
-            let discovery = job
-                .origin
-                .as_ref()
-                .is_some_and(|o| o.trigger == crate::domain::sources::Trigger::Discovery);
             loop {
                 queue::check_cancelled()?;
                 let after = paths.last().map(String::as_str);
-                let page = if discovery {
-                    self.store
-                        .unprocessed_source_paths(&job.id, after, 256)
-                        .await?
-                } else {
-                    self.store
-                        .unfinished_job_input_paths(&job.id, after, 256)
-                        .await?
-                };
+                let page = self
+                    .store
+                    .unfinished_job_input_paths(&job.id, after, 256)
+                    .await?;
                 if page.is_empty() {
                     break;
                 }
@@ -102,6 +93,7 @@ impl Application {
             self.inspect_music_inputs(job, options, &paths, true)
                 .await?
         };
+        paths.retain(|path| !job.automation_ignores(path));
         let mut inputs = inputs;
         self.resolve_comparison_inputs(job, options, &paths, &mut inputs)
             .await?;
@@ -186,7 +178,8 @@ impl Application {
         }
         let mut pending = Vec::new();
         for path in paths.iter().filter(|path| !inputs.contains_key(*path)) {
-            if !self.store.has_input_item(&job.id, path).await?
+            if self.source_path_owned(job, path).await?
+                && !self.store.has_input_item(&job.id, path).await?
                 && self.store.file_intent(&job.id, path).await?.is_none()
                 && (job.origin.is_none() || !self.store.deferred_file(&job.id, path).await?)
             {
@@ -205,7 +198,6 @@ impl Application {
                         let item = crate::application::changed_input_with(path.clone(), issue);
                         self.put_input_item(&job.id, &path, item).await?;
                     }
-                    Err(error) if error.is::<crate::application::sources::AlreadySeen>() => {}
                     Err(error) if !error.is::<Deferred>() => return Err(error),
                     _ => retry.push(path),
                 }
@@ -319,12 +311,7 @@ impl Application {
                 let resolved = match self.resolve_job_path(job, &original).await {
                     Ok(Ok(resolved)) => resolved,
                     Ok(Err(_)) => return Ok(None),
-                    Err(e)
-                        if e.is::<Deferred>()
-                            || e.is::<crate::application::sources::AlreadySeen>() =>
-                    {
-                        return Ok(None);
-                    }
+                    Err(e) if e.is::<Deferred>() => return Ok(None),
                     Err(e) => return Err(e),
                 };
                 let result = self

@@ -10,8 +10,8 @@ use uuid::Uuid;
 
 use super::{
     DirectoryId, FileIdentity, PinnedDirectory, archive::suffix, denied_path, directory_path,
-    open_directory, open_parent, relative_path, reopen, reopen_observed, split_path, stat,
-    sync_move_directory,
+    open_directory, open_parent, relative_path, release_archive::directory_names, reopen,
+    reopen_observed, split_path, stat, sync_move_directory,
 };
 use crate::domain::organization::MAX_PATH_BYTES;
 use crate::infrastructure::audio::is_music;
@@ -252,6 +252,7 @@ fn open_target(root: &Path, path: &str, expected: &FileIdentity) -> Result<Resul
 struct TargetEvidence {
     identity: FileIdentity,
     born: Option<(i64, i64)>,
+    single_name: bool,
 }
 
 fn target_evidence(dir: &PinnedDirectory, name: &str) -> Result<Option<TargetEvidence>> {
@@ -269,7 +270,11 @@ fn target_evidence(dir: &PinnedDirectory, name: &str) -> Result<Option<TargetEvi
         }),
         "Link target {name:?} changed during verification"
     );
-    Ok(Some(TargetEvidence { identity, born }))
+    Ok(Some(TargetEvidence {
+        identity,
+        born,
+        single_name: before.st_nlink == 1,
+    }))
 }
 
 fn birth(dir: &PinnedDirectory, name: &str, stat: &Stat) -> Option<(i64, i64)> {
@@ -521,6 +526,36 @@ pub fn owns_target(root: &Path, receipt: &Receipt) -> Result<bool> {
         "Cannot verify an edited link target without a recorded birth time"
     );
     Ok(true)
+}
+
+/// Match an older spelling only when both spellings open the same directory
+/// entry. Case-sensitive directories can contain two distinct hardlink names.
+pub(crate) fn owns_target_at_spelling(root: &Path, receipt: &Receipt, path: &str) -> Result<bool> {
+    let owned = owns_target(root, receipt)?;
+    if !owned || receipt.target_path() == path {
+        return Ok(owned);
+    }
+    let (directory, name) = match open_parent(root, path) {
+        Ok(parent) => parent,
+        Err(error) if denied_path(&error) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let target = &receipt.target;
+    let (_, old_name) = split_path(&target.path).context("Invalid receipt target path")?;
+    let Some(actual) = target_evidence(&directory, name)? else {
+        return Ok(false);
+    };
+    if directory.ancestors != target.ancestors
+        || !target.identity.same_file(&actual.identity)
+        || !target.birth_matches(actual.born)?
+    {
+        return Ok(false);
+    }
+    Ok(actual.single_name
+        || old_name == name
+        || !directory_names(&directory)?
+            .iter()
+            .any(|entry| entry == old_name))
 }
 
 /// Check that the verified file now at a different path is the original target.

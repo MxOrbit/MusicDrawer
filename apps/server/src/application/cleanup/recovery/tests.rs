@@ -302,7 +302,7 @@ async fn interrupted_album_copy_retains_proven_abandoned_stage() -> Result<()> {
                 ..CleanupOptions::default()
             },
             protected_dirs: vec![String::new()],
-            ignored_paths: Vec::new(),
+            ignores: std::sync::Arc::new(|_| false),
             busy_timeout: Duration::ZERO,
             active_files: None,
             live_activity: None,

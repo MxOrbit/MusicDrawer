@@ -449,6 +449,7 @@ impl MusicRun {
                         if strategy == UnitStrategy::Merge && matches!(candidate, Ok(Some(_))) {
                             let root = app.root.clone();
                             let read = input.clone();
+                            let ignored = job.automation_ignore();
                             let _permit = app.queue.active_slot().await?;
                         let captured = queue::interruptible(tokio::task::spawn_blocking(move || {
                                     let member = &read.member;
@@ -457,6 +458,7 @@ impl MusicRun {
                                         &member.path,
                                         &member.identity,
                                         &member.observed,
+                                        ignored,
                                     )
                             })).await??;
                         match captured {
@@ -866,7 +868,7 @@ async fn put_other_copy(
     use super::disposition::Outcome;
 
     let saved = &group.stamps[original];
-    let (path, status, mut reason, mut file_id) = match outcome {
+    let (path, status, mut reason, mut file_id) = match &outcome {
         Outcome::Pending => return Err(wait()),
         Outcome::Kept => (
             saved.path.clone(),
@@ -874,8 +876,14 @@ async fn put_other_copy(
             "archive_other_copy",
             saved.file_id.as_deref(),
         ),
+        Outcome::Protected(_) => (
+            saved.path.clone(),
+            ItemStatus::Skipped,
+            "automation_ignored",
+            saved.file_id.as_deref(),
+        ),
         Outcome::Moved(path) => (
-            path,
+            path.clone(),
             ItemStatus::Updated,
             "archive_copy_moved",
             saved.file_id.as_deref(),
@@ -887,7 +895,7 @@ async fn put_other_copy(
             None,
         ),
     };
-    if reason == "archive_other_copy" {
+    if status == ItemStatus::Skipped {
         let root = app.root.clone();
         let stamp = saved.clone();
         let current = queue::interruptible(tokio::task::spawn_blocking(move || {
@@ -901,6 +909,9 @@ async fn put_other_copy(
     }
     let mut item = JobItem::failed(path, reason);
     item.status = status;
+    if let Outcome::Protected(issue) = outcome {
+        item = item.with_file_error(issue.stage, issue.message);
+    }
     let mut report = group.report.clone();
     if !report.contributions.is_empty()
         && !app

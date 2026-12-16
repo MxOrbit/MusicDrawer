@@ -1,298 +1,207 @@
-import { Alert, Anchor, Button, Group, Loader, Modal, Stack, Text, Title } from '@mantine/core';
-import { useLayoutEffect, useRef, useState, type MouseEventHandler } from 'react';
-import { Link, useSearchParams } from 'react-router';
+import { Alert, Anchor, Badge, Button, Group, Loader, Stack, Text, Title } from '@mantine/core';
+import { IconFolder, IconPlus } from '@tabler/icons-react';
+import { useState } from 'react';
+import { Link, useLocation, useSearchParams } from 'react-router';
 import { useTranslation } from 'react-i18next';
-import { ApiError } from '../../api/errors';
-import { isMainQueueNode, type Job, type Source, type SourceConfig } from '../../api/types';
-import { archiveDecisionRisks, toMusicArchiveForm } from '../musicArchive/options';
-import { StatusBadge } from '../jobs/StatusBadge';
-import { JobStateLine } from '../queue/JobStateLine';
-import { useQueue } from '../queue/QueueProvider';
-import { QueueJobLink, QueueWaits } from '../queue/QueueWaits';
-import { TriggerChip } from '../queue/TriggerChip';
-import { errorLabel } from '../jobs/labels';
-import { AutomaticDecisionNotice } from '../organization/AutomaticDecisionNotice';
+import type { AutomationPlan, Job, PlanTrigger, Source, SourceView } from '../../api/types';
+import { AffectedRunsNotice, type AutomationNotice } from './AffectedRunsNotice';
 import { FolderScope } from './FolderScope';
-import { DEFAULT_GRACE_SECONDS, DEFAULT_WATCH_QUIET_SECONDS, isActionEnabled, isEditableSourceAction, SOURCE_ACTION_KINDS } from './form';
-import { RuleStatus } from './RuleStatus';
-import { SourceFormModal } from './SourceFormModal';
-import { SourceArchiveSummary } from './SourceArchiveSummary';
-import { sourceActionLabel, sourceFolderLabel } from './labels';
-import { useDeleteSource, useRunSource, useRunSourceRule, useSources } from './queries';
+import { DEFAULT_GRACE_SECONDS, pauseReason, taskKind } from './form';
+import { sourceFolderLabel } from './labels';
+import { PlanEditor } from './PlanEditor';
+import { useSchedulePreview, useSources } from './queries';
+import { findPlan, planHref, type PlanLocation } from './reference';
+import { ScheduleDescription } from './ScheduleDescription';
+import { NextRunTime } from './ScheduleFields';
+import { DeleteSourceModal, SourceFormModal } from './SourceFormModal';
 import classes from './SourcesPanel.module.css';
 
-interface SourcesPanelProps {
-  onJobStarted: (job: Job) => void;
-}
+type Dialog = { kind: 'folder'; source?: Source } | { kind: 'plan' | 'delete'; source: Source };
 
-export function SourcesPanel({ onJobStarted }: SourcesPanelProps) {
+export function SourcesPanel({ onJobStarted }: { onJobStarted: (job: Job) => void }) {
   const { t } = useTranslation();
   const sources = useSources();
   const [params, setParams] = useSearchParams();
-  const selectedId = params.get('folder');
-  const selected = sources.data?.find((source) => source.id === selectedId);
-  const [editor, setEditor] = useState<{ source: Source | null } | null>(null);
-  const [deleting, setDeleting] = useState<Source | null>(null);
-  const editorTrigger = useRef<HTMLButtonElement>(null);
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [notice, setNotice] = useState<AutomationNotice | null>(null);
 
-  useLayoutEffect(() => {
-    if (editor !== null) return;
-    const trigger = editorTrigger.current;
-    editorTrigger.current = null;
-    if (trigger?.isConnected) trigger.focus({ preventScroll: true });
-  }, [editor]);
+  const directory = params.get('directory');
+  const planId = params.get('plan');
+  const location = directory !== null && planId !== null ? {
+    directory, plan_id: planId, step_id: params.get('step') ?? undefined,
+  } : undefined;
 
-  function openEditor(source: Source | null, trigger: HTMLButtonElement) {
-    editorTrigger.current = trigger;
-    setEditor({ source });
-  }
-
-  function folderQuery(source: Source | null) {
+  function closeLinked() {
     const next = new URLSearchParams(params);
-    if (source === null) next.delete('folder');
-    else next.set('folder', source.id);
-    return next.toString();
+    for (const key of ['directory', 'plan', 'step']) next.delete(key);
+    setParams(next, { replace: true, preventScrollReset: true });
   }
 
-  function folderHref(source: Source | null) {
-    return `?${folderQuery(source)}`;
+  function finish(result: AutomationNotice) {
+    setDialog(null);
+    if (location) closeLinked();
+    setNotice(result);
   }
 
-  function showSaved(source: Source) {
-    setEditor(null);
-    if (source.id !== selectedId) setParams(folderQuery(source));
-  }
-
-  function removeFromView() {
-    setDeleting(null);
-    setParams(folderQuery(null), { replace: true });
-  }
+  const entries = [...(sources.data ?? [])].sort((left, right) => left.config.directory.localeCompare(right.config.directory));
 
   return (
     <section aria-labelledby="sources-heading" className={classes.panel}>
-      <Group justify="space-between" align="center" mb="md">
-        <Title order={2} size="h4" id="sources-heading">{t('nav.sources')}</Title>
-        {selected === undefined ? (
-          <Button onClick={(event) => openEditor(null, event.currentTarget)} aria-haspopup="dialog" disabled={!sources.isSuccess}>
-            {t('folderAutomation.addTitle')}
-          </Button>
+      <Stack gap="md">
+        <Group justify="space-between" align="center">
+          <Title order={2} size="h4" id="sources-heading">{t('nav.sources')}</Title>
+          <Button aria-haspopup="dialog" disabled={sources.data === undefined} leftSection={<IconPlus size={17} />}
+            onClick={() => setDialog({ kind: 'folder' })}>{t('folderAutomation.addTitle')}</Button>
+        </Group>
+        {notice ? <AffectedRunsNotice notice={notice} onClose={() => setNotice(null)} /> : null}
+        {sources.isPending ? <Group justify="center" p="md"><Loader size="sm" role="status" aria-label={t('rules.directories')} /></Group> : null}
+        {sources.isError ? (
+          <Alert color="red" role="alert">
+            <Group justify="space-between">
+              <Text size="sm">{t('sources.loadFailed')}</Text>
+              <Button size="compact-sm" variant="default" loading={sources.isFetching} onClick={() => void sources.refetch()}>{t('sources.retry')}</Button>
+            </Group>
+          </Alert>
         ) : null}
-      </Group>
-      {sources.isPending ? (
-        <Group justify="center" p="md"><Loader size="sm" /></Group>
-      ) : sources.isError ? (
-        <Alert color="red" role="alert">
-          <Group justify="space-between">
-            <Text size="sm">{t('sources.loadFailed')}</Text>
-            <Button size="compact-sm" variant="default" onClick={() => void sources.refetch()}>{t('sources.retry')}</Button>
-          </Group>
-        </Alert>
-      ) : selected === undefined ? (
-        sources.data.length === 0 ? <Text c="dimmed" size="sm">{t('folderAutomation.empty')}</Text> : (
-          <ul className={classes.list} aria-label={t('nav.sources')}>
-            {[...sources.data].sort((left, right) => left.config.directory.localeCompare(right.config.directory)).map((source) => (
-              <li className={classes.entry} key={source.id}>
-                <Anchor className={classes.path} component={Link} to={folderHref(source)} fw={600}>
-                  {sourceFolderLabel(t, source.config.directory)}
-                </Anchor>
-                <FolderTriggers config={source.config} />
-              </li>
-            ))}
+        {sources.isSuccess && entries.length === 0 ? <Text c="var(--md-ink-muted)" size="sm">{t('folderAutomation.empty')}</Text> : null}
+        {entries.length > 0 ? (
+          <ul className={classes.directoryList} role="list" aria-label={t('rules.directories')}>
+            {entries.map((source) => <DirectoryCard key={source.id} source={source} sources={entries}
+              onSettings={() => setDialog({ kind: 'folder', source })}
+              onAddPlan={() => setDialog({ kind: 'plan', source })}
+              onDelete={() => setDialog({ kind: 'delete', source })} />)}
           </ul>
-        )
-      ) : (
-        <FolderDetail
-          key={selected.id}
-          source={selected}
-          sources={sources.data}
-          folderHref={folderHref}
-          onEdit={(event) => openEditor(selected, event.currentTarget)}
-          onDelete={() => setDeleting(selected)}
-          onJobStarted={onJobStarted}
-        />
-      )}
-      <SourceFormModal
-        opened={editor !== null}
-        source={editor?.source ?? null}
-        sources={sources.data ?? []}
-        onClose={() => setEditor(null)}
-        onSaved={showSaved}
-        onJobStarted={onJobStarted}
-      />
-      <DeleteSourceModal source={deleting} onClose={() => setDeleting(null)} onDeleted={removeFromView} />
+        ) : null}
+      </Stack>
+      {dialog?.kind === 'folder' ? <SourceFormModal source={dialog.source} sources={entries}
+        onClose={() => setDialog(null)} onSaved={finish} /> : null}
+      {dialog?.kind === 'delete' ? <DeleteSourceModal source={dialog.source} onClose={() => setDialog(null)} onSaved={finish} /> : null}
+      {dialog?.kind === 'plan' ? <PlanEditor source={dialog.source} currentSource={entries.find(({ id }) => id === dialog.source.id)}
+        onClose={() => setDialog(null)} onSaved={finish} onJobStarted={onJobStarted} /> : null}
+      {location && sources.data ? <LinkedPlanEditor key={JSON.stringify([directory, planId])} location={location} sources={sources.data}
+        onClose={closeLinked} onSaved={finish} onJobStarted={onJobStarted} /> : null}
     </section>
   );
 }
 
-function FolderTriggers({ config }: { config: SourceConfig }) {
-  const enabledRules = config.actions?.filter((rule) => isEditableSourceAction(rule.action.kind) && (rule.enabled ?? true)) ?? [];
-  return (
-    <Group gap="xs">
-      <RuleStatus
-        enabled={SOURCE_ACTION_KINDS.some((kind) => isActionEnabled(config, kind))}
-        scheduleCount={enabledRules.reduce((count, rule) => count + (rule.schedules?.length ?? 0), 0)}
-        watch={Boolean(config.watch) && isActionEnabled(config, 'scan')}
-        onDiscovery={enabledRules.some((rule) => rule.on_discovery)}
-      />
-    </Group>
-  );
-}
-
-function FolderDetail({ source, sources, folderHref, onEdit, onDelete, onJobStarted }: {
-  source: Source;
-  sources: readonly Source[];
-  folderHref: (source: Source | null) => string;
-  onEdit: MouseEventHandler<HTMLButtonElement>;
-  onDelete: () => void;
+function LinkedPlanEditor({ location, sources, onClose, onSaved, onJobStarted }: {
+  location: PlanLocation;
+  sources: readonly SourceView[];
+  onClose: () => void;
+  onSaved: (notice: AutomationNotice) => void;
   onJobStarted: (job: Job) => void;
 }) {
   const { t } = useTranslation();
-  const run = useRunSource('scan', onJobStarted);
-  const runRule = useRunSourceRule(onJobStarted);
-  const runError = runRule.error ?? run.error;
-  const { directory, watch, watch_quiet_seconds, grace_seconds, actions } = source.config;
-  const folder = sourceFolderLabel(t, directory);
-  const archiveAction = actions?.find(({ action }) => action.kind === 'archive_music')?.action;
-  const archiveRisks = archiveAction?.kind === 'archive_music'
-    ? archiveDecisionRisks(toMusicArchiveForm(archiveAction.archive_music)) : undefined;
+  const { key } = useLocation();
+  const { source, plan, stepIndex } = findPlan(sources, location);
+  const targetExists = location.step_id === undefined || stepIndex >= 0;
+  const [opened, setOpened] = useState(() => source && plan && targetExists ? { source, plan } : null);
+  if (!opened && source && plan && targetExists) setOpened({ source, plan });
 
-  return (
-    <Stack gap="md">
-      <Anchor component={Link} to={folderHref(null)} size="sm" w="fit-content">{t('folderAutomation.allFolders')}</Anchor>
-      <Group justify="space-between" align="center" gap="sm">
-        <Title order={3} size="h5" className={classes.path}>{folder}</Title>
-        <Group gap="xs">
-          <Button size="compact-sm" loading={run.isPending} onClick={() => run.mutate(source.id)}>{t('sources.runNow.scan')}</Button>
-          <Button variant="default" size="compact-sm" aria-haspopup="dialog" onClick={onEdit}>{t('sources.edit')}</Button>
-          <Button variant="subtle" color="red" size="compact-sm" aria-haspopup="dialog" onClick={onDelete}>{t('folderAutomation.remove')}</Button>
-        </Group>
-      </Group>
-      {runError ? (
-        <Alert color="red" role="alert">
-          {runError instanceof ApiError
-            ? t('sources.runFailedWithDetail', { detail: errorLabel(t, runError) })
-            : t('sources.runFailed')}
-        </Alert>
-      ) : null}
-      <SourceQueue sourceId={source.id} />
-      <FolderScope directory={directory} sources={sources} folderHref={folderHref} />
-      {watch ? <Text size="sm" c="dimmed">{t('folderAutomation.watchQuietSummary', { seconds: watch_quiet_seconds ?? DEFAULT_WATCH_QUIET_SECONDS })}</Text> : null}
-      <Text size="sm" c="dimmed">{t('folderAutomation.graceSummary', { seconds: grace_seconds ?? DEFAULT_GRACE_SECONDS })}</Text>
-      {actions?.some(({ action }) => action.kind === 'find_duplicates') ? (
-        <Text size="sm" role="note">{t('folderAutomation.duplicatesManualOnly')}</Text>
-      ) : null}
-      <AutomaticDecisionNotice
-        {...archiveRisks}
-        tags={actions?.some(({ action, enabled }) => (enabled ?? true) && action.kind === 'tag' && action.tagging.overwrite)}
-      />
-      <ul className={classes.list} aria-label={t('sources.fact.action')}>
-        {SOURCE_ACTION_KINDS.map((kind) => {
-          const rule = actions?.find(({ action }) => action.kind === kind);
-          const enabled = isActionEnabled(source.config, kind);
-          return (
-            <li key={kind} className={classes.ruleSummary}>
-              <Group gap="xs">
-                <Text size="sm" fw={500}>{sourceActionLabel(t, kind)}</Text>
-                <RuleStatus
-                  kind={kind}
-                  enabled={enabled}
-                  scheduleCount={rule?.schedules?.length ?? 0}
-                  watch={kind === 'scan' && watch ? true : undefined}
-                  onDiscovery={rule?.on_discovery}
-                />
-                {rule && kind === 'archive_music' ? (
-                  <Button
-                    variant="default"
-                    size="compact-sm"
-                    disabled={runRule.isPending && runRule.variables?.kind !== kind}
-                    loading={runRule.isPending && runRule.variables?.kind === kind}
-                    onClick={() => runRule.mutate({ id: source.id, kind })}
-                  >
-                    {t('musicArchive.automationRun', { action: sourceActionLabel(t, kind) })}
-                  </Button>
-                ) : null}
-              </Group>
-              {rule?.action.kind === 'archive_music' ? (
-                <SourceArchiveSummary form={toMusicArchiveForm(rule.action.archive_music)}
-                  sourceDirectory={source.config.directory} onDiscovery={rule.on_discovery} />
-              ) : null}
-              {rule?.schedules?.map(({ time, timezone = 'UTC' }) => (
-                <Text key={`${time}:${timezone}`} size="sm" c="dimmed">
-                  {t(enabled ? 'sources.scheduleDaily' : 'sources.schedulePaused', { time, timezone })}
-                </Text>
-              ))}
-            </li>
-          );
-        })}
-      </ul>
-    </Stack>
-  );
-}
-
-function DeleteSourceModal({ source, onClose, onDeleted }: { source: Source | null; onClose: () => void; onDeleted: () => void }) {
-  const { t } = useTranslation();
-  const remove = useDeleteSource(onDeleted);
-  const detail = remove.error instanceof ApiError ? errorLabel(t, remove.error) : null;
-
-  function close() {
-    remove.reset();
-    onClose();
+  if (!opened) {
+    return <Alert color="yellow" role="alert" withCloseButton closeButtonLabel={t('rules.dismiss')} onClose={onClose} className={classes.notice}>
+      {t('plans.missingReference')}
+    </Alert>;
   }
 
+  return <PlanEditor source={opened.source} currentSource={source} original={opened.plan}
+    focusStepId={location.step_id} focusKey={key} onClose={onClose} onSaved={onSaved} onJobStarted={onJobStarted} />;
+}
+
+function DirectoryCard({ source, sources, onSettings, onAddPlan, onDelete }: {
+  source: SourceView;
+  sources: readonly SourceView[];
+  onSettings: () => void;
+  onAddPlan: () => void;
+  onDelete: () => void;
+}) {
+  const { t } = useTranslation();
+  const { directory, enabled, grace_seconds, ignore, plans = [] } = source.config;
+  const titleId = `automation-folder-${source.id}`;
+  const reason = pauseReason(enabled);
+
   return (
-    <Modal
-      opened={source !== null}
-      onClose={close}
-      title={t('folderAutomation.removeTitle')}
-      closeButtonProps={{ 'aria-label': t('controls.closeDialog') }}
-      centered
-    >
-      {source === null ? null : (
-        <Stack gap="md">
-          <Text size="sm">{t('folderAutomation.removeConfirm', { folder: sourceFolderLabel(t, source.config.directory) })}</Text>
-          {remove.isError ? (
-            <Alert color="red" role="alert">
-              {detail === null ? t('sources.deleteFailed') : t('sources.deleteFailedWithDetail', { detail })}
-            </Alert>
-          ) : null}
-          <Group justify="flex-end" gap="xs">
-            <Button variant="default" onClick={close}>
-              {t('sources.form.cancel')}
-            </Button>
-            <Button color="red" loading={remove.isPending} onClick={() => remove.mutate(source.id)}>
-              {t('folderAutomation.removeTitle')}
-            </Button>
+    <li className={classes.directory} id={titleId}>
+      <Stack gap="sm">
+        <Group justify="space-between" align="flex-start">
+          <Group gap="xs" className={classes.directoryHeading} wrap="nowrap" align="flex-start">
+            <IconFolder className={classes.folderIcon} size={21} aria-hidden />
+            <div>
+              <Title order={3} size="h5" id={`${titleId}-name`} className={classes.path}><bdi>{sourceFolderLabel(t, directory)}</bdi></Title>
+              <Text size="xs" c="var(--md-ink-muted)">{t('folderAutomation.graceSummary', { seconds: grace_seconds ?? DEFAULT_GRACE_SECONDS })}</Text>
+            </div>
           </Group>
-        </Stack>
-      )}
-    </Modal>
+          <Badge color={reason ? 'gray' : 'teal'} variant="light">{t(`sources.status.${reason ?? 'enabled'}`)}</Badge>
+        </Group>
+        <FolderScope directory={directory} sources={sources} folderHref={({ id }) => `#automation-folder-${id}`} />
+        {ignore?.length ? <div>
+          <Text size="xs" fw={600}>{t('folderAutomation.ignore')}</Text>
+          <Text size="xs" className={classes.path}><bdi>{ignore.join(' · ')}</bdi></Text>
+        </div> : null}
+        {plans.length > 0 ? (
+          <ul className={classes.planList} role="list" aria-label={sourceFolderLabel(t, directory)}>
+            {plans.map((plan) => <PlanSummary key={plan.id} source={source} plan={plan} />)}
+          </ul>
+        ) : <Text size="sm" c="var(--md-ink-muted)">{t('plans.empty')}</Text>}
+        <Group gap="xs" className={classes.directoryActions}>
+          <Button size="compact-sm" variant="light" aria-haspopup="dialog" aria-describedby={`${titleId}-name`}
+            onClick={onAddPlan} leftSection={<IconPlus size={15} />}>{t('plans.add')}</Button>
+          <Button size="compact-sm" variant="default" aria-haspopup="dialog" aria-describedby={`${titleId}-name`}
+            onClick={onSettings}>{t('folderAutomation.editTitle')}</Button>
+          <Button size="compact-sm" variant="subtle" color="red" aria-haspopup="dialog" aria-describedby={`${titleId}-name`}
+            onClick={onDelete}>{t('folderAutomation.removeTitle')}</Button>
+        </Group>
+      </Stack>
+    </li>
   );
 }
 
-function SourceQueue({ sourceId }: { sourceId: string }) {
+function PlanSummary({ source, plan }: { source: SourceView; plan: AutomationPlan }) {
   const { t } = useTranslation();
-  const { graph, jobs } = useQueue();
-  const entries = graph.nodes.flatMap((node) => {
-    const job = jobs.get(node.job_id);
-    return job?.origin?.source_id === sourceId && isMainQueueNode(node) ? [{ node, job }] : [];
-  });
-  if (entries.length === 0) return null;
+  const reason = pauseReason(source.config.enabled, plan.enabled);
+  const latest = source.latest_runs.find(({ plan_id }) => plan_id === plan.id);
+  const headingId = `automation-plan-${source.id}-${plan.id}`;
+
   return (
-    <section aria-label={t('history.active')}>
-      <Title order={4} size="sm" mb="xs">{t('history.active')}</Title>
-      <ul className={classes.list}>
-        {entries.map(({ node, job }) => (
-          <li key={node.id} className={classes.ruleSummary}>
-            <Group gap="xs">
-              <QueueJobLink node={node} />
-              <StatusBadge status={node.status} />
-              <TriggerChip job={job} />
-            </Group>
-            {node.status === 'waiting_for_writes' ? <JobStateLine job={{ ...job, status: node.status }} compact /> : null}
-            <QueueWaits node={node} compact />
-          </li>
-        ))}
-      </ul>
-    </section>
+    <li className={classes.plan}>
+      <Stack gap="xs">
+        <Group justify="space-between" wrap="wrap" align="flex-start">
+          <div className={classes.planName}>
+            <Title order={4} size="h6" id={headingId}><bdi>{plan.name}</bdi></Title>
+            {reason ? <Text size="xs" c="var(--md-ink-muted)">{t(`sources.status.${reason}`)}</Text> : null}
+          </div>
+          <Button component={Link} to={planHref({ directory: source.config.directory, plan_id: plan.id })}
+            preventScrollReset size="compact-sm" variant="default" aria-haspopup="dialog" aria-describedby={headingId}>
+            {t('plans.edit')}
+          </Button>
+        </Group>
+        <ol className={classes.planSteps}>
+          {plan.steps.map(({ id, task }) => <li key={id}>{t(`jobKind.${taskKind(task)}`)}</li>)}
+        </ol>
+        {plan.triggers?.length ? (
+          <ul className={classes.savedSchedules} role="list">
+            {plan.triggers.map((trigger) => <SavedSchedule key={trigger.id} trigger={trigger}
+              reason={pauseReason(source.config.enabled, plan.enabled, trigger.enabled)} />)}
+          </ul>
+        ) : <Text size="xs" c="var(--md-ink-muted)">{t('plans.noSchedules')}</Text>}
+        {latest ? <Anchor component={Link} to={`/jobs/${encodeURIComponent(latest.job_id)}`} size="sm" w="fit-content" aria-describedby={headingId}>
+          {t('plans.latest', { status: t(`jobStatus.${latest.status}`) })}
+        </Anchor> : <Text size="xs" c="var(--md-ink-muted)">{t('plans.noRuns')}</Text>}
+      </Stack>
+    </li>
+  );
+}
+
+function SavedSchedule({ trigger, reason }: { trigger: PlanTrigger; reason: ReturnType<typeof pauseReason> }) {
+  const { t } = useTranslation();
+  const preview = useSchedulePreview(reason ? null : trigger.schedule);
+
+  return (
+    <li>
+      <Text size="sm"><ScheduleDescription schedule={trigger.schedule} /></Text>
+      {reason ? <Text size="xs" c="var(--md-ink-muted)">{t(`sources.status.${reason}`)}</Text> : null}
+      {preview.data ? <NextRunTime nextAt={preview.data.next_at} timezone={trigger.schedule.timezone} /> : null}
+      {preview.isError ? <Text size="xs" c="var(--md-ink-muted)">{t('schedules.previewFailed')}</Text> : null}
+    </li>
   );
 }

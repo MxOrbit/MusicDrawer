@@ -407,7 +407,6 @@ impl Application {
                     for node in plan {
                         let id = node.id;
                         if !node.blockers.is_empty()
-                            || node.status == JobStatus::WaitingForWrites
                             || node.status.is_terminal()
                             || active.contains(&id)
                         {

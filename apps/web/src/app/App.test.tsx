@@ -8,7 +8,7 @@ import { JOB_OUTCOMES } from '../features/jobs/outcomes';
 import { jobView, ViewStore, ViewStoreContext } from '../features/console/viewStore';
 import { defaultTaggingOptions } from '../features/tagging/options';
 import { appI18n } from '../i18n';
-import { createFakeApi, makeFile, makeItem, makeJob, makeJobFile, makeQueueNode, makeSource, type FakeApiState, type SelectionRequest } from '../test/fakeApi';
+import { createFakeApi, makeFile, makeItem, makeJob, makeJobFile, makeQueueNode, type FakeApiState, type SelectionRequest } from '../test/fakeApi';
 import { App } from './App';
 import { Providers } from './Providers';
 
@@ -1159,23 +1159,6 @@ describe('jobs started from the inspector', () => {
 describe('queue, resume and history', () => {
   beforeEach(() => window.localStorage.clear());
 
-  const collecting = makeJob({
-    id: 'job-w',
-    kind: 'scan',
-    status: 'waiting_for_writes',
-    trigger: 'watch',
-    directory: 'Inbox',
-    origin: { source_id: 'source-1', trigger: 'watch', batch_id: 'batch-1' },
-    watch_batch: { first_event_at: Date.now() - 20_000, last_event_at: Date.now() - 4_000, file_count: 7 },
-  });
-
-  it('shows a collecting watch batch in the queue with its file count and last change', async () => {
-    renderApp('/', { jobs: [collecting], files: library(1) });
-    const queue = await screen.findByRole('region', { name: 'Job queue' });
-    expect(await within(queue).findByText(/Collecting changes · 7 files · last change/)).toBeInTheDocument();
-    expect(within(queue).getByRole('img', { name: 'Watch' })).toBeInTheDocument();
-  });
-
   it('lists active jobs before finished ones and cancels from the queue row', async () => {
     const user = userEvent.setup();
     const { cancelled, api } = renderApp('/', {
@@ -1262,9 +1245,9 @@ describe('queue, resume and history', () => {
     expect(cancelled).toEqual(['archive', 'organize']);
   });
 
-  it('renders scheduled trigger merges as separate history rows at their server positions', async () => {
+  it('renders scheduled runs as separate history rows at their server positions', async () => {
     const common = { kind: 'scan' as const, directory: 'Inbox', trigger: 'automatic' as const, status: 'queued' as const };
-    const first = makeJob({ ...common, id: 'first', trigger_count: 4, created_at: 3000 });
+    const first = makeJob({ ...common, id: 'first', created_at: 3000 });
     const manual = makeJob({ id: 'manual', kind: 'archive_music', directory: 'Inbox', status: 'queued', created_at: 2000 });
     const later = makeJob({ ...common, id: 'later', created_at: 1000 });
     renderApp('/jobs', {
@@ -1273,22 +1256,6 @@ describe('queue, resume and history', () => {
     });
     const active = within(await screen.findByRole('table', { name: 'Active' }));
     expect(active.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual(['/jobs/first', '/jobs/manual', '/jobs/later']);
-    expect(await active.findByText('4 triggers combined')).toBeInTheDocument();
-    expect(active.queryByText('1 triggers combined')).not.toBeInTheDocument();
-  });
-
-  it('shows Watch collection and trigger count for the configured folder in automation', async () => {
-    const watch = { ...collecting, trigger_count: 3 };
-    renderApp('/automation?folder=source-1', {
-      jobs: [watch, ...Array.from({ length: 100 }, (_, index) => makeJob({
-        id: `other-${index}`, status: 'queued', created_at: watch.created_at + index + 1,
-      }))],
-      sources: [makeSource({ directory: 'Inbox', watch: true })],
-    });
-    const source = within(screen.getByRole('main'));
-    expect(await source.findByText('3 triggers combined')).toBeInTheDocument();
-    expect(source.getByText(/Collecting changes · 7 files · last change/)).toBeInTheDocument();
-    expect(source.getByRole('link', { name: /Library scan #job-w/ })).toHaveAttribute('href', '/jobs/job-w');
   });
 
   it('shows a queued duplicate deletion in its parent scan and cancels by queue ID', async () => {

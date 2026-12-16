@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -145,6 +145,8 @@ impl Application {
             let job_id = job.id.clone();
             let input_path = item.path.clone();
             let content_plan = content_plan.cloned();
+            let filter = job.automation_ignore();
+            let automated = job.origin.is_some();
             let outcome = match planned {
                 Err(error) if error.is::<Deferred>() => return Err(error),
                 Err(error) => Ok(Err(error)),
@@ -172,7 +174,54 @@ impl Application {
                         } else if published_only {
                             recover(proof.as_ref().expect("terminal copy has staging evidence"))
                         } else {
+                            if automated {
+                                let (directory, audio) =
+                                    crate::infrastructure::filesystem::open_parent(&root, &source)?;
+                                let source_parent = Path::new(&source)
+                                    .parent()
+                                    .context("Missing copy source folder")?;
+                                let (target_parent, filename) =
+                                    target.rsplit_once('/').unwrap_or(("", &target));
+                                if let Some(path) =
+                                    [&source, &target].into_iter().find(|path| filter(path))
+                                {
+                                    return Ok(
+                                        Err(super::ExcludedArchivePath(path.clone()).into()),
+                                    );
+                                }
+                                for lyric in crate::infrastructure::filesystem::lyrics::lyric_names(
+                                    &directory, audio,
+                                )? {
+                                    let input = source_parent.join(&lyric);
+                                    if filter(&input.to_string_lossy()) {
+                                        return Ok(Err(super::ExcludedArchivePath(
+                                            input.to_string_lossy().into_owned(),
+                                        )
+                                        .into()));
+                                    }
+                                    if let Some(name) =
+                                        crate::infrastructure::filesystem::links::lyric_target(
+                                            &lyric, audio, filename,
+                                        )
+                                    {
+                                        let output = Path::new(target_parent).join(name);
+                                        if filter(&output.to_string_lossy()) {
+                                            return Ok(Err(super::ExcludedArchivePath(
+                                                output.to_string_lossy().into_owned(),
+                                            )
+                                            .into()));
+                                        }
+                                    }
+                                }
+                            }
                             let mut persist = |proof: &CopyProof| {
+                                if let Some(path) = proof
+                                    .recovery_lyrics(&target)
+                                    .into_iter()
+                                    .find(|path| filter(path))
+                                {
+                                    return Err(super::ExcludedArchivePath(path).into());
+                                }
                                 let payload = serde_json::to_string(proof)?;
                                 // This callback runs on the blocking worker while the
                                 // staged descriptors are pinned, before promotion.
@@ -300,7 +349,7 @@ impl Application {
                                 work
                             } else {
                                 let work = plan
-                                    .begin_copy(&root, &target, &identity, copy)
+                                    .begin_copy(&root, &target, &identity, copy, &filter)
                                     .map_err(defer)?;
                                 checkpoint(&work).map_err(defer)?;
                                 work
@@ -515,6 +564,9 @@ impl Application {
                         None => continue,
                     }
                 }
+                Ok(Err(error)) | Err(error) if error.is::<super::ExcludedArchivePath>() => {
+                    ("automation_ignored", error)
+                }
                 Ok(Err(error)) => ("album_copy_conflict", error),
                 Err(error) if error.is::<Deferred>() => return Err(error),
                 Err(error) if published_only => {
@@ -544,12 +596,18 @@ impl Application {
                     stage: FileErrorStage::Copy,
                     message: detail,
                 });
-            if failure.is_none() || reason == "album_copy_failed" {
+            if failure.is_none()
+                || reason == "album_copy_failed"
+                || failure == Some("automation_ignored")
+            {
                 failure = Some(reason);
             }
         }
-        if let Some(reason) = failure {
-            item.status = if item.status == ItemStatus::Unchanged && reason == "album_copy_conflict"
+        if let Some(reason) = failure
+            && (reason != "automation_ignored" || item.status != ItemStatus::Updated)
+        {
+            item.status = if matches!(reason, "album_copy_conflict" | "automation_ignored")
+                && item.status == ItemStatus::Unchanged
             {
                 ItemStatus::Skipped
             } else {

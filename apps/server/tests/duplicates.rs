@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File, FileTimes},
-    os::unix::fs::{FileExt, MetadataExt, symlink},
+    os::unix::fs::{MetadataExt, symlink},
     path::{Path, PathBuf},
     time::{Duration, UNIX_EPOCH},
 };
@@ -22,10 +22,9 @@ use musicdrawer::{
         duplicates::{DuplicateEvidence, DuplicateGroup, DuplicatePreview, DuplicateState},
         inventory::{FileRecord, JobFile},
         jobs::{ItemStatus, Job, JobKind, JobStatus},
-        sources::{Source, SourceRunMode},
     },
     http::router,
-    infrastructure::{filesystem, monitor, providers::Providers, storage::Store},
+    infrastructure::{providers::Providers, storage::Store},
 };
 use serde_json::{Value, json};
 use sqlx::{Connection, SqliteConnection};
@@ -358,103 +357,39 @@ async fn selected_ids_compare_edited_audio_and_exclude_same_path_replacements() 
 }
 
 #[tokio::test]
-async fn sealed_source_claim_waits_for_an_in_place_edit_but_refuses_a_replacement() -> Result<()> {
+async fn manual_selected_comparison_waits_for_an_in_place_edit_and_refuses_a_replacement()
+-> Result<()> {
+    use rustix::fs::{FlockOperation, flock};
+
     const EDITED: &str = "Inbox/A-Edited.wav";
     const COPY: &str = "Inbox/Copy.wav";
     const REPLACED: &str = "Inbox/Replaced.wav";
-    let temp = tempfile::tempdir()?;
-    let base = temp.path().canonicalize()?;
-    let root = base.join("Music");
-    fs::create_dir_all(root.join("Inbox"))?;
-    write_wav(&root.join(EDITED), 17)?;
+    let f = Fixture::with_busy_limit(Duration::ZERO).await?;
+    f.wav(EDITED, 17)?;
     for path in [COPY, REPLACED] {
-        write_wav(&root.join(path), 29)?;
+        f.wav(path, 29)?;
     }
-    let lyrics = fs::File::create(root.join(EDITED).with_extension("lrc"))?;
-    lyrics.set_len(8 * 1024 * 1024)?;
-    let meta = fs::metadata(&root)?;
-    let source = Source {
-        id: uuid::Uuid::new_v4().to_string(),
-        config: serde_json::from_value(json!({
-            "directory":"Inbox",
-            "actions":[{"action":{"kind":"find_duplicates","duplicates":{}}}]
-        }))?,
-        root_key: format!("{}:{}:{}", meta.dev(), meta.ino(), root.display()),
-        revision: 1,
-    };
-    let queued: Job = serde_json::from_value(json!({
-        "id": uuid::Uuid::new_v4().to_string(),
-        "kind":"find_duplicates", "directory":"Inbox",
-        "duplicates":{}, "origin":{"source_id":source.id,"trigger":"manual"},
-        "trigger":"manual", "can_resume":false, "revision":0, "created_at":0,
-        "status":"queued", "updated":0, "unchanged":0, "skipped":0, "failed":0, "missing_tags":0
-    }))?;
-    let store = Store::connect("sqlite::memory:").await?;
-    assert!(store.create_folder_automation(&source).await?);
-    assert!(
-        store
-            .start_automation(&source, &queued, SourceRunMode::WholeDirectory)
-            .await?
-    );
-    let mut versions = Vec::new();
-    for path in [EDITED, COPY, REPLACED] {
-        versions.push((path.to_owned(), monitor::fingerprint(&root, path)?.0));
-    }
-    assert_eq!(
-        store
-            .claim_source_page(&queued, &source.root_key, &versions)
-            .await?
-            .len(),
-        3
-    );
-    for (path, _) in &versions {
-        store
-            .bind_file_observation(
-                &queued.id,
-                path,
-                &filesystem::observe_identity(&root, path)?,
-            )
-            .await?;
-    }
-    store.seal_automation(&queued.id).await?;
-    write_wav(&root.join(EDITED), 29)?;
-    fs::copy(root.join(COPY), base.join("new.wav"))?;
-    fs::rename(base.join("new.wav"), root.join(REPLACED))?;
-
-    // Hold source-version verification in ReadChanged. An audio flock
-    // alone would park later, after the source claim had resolved.
-    let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
-    let (started, ready) = tokio::sync::oneshot::channel();
-    let writer = std::thread::spawn(move || -> std::io::Result<()> {
-        lyrics.write_all_at(b"x", 0)?;
-        let _ = started.send(());
-        let mut byte = b'y';
-        while matches!(
-            stopped.try_recv(),
-            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
-        ) {
-            lyrics.write_all_at(&[byte], 0)?;
-            byte ^= 1;
-            std::thread::sleep(Duration::from_micros(100));
-        }
-        Ok(())
-    });
-    ready.await?;
-    let application = Application::start_with_file_busy_timeout(
-        root.clone(),
-        store,
-        Providers::new()?,
-        Duration::ZERO,
-    );
-    let f = Fixture {
-        temp,
-        root,
-        app: router(application.clone(), base.join("web")),
-        service: application,
-    };
+    let selection = f.select_files(&[EDITED, COPY, REPLACED]).await?;
+    let locked = File::open(f.root.join(EDITED))?;
+    flock(&locked, FlockOperation::LockExclusive)?;
+    f.copy(COPY, "Outside/replacement.wav")?;
+    fs::rename(
+        f.root.join("Outside/replacement.wav"),
+        f.root.join(REPLACED),
+    )?;
+    let before = fs::read(f.root.join(REPLACED))?;
+    let (status, body) = f
+        .request(
+            "POST",
+            "/api/jobs",
+            Some(json!({"kind":"find_duplicates","directory":"Inbox","selection":selection})),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let queued: Job = serde_json::from_value(body)?;
     let stats_url = format!("/api/jobs/{}/stats", queued.id);
     let items_url = format!("/api/jobs/{}/items?include_unchanged=true", queued.id);
-    let parked = tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let (status, stats) = f.request("GET", &stats_url, None).await?;
             ensure!(status == StatusCode::OK, "{status}: {stats}");
@@ -463,7 +398,7 @@ async fn sealed_source_claim_waits_for_an_in_place_edit_but_refuses_a_replacemen
             let rows: Vec<JobFile> = serde_json::from_value(rows)?;
             ensure!(
                 rows.iter().all(|row| row.result.path != EDITED),
-                "the changing claim produced a terminal row before the writer stopped: {rows:?}"
+                "the locked file produced a terminal row: {rows:?}"
             );
             if stats["file_waiting"]["paths"] == json!([EDITED])
                 && rows.iter().any(|row| row.result.path == COPY)
@@ -473,10 +408,14 @@ async fn sealed_source_claim_waits_for_an_in_place_edit_but_refuses_a_replacemen
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
-    .await;
-    drop(stop);
-    writer.join().expect("lyrics writer panicked")?;
-    parked.context("changing source claim did not park while a later file progressed")??;
+    .await
+    .context("locked file did not park while a later file progressed")??;
+    f.wav(EDITED, 29)?;
+    assert_eq!(
+        fs::metadata(f.root.join(EDITED))?.ino(),
+        locked.metadata()?.ino()
+    );
+    flock(locked, FlockOperation::Unlock)?;
     let job = f.finish(&queued.id).await?;
     assert_eq!((job.unchanged, job.skipped, job.failed), (2, 1, 0));
     let group = f.only_group(&job).await?;
@@ -485,6 +424,12 @@ async fn sealed_source_claim_waits_for_an_in_place_edit_but_refuses_a_replacemen
         evidence(&group, EDITED, COPY),
         Some(DuplicateEvidence::IdenticalFile)
     );
+    let (status, body) = f.request("GET", &items_url, None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rows: Vec<JobFile> = serde_json::from_value(body)?;
+    assert!(rows.iter().any(|row| row.result.path == REPLACED
+        && row.result.reason.as_deref() == Some("source_file_changed")));
+    assert_eq!(fs::read(f.root.join(REPLACED))?, before);
     Ok(())
 }
 
@@ -798,15 +743,6 @@ async fn validates_job_scope_filter_paging_and_delete_selection() -> Result<()> 
             )
         );
     }
-    assert_eq!(
-        f.request(
-            "POST",
-            "/api/sources",
-            Some(json!({"directory":"Inbox", "action":{"kind":"find_duplicates"}}))
-        )
-        .await?,
-        error(StatusCode::BAD_REQUEST, "invalid_source")
-    );
     let (status, kept) = f.request("POST", &format!("{url}/keep"), None).await?;
     assert_eq!(status, StatusCode::OK, "{kept}");
     let kept: DuplicateGroup = serde_json::from_value(kept)?;

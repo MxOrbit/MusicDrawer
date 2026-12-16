@@ -216,11 +216,17 @@ async fn online_archive_and_manual_tagging_share_sources_and_remember_modes_inde
     let read_archive = || request(&app, "GET", "/api/archive/preferences", Value::Null);
     let manual = |options| json!({"kind":"archive_music", "directory":"Inbox", "archive_music":{"albums":options}});
     let automation = |options| {
-        json!({"directory":"Inbox", "actions":[
-            {"enabled":false, "action":{"kind":"archive_music", "archive_music":{"albums":options}}},
-            {"enabled":false, "action":{"kind":"tag", "tagging":{
+        let plan = |kind: &str, mode: &str, config: Value| {
+            json!({
+                "id":kind, "name":kind, "steps":[{"id":"step","mode":mode,"task":{"kind":"inline","config":config}}],
+                "triggers":[{"id":"daily","schedule":{"kind":"daily","time":"03:00","timezone":"UTC"}}]
+            })
+        };
+        json!({"directory":"Inbox", "plans":[
+            plan("archive_music", "scan", json!({"kind":"archive_music", "archive_music":{"albums":options}})),
+            plan("tag", "incremental", json!({"kind":"tag", "tagging":{
                 "catalogs":["musicbrainz"], "fields":["title"], "match_mode":"relaxed"
-            }}}
+            }}))
         ]})
     };
     let ordered = json!(["netease", "musicbrainz"]);
@@ -342,11 +348,11 @@ async fn online_archive_and_manual_tagging_share_sources_and_remember_modes_inde
     let (status, source) = request(&app, "POST", "/api/sources", automation(rules.clone())).await?;
     assert_eq!(status, StatusCode::CREATED, "{source}");
     assert_eq!(
-        source["config"]["actions"][0]["action"]["archive_music"]["albums"]["match_mode"],
+        source["config"]["plans"][0]["steps"][0]["task"]["config"]["archive_music"]["albums"]["match_mode"],
         "strict"
     );
     assert_eq!(
-        source["config"]["actions"][1]["action"]["tagging"]["match_mode"],
+        source["config"]["plans"][1]["steps"][0]["task"]["config"]["tagging"]["match_mode"],
         "relaxed"
     );
     let id = source["id"].as_str().unwrap();
@@ -357,7 +363,7 @@ async fn online_archive_and_manual_tagging_share_sources_and_remember_modes_inde
             &app,
             "PUT",
             &format!("/api/sources/{id}"),
-            automation(invalid)
+            json!({"revision":1,"config":automation(invalid)})
         )
         .await?,
         (
@@ -371,19 +377,19 @@ async fn online_archive_and_manual_tagging_share_sources_and_remember_modes_inde
         &app,
         "PUT",
         &format!("/api/sources/{id}"),
-        automation(updated),
+        json!({"revision":1,"config":automation(updated)}),
     )
     .await?;
     assert_eq!(status, StatusCode::OK, "{source}");
     assert_eq!(
-        source["config"]["actions"][0]["action"]["archive_music"]["albums"]["match_mode"],
+        source["config"]["plans"][0]["steps"][0]["task"]["config"]["archive_music"]["albums"]["match_mode"],
         "relaxed"
     );
     for kind in ["archive_music", "tag"] {
         let (status, job) = request(
             &app,
             "POST",
-            &format!("/api/sources/{id}/run/{kind}"),
+            &format!("/api/sources/{id}/plans/{kind}/triggers/daily/run?revision=2"),
             Value::Null,
         )
         .await?;

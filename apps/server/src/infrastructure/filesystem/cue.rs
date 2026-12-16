@@ -78,6 +78,14 @@ impl Captured {
         text::references(&self.bytes, parent)
     }
 
+    /// A second, malformed directive does not erase an independently resolved FILE.
+    pub(crate) fn audio_dependencies(&self) -> Vec<String> {
+        self.references().unwrap_or_else(|_| {
+            let parent = split_path(self.path()).map_or("", |(parent, _)| parent);
+            text::inspect_audio(&self.bytes, parent).map_or_else(Vec::new, |sheet| sheet.references)
+        })
+    }
+
     pub(crate) fn protected_content(
         &self,
         root: &Path,
@@ -230,6 +238,23 @@ pub(crate) enum Step {
     Done(AttachmentResult),
     /// Preserve the saved intent. Publication or cleanup remains unproved.
     Pending(AttachmentResult),
+}
+
+/// Resolve the name that a moved sheet would use without creating its folder.
+pub(crate) fn preview_target(root: &Path, source: &str, parent: &str) -> Result<String> {
+    let (source_parent, name) = split_path(source).context("Invalid captured CUE path")?;
+    if source_parent == parent {
+        return Ok(source.to_owned());
+    }
+    match open_directory(root, parent) {
+        Ok(directory) => free_target(root, &directory, parent, name),
+        Err(error)
+            if error.downcast_ref::<rustix::io::Errno>() == Some(&rustix::io::Errno::NOENT) =>
+        {
+            Ok(relative_path(parent, name))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Plan for the actual destination after the target parent exists. Every FILE

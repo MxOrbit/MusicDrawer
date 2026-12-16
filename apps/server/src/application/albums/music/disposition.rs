@@ -12,12 +12,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::super::{Application, Deferred, PublishedPrimary, mapping_error};
+use super::super::{
+    Application, Deferred, PublishedPrimary, excluded_archive_issue, mapping_error,
+};
 use crate::{
     application::queue::{check_cancelled, spawn_publication},
     domain::{
         admission::normalized_path,
-        diagnostics::{ArchiveDeletionPreview, FileErrorStage},
+        diagnostics::{ArchiveDeletionPreview, FileError, FileErrorStage},
         inventory::InventoryObservation,
         jobs::{ItemStatus, Job, JobItem, JobKind},
         organization::{ArchiveOutput, LoserDisposition, UnitSelection, UnitStrategy},
@@ -75,6 +77,7 @@ impl Plan {
 pub(super) enum Outcome {
     Pending,
     Kept,
+    Protected(FileError),
     Moved(String),
     Deleted,
 }
@@ -175,9 +178,9 @@ pub(in crate::application::albums) async fn before_placement(
     source: &str,
     standard: &str,
     plan: Option<Plan>,
-) -> Result<()> {
+) -> Result<Option<FileError>> {
     if job.kind != JobKind::ArchiveMusic || job.status.is_terminal() {
-        return Ok(());
+        return Ok(None);
     }
     let _guard = app.mutation.lock().await;
     check_cancelled()?;
@@ -194,7 +197,7 @@ pub(in crate::application::albums) async fn before_placement(
                 .map(|path| (path.clone(), State::Waiting))
                 .collect::<BTreeMap<_, _>>();
             if states.is_empty() {
-                return Ok(());
+                return Ok(None);
             }
             let work = Work {
                 plan,
@@ -208,7 +211,7 @@ pub(in crate::application::albums) async fn before_placement(
             journal.save(&work, None, false).await?;
             work
         }
-        _ => return Ok(()),
+        _ => return Ok(None),
     };
     if !matches!(
         work.plan.policy,
@@ -216,14 +219,37 @@ pub(in crate::application::albums) async fn before_placement(
     ) || work.plan.winner.path != source
         || work.standard != standard
     {
-        return Ok(());
+        return Ok(None);
     }
     let paths: Vec<_> = work
         .states
-        .keys()
-        .filter(|path| occupies(path, standard))
-        .cloned()
+        .iter()
+        .filter(|(path, state)| occupies(path, standard) && !matches!(state, State::Finished(_)))
+        .map(|(path, _)| path.clone())
         .collect();
+    if !paths.is_empty() && source != standard {
+        let ignored = job.automation_ignore();
+        if let Some(path) = work.plan.winner.paths().find(|path| ignored(path)) {
+            return Ok(Some(excluded_archive_issue(path)));
+        }
+        if let Some(issue) = app
+            .protected_audio_dependency(
+                job,
+                source,
+                work.plan
+                    .winner
+                    .paths()
+                    .filter(|path| {
+                        *path != source && !work.plan.winner.shared_lyrics.contains(*path)
+                    })
+                    .collect(),
+                Some((standard, None)),
+            )
+            .await?
+        {
+            return Ok(Some(issue));
+        }
+    }
     for path in paths {
         Box::pin(advance(
             &mut journal,
@@ -233,7 +259,7 @@ pub(in crate::application::albums) async fn before_placement(
         ))
         .await?;
     }
-    Ok(())
+    Ok(None)
 }
 
 fn occupies(source: &str, standard: &str) -> bool {
@@ -514,7 +540,17 @@ async fn advance(
                 let standard = work.standard.clone();
                 app.check_pending_retargets(&scopes).await?;
                 app.check_commit_grace(job, path, false).await?;
-                let valid = app.source_path_owned(job, path).await?
+                let ignored = job.automation_ignore();
+                let excluded = scopes.iter().find(|path| ignored(path));
+                let protection = if let Some(excluded) = excluded {
+                    Some(excluded_archive_issue(excluded))
+                } else {
+                    app.protected_cue_dependency(job, path, None)
+                        .await
+                        .map_err(retry)?
+                };
+                let valid = protection.is_none()
+                    && app.source_path_owned(job, path).await?
                     && spawn_publication(move || -> Result<bool> {
                         if !source.current(&root)?
                             || !source.unreferenced(&root, &authority)?
@@ -533,8 +569,9 @@ async fn advance(
                         }
                     })
                     .await??;
-                let next = if !valid
-                    || (!before && work.plan.policy == LoserDisposition::StandardPath)
+                let next = if let Some(issue) = protection {
+                    State::Finished(Outcome::Protected(issue))
+                } else if !valid || (!before && work.plan.policy == LoserDisposition::StandardPath)
                 {
                     State::Finished(Outcome::Kept)
                 } else if moving {

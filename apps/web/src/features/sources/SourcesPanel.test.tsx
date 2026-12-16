@@ -1,652 +1,407 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { ApiError } from '../../api/errors';
-import { App } from '../../app/App';
+import type { AutomationPlan, PlanStep, TaskRule } from '../../api/types';
 import { Providers } from '../../app/Providers';
 import { appI18n } from '../../i18n';
 import { createFakeApi, makeSource } from '../../test/fakeApi';
 import { defaultTaggingOptions } from '../tagging/options';
 import { SourcesPanel } from './SourcesPanel';
 
-const actionNames = [
-  'Library scan',
-  'Tag files',
-  'Archive music',
-];
+const t = appI18n.t;
+const plan: AutomationPlan = {
+  id: 'nightly', name: 'Nightly', enabled: true,
+  steps: [{ id: 'scan', task: { kind: 'scan' }, mode: 'whole_directory' }],
+  triggers: [{ id: 'timer', enabled: true, schedule: { kind: 'daily', time: '03:00', timezone: 'UTC' } }],
+};
+const tagRule: TaskRule = { id: 'tagging', version: 2, name: 'Tagging', config: { kind: 'tag', tagging: defaultTaggingOptions() } };
 
-function renderSources(state: Partial<Parameters<typeof createFakeApi>[0]> = {}, path = '/automation') {
-  window.history.replaceState(null, '', path);
-  const fake = createFakeApi({ jobs: [], items: {}, directories: { '': ['Inbox'] }, ...state });
-  const onJobStarted = vi.fn();
-  render(
-    <Providers api={fake.api}>
-      <SourcesPanel onJobStarted={onJobStarted} />
-    </Providers>,
-  );
-  return { ...fake, onJobStarted };
-}
+beforeEach(async () => {
+  await appI18n.changeLanguage('en');
+  window.history.replaceState({}, '', '/automation');
+});
 
-async function chooseFolder(user: ReturnType<typeof userEvent.setup>, folder: string) {
-  await user.click(screen.getByRole('button', { name: 'Browse…' }));
-  const picker = await screen.findByRole('dialog', { name: 'Choose a folder' });
-  await user.click(await within(picker).findByRole('button', { name: `Open ${folder}` }));
-  await user.click(await within(picker).findByRole('button', { name: `Use ${folder}` }));
-  await waitFor(() => expect(screen.getByRole('textbox', { name: 'Folder' })).toHaveValue(`/${folder}`));
-}
+it('creates a folder and a single-step plan, previews the schedule and runs it with its saved revision', async () => {
+  const { api, sourceRequests } = createFakeApi({ jobs: [], items: {}, directories: { '': ['Inbox'] } });
+  const run = vi.spyOn(api, 'runPlanTrigger');
+  const preview = vi.spyOn(api, 'previewSchedule');
+  const started = vi.fn();
+  const user = userEvent.setup();
+  render(<Providers api={api}><SourcesPanel onJobStarted={started} /></Providers>);
 
-function ruleHeader(dialog: HTMLElement, name: string) {
-  return within(dialog).getByRole('button', { name: new RegExp(`^${name}(?: |$)`) });
-}
+  const addFolder = screen.getByRole('button', { name: t('folderAutomation.addTitle') });
+  await waitFor(() => expect(addFolder).toBeEnabled());
+  await user.click(addFolder);
+  const folder = within(await screen.findByRole('dialog', { name: t('folderAutomation.addTitle') }));
+  await user.click(folder.getByRole('button', { name: t('newJob.browse') }));
+  const picker = within(await screen.findByRole('dialog', { name: t('directoryPicker.title') }));
+  await user.click(await picker.findByRole('button', { name: t('directoryPicker.openFolder', { name: 'Inbox' }) }));
+  await user.click(await picker.findByRole('button', { name: t('directoryPicker.selectNamed', { name: 'Inbox' }) }));
+  fireEvent.change(folder.getByRole('textbox', { name: t('folderAutomation.ignore') }), { target: { value: '#recycle/**\n.cache/**' } });
+  await user.click(folder.getByRole('button', { name: t('folderAutomation.save') }));
+  await screen.findByText(t('folderAutomation.saved'));
+  expect(sourceRequests[0]).toMatchObject({ method: 'create', config: { directory: 'Inbox', ignore: ['#recycle/**', '.cache/**'], plans: [] } });
 
-async function openRule(user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement, name: string) {
-  const toggle = ruleHeader(dialog, name);
-  await user.click(toggle);
-  const panelId = toggle.getAttribute('aria-controls');
-  expect(panelId).not.toBeNull();
-  const panel = document.getElementById(panelId!);
-  expect(panel).not.toBeNull();
-  const fields = within(panel!);
-  await fields.findByRole('checkbox', { name: `Enable ${name}` });
-  return fields;
-}
+  await user.click(screen.getByRole('button', { name: t('plans.add') }));
+  const editor = within(await screen.findByRole('dialog', { name: t('plans.add') }));
+  fireEvent.change(editor.getByRole('textbox', { name: t('plans.name') }), { target: { value: 'Morning scan' } });
+  await user.click(editor.getByRole('button', { name: t('plans.addSchedule') }));
+  const zone = editor.getByRole('textbox', { name: t('schedules.timezone') });
+  fireEvent.change(zone, { target: { value: 'Europe/Berlin' } });
+  await waitFor(() => expect(preview).toHaveBeenCalledWith({ kind: 'daily', time: '03:00', timezone: 'Europe/Berlin' }, expect.any(AbortSignal)));
+  expect(await editor.findByText(/Next run.*Europe\/Berlin/)).toBeVisible();
+  expect(editor.queryByRole('button', { name: t('sources.runNow') })).not.toBeInTheDocument();
+  await user.click(editor.getByRole('button', { name: t('plans.save') }));
+  await screen.findByText(t('plans.saved'));
+  const request = sourceRequests[1];
+  const saved = request?.config?.plans?.[0];
+  expect(request?.method).toBe('update');
+  expect(saved).toMatchObject({ name: 'Morning scan', steps: [{ task: { kind: 'scan' }, mode: 'whole_directory' }] });
+  expect(saved?.triggers?.[0]?.schedule).toEqual({ kind: 'daily', time: '03:00', timezone: 'Europe/Berlin' });
 
-function detailRule(name: string) {
-  const row = within(screen.getByRole('list', { name: 'Action' })).getAllByRole('listitem')
-    .find((item) => within(item).queryByText(name, { exact: true }));
-  expect(row).toBeDefined();
-  return within(row!);
-}
+  await user.click(screen.getByRole('link', { name: t('plans.edit') }));
+  const savedEditor = within(await screen.findByRole('dialog', { name: t('plans.edit') }));
+  await user.click(savedEditor.getByRole('button', { name: t('sources.runNow') }));
+  await waitFor(() => expect(started).toHaveBeenCalledWith(expect.objectContaining({ kind: 'scan' })));
+  expect(run).toHaveBeenCalledWith('source-1', saved?.id, saved?.triggers?.[0]?.id, 2);
+});
 
-async function clickAdd(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(await screen.findByRole('button', { name: 'Add folder' }));
-  return screen.findByRole('dialog', { name: 'Add folder' });
-}
+it('shows the overriding folder pause and keeps the trigger choice when pausing a plan', async () => {
+  const source = makeSource({ enabled: false, plans: [plan] });
+  const { api, sourceRequests } = createFakeApi({ jobs: [], items: {}, sources: [source] });
+  const user = userEvent.setup();
+  render(<Providers api={api}><SourcesPanel onJobStarted={vi.fn()} /></Providers>);
 
-describe('folder automation', () => {
-  beforeEach(() => {
-    window.localStorage.clear();
+  await user.click(await screen.findByRole('link', { name: t('plans.edit') }));
+  const editor = within(await screen.findByRole('dialog'));
+  expect(editor.getAllByText(t('sources.status.directory'))).toHaveLength(2);
+  const triggerEnabled = editor.getByRole('switch', { name: t('plans.enableSchedule') });
+  expect(triggerEnabled).toBeChecked();
+  await user.click(editor.getByRole('switch', { name: t('plans.enabled') }));
+  expect(triggerEnabled).toBeChecked();
+  expect(editor.queryByRole('button', { name: t('sources.runNow') })).not.toBeInTheDocument();
+  await user.click(editor.getByRole('button', { name: t('plans.save') }));
+  await screen.findByText(t('plans.saved'));
+  expect(sourceRequests[0]).toMatchObject({ config: { enabled: false, plans: [{ enabled: false, triggers: [{ enabled: true }] }] } });
+});
+
+it('reorders steps with both controls and drag while keeping overrides on the same step', async () => {
+  const source = makeSource({ plans: [{ ...plan, steps: [
+    ...plan.steps, { id: 'tag', task: { kind: 'rule', rule_id: tagRule.id, task_kind: 'tag' }, mode: 'incremental' },
+  ] }] });
+  const { api, sourceRequests } = createFakeApi({ jobs: [], items: {}, sources: [source], rules: [tagRule] });
+  const user = userEvent.setup();
+  render(<Providers api={api}><SourcesPanel onJobStarted={vi.fn()} /></Providers>);
+
+  await user.click(await screen.findByRole('link', { name: t('plans.edit') }));
+  const editor = within(await screen.findByRole('dialog'));
+  const task = t('jobKind.tag');
+  const position = (number: number) => t('plans.stepPosition', { position: number, task });
+  const override = (number: number) => t('plans.overrideLabel', { position: number, task });
+  await user.selectOptions(editor.getByRole('combobox', { name: override(2) }), 'imported');
+  await user.click(editor.getByRole('button', { name: t('plans.moveStepUp', { position: 2 }) }));
+  expect(editor.getByRole('combobox', { name: override(1) })).toHaveValue('imported');
+  expect(editor.queryByRole('button', { name: t('sources.runNow') })).not.toBeInTheDocument();
+
+  const scan = editor.getByRole('button', { name: t('plans.stepPosition', { position: 2, task: t('jobKind.scan') }) });
+  const dataTransfer = { setData: vi.fn(), effectAllowed: 'none', dropEffect: 'none' };
+  fireEvent.dragStart(editor.getByRole('img', { name: t('plans.dragStep', { position: 2 }) }), { dataTransfer });
+  fireEvent.drop(editor.getByRole('button', { name: position(1) }).closest('li')!, { dataTransfer });
+  expect(scan).toHaveAccessibleName(t('plans.stepPosition', { position: 1, task: t('jobKind.scan') }));
+  expect(editor.getByRole('combobox', { name: override(2) })).toHaveValue('imported');
+  await user.click(editor.getByRole('button', { name: t('plans.save') }));
+  await screen.findByText(t('plans.saved'));
+  expect(sourceRequests[0]?.config?.plans?.[0]?.triggers?.[0]?.overrides).toEqual([{ step_id: 'tag', mode: 'imported' }]);
+});
+
+it('keeps keyboard focus on the moved step at both reorder boundaries', async () => {
+  const source = makeSource({ plans: [{ ...plan, steps: [
+    ...plan.steps,
+    { id: 'scan-again', task: { kind: 'scan' }, mode: 'whole_directory' },
+    { id: 'tag', task: { kind: 'rule', rule_id: tagRule.id, task_kind: 'tag' }, mode: 'whole_directory' },
+  ] }] });
+  const { api } = createFakeApi({ jobs: [], items: {}, sources: [source], rules: [tagRule] });
+  const user = userEvent.setup();
+  render(<Providers api={api}><SourcesPanel onJobStarted={vi.fn()} /></Providers>);
+
+  await user.click(await screen.findByRole('link', { name: t('plans.edit') }));
+  const editor = within(await screen.findByRole('dialog'));
+  const move = (direction: 'Up' | 'Down', position: number) => editor.getByRole('button', { name: t(`plans.moveStep${direction}`, { position }) });
+  const tag = (position: number) => editor.getByRole('button', { name: t('plans.stepPosition', { position, task: t('jobKind.tag') }) });
+
+  move('Up', 3).focus();
+  await user.keyboard('{Enter}');
+  expect(move('Up', 2)).toHaveFocus();
+  await user.keyboard('{Enter}');
+  expect(tag(1).closest('li')).toContainElement(move('Down', 1));
+  expect(move('Down', 1)).toHaveFocus();
+  await user.keyboard('{Enter}{Enter}');
+  expect(tag(3).closest('li')).toContainElement(move('Up', 3));
+  expect(move('Up', 3)).toHaveFocus();
+});
+
+it('blocks every immediate run while another schedule has edits, removals or a new Cron draft', async () => {
+  const source = makeSource({ plans: [{ ...plan, triggers: [
+    ...plan.triggers!, { id: 'second', schedule: { kind: 'daily', time: '04:00', timezone: 'UTC' } },
+  ] }] });
+  const { api } = createFakeApi({ jobs: [], items: {}, sources: [source] });
+  const run = vi.spyOn(api, 'runPlanTrigger');
+  const user = userEvent.setup();
+  render(<Providers api={api}><SourcesPanel onJobStarted={vi.fn()} /></Providers>);
+
+  await user.click(await screen.findByRole('link', { name: t('plans.edit') }));
+  const editor = within(await screen.findByRole('dialog'));
+  const runButtons = () => editor.queryAllByRole('button', { name: t('sources.runNow') });
+  const secondZone = editor.getAllByRole('textbox', { name: t('schedules.timezone') })[1]!;
+  const hint = t('sources.savedTriggerOnly');
+  expect(runButtons()).toHaveLength(2);
+  fireEvent.change(secondZone, { target: { value: '' } });
+  expect(runButtons()).toHaveLength(0);
+  expect(editor.getByText(hint)).toBeVisible();
+  fireEvent.change(secondZone, { target: { value: 'UTC' } });
+  expect(runButtons()).toHaveLength(2);
+
+  await user.click(editor.getByRole('button', { name: t('plans.addSchedule') }));
+  await user.selectOptions(editor.getAllByRole('combobox', { name: t('schedules.frequency') })[2]!, 'cron');
+  const expression = editor.getByRole('textbox', { name: t('schedules.expression') });
+  fireEvent.change(expression, { target: { value: '0 3 * * 1-5' } });
+  expect(runButtons()).toHaveLength(0);
+  expect(editor.getByText(hint)).toBeVisible();
+  expect(expression).toHaveValue('0 3 * * 1-5');
+  expect(run).not.toHaveBeenCalled();
+  await user.click(editor.getByRole('button', { name: t('plans.removeSchedule', { position: 3 }) }));
+  expect(runButtons()).toHaveLength(2);
+  await user.click(editor.getByRole('button', { name: t('plans.removeSchedule', { position: 2 }) }));
+  expect(runButtons()).toHaveLength(0);
+  expect(editor.getByText(hint)).toBeVisible();
+});
+
+it('saves and restores target extras for a scan override on a database archive step, then clears the last scan', async () => {
+  const source = makeSource({ plans: [{ ...plan, steps: [{ id: 'archive', mode: 'database', task: {
+    kind: 'inline', config: { kind: 'archive_music', archive_music: { tracks: { destination: 'Library' } } },
+  } }], triggers: [...plan.triggers!, { id: 'weekly', schedule: { kind: 'weekly', time: '03:00', timezone: 'UTC', weekdays: [7] } }] }] });
+  const { api, sourceRequests } = createFakeApi({ jobs: [], items: {}, sources: [source] });
+  const user = userEvent.setup();
+  render(<Providers api={api}><SourcesPanel onJobStarted={vi.fn()} /></Providers>);
+
+  const openPlan = async () => {
+    await user.click(await screen.findByRole('link', { name: t('plans.edit') }));
+    const editor = within(await screen.findByRole('dialog'));
+    await user.click(editor.getByRole('button', { name: t('plans.stepPosition', { position: 1, task: t('jobKind.archive_music') }) }));
+    return editor;
+  };
+  const extras = { name: t('plans.targetExtras') };
+  const override = { name: t('plans.overrideLabel', { position: 1, task: t('jobKind.archive_music') }) };
+  let editor = await openPlan();
+  expect(editor.queryByRole('switch', extras)).not.toBeInTheDocument();
+  await user.selectOptions(editor.getAllByRole('combobox', override)[1]!, 'scan');
+  await user.click(editor.getByRole('switch', extras));
+  await user.click(editor.getByRole('button', { name: t('plans.save') }));
+  await screen.findByText(t('plans.saved'));
+  expect(sourceRequests[0]?.config?.plans?.[0]).toMatchObject({
+    steps: [{ id: 'archive', mode: 'database', include_target_extras: true }],
+    triggers: [{ overrides: [] }, { overrides: [{ step_id: 'archive', mode: 'scan' }] }],
   });
 
-  it.each(['Add folder', 'Edit'] as const)('returns focus to %s when Escape closes the form', async (name) => {
-    const user = userEvent.setup();
-    renderSources({ sources: [makeSource()] });
-    if (name === 'Edit') await user.click(await screen.findByRole('link', { name: '/Inbox' }));
-    const trigger = await screen.findByRole('button', { name });
-    await user.click(trigger);
-    const dialog = await screen.findByRole('dialog');
-    const close = within(dialog).getByRole('button', { name: 'Close dialog' });
-    close.focus();
-    expect(close).toHaveFocus();
+  editor = await openPlan();
+  expect(editor.getByRole('switch', extras)).toBeChecked();
+  await user.selectOptions(editor.getAllByRole('combobox', override)[0]!, 'scan');
+  await user.click(editor.getByRole('button', { name: t('plans.removeSchedule', { position: 2 }) }));
+  expect(editor.getByRole('switch', extras)).toBeChecked();
+  const lastOverride = editor.getByRole('combobox', override);
+  await user.selectOptions(lastOverride, '');
+  expect(editor.queryByRole('switch', extras)).not.toBeInTheDocument();
+  await user.selectOptions(lastOverride, 'scan');
+  expect(editor.getByRole('switch', extras)).not.toBeChecked();
+  await user.selectOptions(lastOverride, '');
+  await user.click(editor.getByRole('button', { name: t('plans.save') }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: t('plans.edit') })).not.toBeInTheDocument());
+  expect(sourceRequests[1]?.config?.plans?.[0]).toMatchObject({
+    steps: [{ id: 'archive', mode: 'database', include_target_extras: false }], triggers: [{ overrides: [] }],
+  });
+});
 
+it('keeps a failed draft and shows one dismissible notice linking to the affected runs after retry', async () => {
+  const source = makeSource({ plans: [plan] });
+  const { api } = createFakeApi({ jobs: [], items: {}, sources: [source] });
+  const update = api.updateSource;
+  vi.spyOn(api, 'updateSource').mockRejectedValueOnce(new Error('temporary write failure')).mockImplementation(async (...args) => ({
+    ...await update(...args), affected_runs: ['run-2', 'run-3'],
+  }));
+  const user = userEvent.setup();
+  render(<Providers api={api}><SourcesPanel onJobStarted={vi.fn()} /></Providers>);
+
+  await user.click(await screen.findByRole('link', { name: t('plans.edit') }));
+  const editor = within(await screen.findByRole('dialog'));
+  const name = editor.getByRole('textbox', { name: t('plans.name') });
+  const save = editor.getByRole('button', { name: t('plans.save') });
+  fireEvent.change(name, { target: { value: 'Edited plan' } });
+  await user.click(save);
+  expect(await editor.findByText(t('sources.form.saveFailed'))).toBeVisible();
+  expect(name).toHaveValue('Edited plan');
+  await user.click(save);
+
+  const notice = await screen.findByText(t('sources.notice.affected', { count: 2 }));
+  expect(notice).toBeVisible();
+  expect(screen.getByRole('link', { name: t('sources.notice.viewIndexed', { index: 2 }) })).toHaveAttribute('href', '/jobs/run-3');
+  await user.click(screen.getByRole('button', { name: t('rules.dismiss') }));
+  expect(notice).not.toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Edited plan' })).toBeVisible();
+});
+
+it('preserves the plan and its original settings when running a saved timer loses a revision race', async () => {
+  const source = makeSource({ plans: [plan] });
+  const { api } = createFakeApi({ jobs: [], items: {}, sources: [source] });
+  const run = vi.spyOn(api, 'runPlanTrigger').mockRejectedValueOnce(new ApiError(409, 'source_conflict', 'stale'));
+  const started = vi.fn();
+  const user = userEvent.setup();
+  render(<Providers api={api}><SourcesPanel onJobStarted={started} /></Providers>);
+
+  await user.click(await screen.findByRole('link', { name: t('plans.edit') }));
+  const editor = within(await screen.findByRole('dialog'));
+  await user.click(editor.getByRole('button', { name: t('sources.runNow') }));
+  expect(await editor.findByText(t('errors.source_conflict'))).toBeVisible();
+  expect(editor.getByRole('textbox', { name: t('plans.name') })).toHaveValue(plan.name);
+  expect(run).toHaveBeenCalledOnce();
+  expect(started).not.toHaveBeenCalled();
+});
+
+it('shows every removal and overwrite category beside Save with details collapsed on the third Chinese schedule', async () => {
+  await appI18n.changeLanguage('zh-CN');
+  const destination = 'Library/Collections/A-very-long-destination-folder';
+  const archive: PlanStep = { id: 'archive', mode: 'database', task: {
+    kind: 'inline', config: { kind: 'archive_music', archive_music: {
+      albums: { destination, attachment_policy: 'best', merge_albums: true, unify_album_metadata: true,
+        unit_selection: { strategy: 'merge', disposition: 'delete' } },
+      tracks: { destination, output: 'link', unit_selection: { strategy: 'best' } },
+    } },
+  } };
+  const source = makeSource({ plans: [{ ...plan,
+    steps: [archive, { ...archive, id: 'archive-again' },
+      { id: 'tag', mode: 'whole_directory', task: { kind: 'inline', config: { kind: 'tag', tagging: { ...defaultTaggingOptions(), overwrite: true } } } },
+      { id: 'cleanup', mode: 'whole_directory', task: { kind: 'inline', config: { kind: 'cleanup_scan', cleanup_scan: {
+        auto_clean: ['empty_directory', 'invalid_symlink', 'empty_embedded_lyrics'], force_invalid_symlinks: true,
+      } } } },
+    ],
+    triggers: ['03:00', '06:00', '09:00'].map((time, index) => ({
+      id: `timer-${index + 1}`, schedule: { kind: 'daily', time, timezone: 'UTC' },
+    })),
+  }] });
+  const { api } = createFakeApi({ jobs: [], items: {}, sources: [source] });
+  vi.spyOn(api, 'listSources').mockResolvedValue([{ ...source, latest_runs: [{ plan_id: plan.id, job_id: 'latest', status: 'partially_failed' }] }]);
+  const user = userEvent.setup();
+  render(<Providers api={api}><SourcesPanel onJobStarted={vi.fn()} /></Providers>);
+
+  const latest = t('plans.latest', { status: t('jobStatus.partially_failed') });
+  expect(await screen.findByRole('link', { name: latest })).toHaveAttribute('href', '/jobs/latest');
+  await user.click(screen.getByRole('link', { name: t('plans.edit') }));
+  const editor = within(await screen.findByRole('dialog'));
+  const step = editor.getByRole('button', { name: t('plans.stepPosition', { position: 1, task: t('jobKind.archive_music') }) });
+  expect(step).toHaveAttribute('aria-expanded', 'false');
+  const targets = within(step.closest('li')!).getAllByText(`/${destination}`);
+  expect(targets).toHaveLength(2);
+  for (const target of targets) expect(target).toBeVisible();
+
+  const trigger = within(editor.getByText(t('plans.schedulePosition', { position: 3 })).closest('li')!);
+  const run = trigger.getByRole('button', { name: t('sources.runNow') });
+  run.focus();
+  expect(run).toHaveFocus();
+
+  const save = editor.getByRole('button', { name: t('plans.save') });
+  const footer = save.closest('footer');
+  const note = editor.getByRole('note', { name: t('automaticDecision.warning') });
+  expect(footer).toContainElement(note);
+  expect(footer).not.toContainElement(run);
+  const removals = within(note).getByText(t('plans.risks.remove')).parentElement;
+  const overwrites = within(note).getByText(t('plans.risks.overwrite')).parentElement;
+  for (const key of ['plans.risks.verifiedCopies', 'plans.risks.attachments', 'cleanup.category.empty_directory',
+    'cleanup.category.invalid_symlink', 'cleanup.category.empty_embedded_lyrics']) expect(removals).toHaveTextContent(t(key));
+  for (const key of ['detail.existingTags', 'plans.risks.trackMetadata', 'plans.risks.albumMetadata']) expect(overwrites).toHaveTextContent(t(key));
+  expect(removals).toBeVisible();
+  expect(overwrites).toBeVisible();
+  const details = within(note).getByText(t('plans.risks.details'));
+  const attachmentWarning = within(note).getByText(t('automaticDecision.attachments'));
+  expect(attachmentWarning).not.toBeVisible();
+  await user.click(details);
+  for (const key of ['automaticDecision.attachments', 'musicArchive.selection.risk.delete', 'musicArchive.selection.risk.link',
+    'automaticDecision.tags', 'cleanup.irreversible', 'cleanup.forceInvalidSymlinksWarning']) expect(within(note).getByText(t(key))).toBeVisible();
+  expect(footer).toContainElement(save);
+  expect(removals).toBeVisible();
+  expect(overwrites).toBeVisible();
+});
+
+it('edits a referenced rule, converts its current settings to an independent step and saves a separate rule copy', async () => {
+  const source = makeSource({ plans: [{ ...plan, steps: [{
+    id: 'tag', task: { kind: 'rule', rule_id: tagRule.id, task_kind: 'tag' }, mode: 'whole_directory',
+  }] }] });
+  const { api, sourceRequests } = createFakeApi({ jobs: [], items: {}, sources: [source], rules: [tagRule] });
+  const read = vi.spyOn(api, 'getRule');
+  const create = vi.spyOn(api, 'createRule');
+  const updateRule = api.updateRule;
+  const update = vi.spyOn(api, 'updateRule').mockImplementation(async (...args) => ({
+    ...await updateRule(...args), affected_runs: ['run-1'],
+  }));
+  const user = userEvent.setup();
+  render(<Providers api={api}><SourcesPanel onJobStarted={vi.fn()} /></Providers>);
+
+  await user.click(await screen.findByRole('link', { name: t('plans.edit') }));
+  const editor = within(await screen.findByRole('dialog', { name: t('plans.edit') }));
+  await user.click(editor.getByRole('button', { name: t('plans.stepPosition', { position: 1, task: t('jobKind.tag') }) }));
+  const editOriginal = await editor.findByRole('button', { name: t('plans.editOriginal') });
+  const planName = editor.getByRole('textbox', { name: t('plans.name') });
+  fireEvent.change(planName, { target: { value: 'Pending edit' } });
+  await user.click(editOriginal);
+  const ruleEditor = within(await screen.findByRole('dialog', { name: t('rules.edit') }));
+  const ruleName = ruleEditor.getByRole('textbox', { name: t('rules.name') });
+  fireEvent.change(ruleName, { target: { value: 'Updated shared rule' } });
+  await user.click(ruleEditor.getByRole('button', { name: t('rules.save') }));
+  await editor.findByText(t('rules.saved'));
+  const affected = editor.getByRole('link', { name: t('sources.notice.view') });
+  expect(affected).toHaveAttribute('href', '/jobs/run-1');
+  expect(affected).toHaveAttribute('target', '_blank');
+  expect(planName).toHaveValue('Pending edit');
+  expect(editOriginal).toHaveFocus();
+  expect(update).toHaveBeenCalledWith(tagRule.id, expect.objectContaining({ version: tagRule.version, name: 'Updated shared rule' }));
+
+  await user.click(editor.getByRole('button', { name: t('plans.convert') }));
+  const saveAs = await editor.findByRole('button', { name: t('rules.saveAs') });
+  await user.click(saveAs);
+  expect(read).toHaveBeenCalledWith(tagRule.id);
+  const copy = within(await screen.findByRole('dialog', { name: t('rules.saveAs') }));
+  fireEvent.change(copy.getByRole('textbox', { name: t('rules.name') }), { target: { value: 'Independent copy' } });
+  await user.click(copy.getByRole('button', { name: t('rules.save') }));
+  await waitFor(() => expect(create).toHaveBeenCalledWith({ name: 'Independent copy', config: tagRule.config }));
+  await waitFor(() => expect(saveAs).toHaveFocus());
+  await user.click(editor.getByRole('button', { name: t('plans.save') }));
+  await screen.findByText(t('plans.saved'));
+  expect(sourceRequests[0]?.config?.plans?.[0]?.steps[0]).toMatchObject({ id: 'tag', task: { kind: 'inline', config: tagRule.config } });
+});
+
+it('returns keyboard focus to the exact opener after Escape closes either nested rule dialog', async () => {
+  const source = makeSource({ plans: [{ ...plan, steps: [
+    { id: 'tag-reference', task: { kind: 'rule', rule_id: tagRule.id, task_kind: 'tag' }, mode: 'whole_directory' },
+    { id: 'tag-inline', task: { kind: 'inline', config: tagRule.config }, mode: 'whole_directory' },
+  ] }] });
+  const { api } = createFakeApi({ jobs: [], items: {}, sources: [source], rules: [tagRule] });
+  const user = userEvent.setup();
+  render(<Providers api={api}><SourcesPanel onJobStarted={vi.fn()} /></Providers>);
+
+  await user.click(await screen.findByRole('link', { name: t('plans.edit') }));
+  const editor = within(await screen.findByRole('dialog', { name: t('plans.edit') }));
+  const name = editor.getByRole('textbox', { name: t('plans.name') });
+  fireEvent.change(name, { target: { value: 'Unsaved name' } });
+  for (const [position, openerKey, titleKey] of [[1, 'plans.editOriginal', 'rules.edit'], [2, 'rules.saveAs', 'rules.saveAs']] as const) {
+    await user.click(editor.getByRole('button', { name: t('plans.stepPosition', { position, task: t('jobKind.tag') }) }));
+    const opener = await editor.findByRole('button', { name: t(openerKey) });
+    opener.focus();
+    await user.keyboard('{Enter}');
+    const dialog = await screen.findByRole('dialog', { name: t(titleKey) });
+    const nestedName = within(dialog).getByRole('textbox', { name: t('rules.name') });
+    await waitFor(() => expect(nestedName).toHaveFocus());
     await user.keyboard('{Escape}');
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(trigger).toHaveFocus();
-  });
-
-  it.each([
-    { method: 'create', branch: 'albums' },
-    { method: 'update', branch: 'tracks' },
-  ] as const)('requires explicit Save to $method automation after using the $branch switch', async ({ method, branch }) => {
-    const user = userEvent.setup();
-    const source = makeSource();
-    const editing = method === 'update';
-    const { sourceRequests } = renderSources(editing ? { sources: [source] } : {},
-      editing ? `/automation?folder=${source.id}` : '/automation');
-    await user.click(await screen.findByRole('button', { name: editing ? 'Edit' : 'Add folder' }));
-    const dialog = screen.getByRole('dialog', { name: editing ? 'Edit folder automation' : 'Add folder' });
-    const archive = await openRule(user, dialog, 'Archive music');
-    const toggle = archive.getByRole('switch', { name: appI18n.t(`musicArchive.${branch}`) });
-    toggle.focus();
-
-    await user.keyboard('{Enter}');
-    expect(toggle).toHaveFocus();
-    expect(toggle).toBeChecked();
-    expect(sourceRequests).toEqual([]);
-
-    // jsdom may not turn Enter on a switch into an implicit form submit as Chrome does.
-    fireEvent.submit(toggle.closest('form')!);
-    await user.keyboard(' ');
-    expect(toggle).not.toBeChecked();
-    expect(sourceRequests).toEqual([]);
-
-    within(dialog).getByRole('button', { name: 'Save settings' }).focus();
-    await user.keyboard('{Enter}');
-    await waitFor(() => expect(sourceRequests).toMatchObject([{
-      method,
-      config: { actions: [{ action: { kind: 'archive_music', archive_music: { [branch]: null } } }] },
-    }]));
-    await waitFor(() => expect(dialog).not.toBeInTheDocument());
-  });
-
-  it('saves and reopens the archive CUE and album attachment choices with their schedule', async () => {
-    const user = userEvent.setup();
-    const schedules = [{ time: '04:30', timezone: 'Asia/Shanghai' }];
-    const source = makeSource({ actions: [
-      { enabled: true, schedules, action: { kind: 'archive_music', archive_music: { albums: { destination: '', lookup_release_date: false } } } },
-    ] });
-    const { sourceRequests } = renderSources({ sources: [source] }, `/automation?folder=${source.id}`);
-    const edit = await screen.findByRole('button', { name: 'Edit' });
-    const cueName = appI18n.t('fileOrganization.updateCue');
-    const best = appI18n.t('fileOrganization.policy.best');
-    const keepAll = appI18n.t('fileOrganization.policy.keep_all');
-
-    async function albumAdvanced(archive: ReturnType<typeof within>) {
-      const albums = within(archive.getByRole('group', { name: appI18n.t('musicArchive.albums') }));
-      await user.click(albums.getByRole('button', { name: appI18n.t('musicArchive.advanced') }));
-      return albums;
-    }
-
-    await user.click(edit);
-    const dialog = screen.getByRole('dialog', { name: 'Edit folder automation' });
-    const archive = await openRule(user, dialog, 'Archive music');
-    const cue = archive.getByRole('checkbox', { name: cueName });
-    expect(cue).toBeChecked();
-    await user.click(cue);
-    const albums = await albumAdvanced(archive);
-    expect(albums.getByRole('radio', { name: best })).toBeChecked();
-    await user.click(albums.getByRole('radio', { name: keepAll }));
-    await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
-    await waitFor(() => expect(dialog).not.toBeInTheDocument());
-    expect(sourceRequests[0]).toMatchObject({ method: 'update', config: { actions: [
-      { schedules, action: { kind: 'archive_music', archive_music: { update_cue: false, albums: { attachment_policy: 'keep_all', lookup_release_date: false } } } },
-    ] } });
-    await user.click(edit);
-    const reopened = screen.getByRole('dialog', { name: 'Edit folder automation' });
-    const savedArchive = await openRule(user, reopened, 'Archive music');
-    expect(savedArchive.getByRole('checkbox', { name: cueName })).not.toBeChecked();
-    expect((await albumAdvanced(savedArchive)).getByRole('radio', { name: keepAll })).toBeChecked();
-  });
-
-  it('saves the default music root with no automation and runs a manual scan independently', async () => {
-    const user = userEvent.setup();
-    const { sourceRequests, onJobStarted } = renderSources();
-    const dialog = await clickAdd(user);
-    expect(within(dialog).getByRole('textbox', { name: 'Folder' })).toHaveValue('Music root');
-    expect(within(dialog).queryByRole('checkbox', { name: 'Watch for file changes' })).not.toBeInTheDocument();
-    for (const name of actionNames) {
-      expect(ruleHeader(dialog, name)).toHaveAccessibleName(`${name} No schedule`);
-      const panel = await openRule(user, dialog, name);
-      expect(panel.getByLabelText(`Enable ${name}`, { exact: true })).toBeChecked();
-      expect(panel.queryByLabelText('Time', { exact: true })).not.toBeInTheDocument();
-      if (name !== 'Library scan') {
-        const trigger = name === 'Tag files' ? 'Tag new files when a scan discovers them' : 'Run when a scan discovers new files';
-        expect(panel.getByLabelText(trigger, { exact: true })).not.toBeChecked();
-      }
-      if (name === 'Library scan') expect(panel.getByLabelText('Watch for file changes')).not.toBeChecked();
-      if (name === 'Archive music') {
-        expect(panel.getByRole('switch', { name: appI18n.t('musicArchive.albums') })).toBeChecked();
-        expect(panel.getByRole('switch', { name: appI18n.t('musicArchive.tracks') })).toBeChecked();
-      }
-    }
-    expect(within(dialog).getAllByRole('button', { name: / No schedule$/ })).toHaveLength(actionNames.length);
-    expect(within(dialog).queryByRole('button', { name: /Find duplicates/ })).not.toBeInTheDocument();
-    expect(within(dialog).queryByText(appI18n.t('folderAutomation.duplicatesManualOnly'))).not.toBeInTheDocument();
-    expect(within(dialog).queryByText('Enabled', { exact: true })).not.toBeInTheDocument();
-    expect(within(dialog).queryByText('Disabled', { exact: true })).not.toBeInTheDocument();
-    expect(within(dialog).getByText(/These rules will apply here/)).toBeVisible();
-    await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
-    expect(await screen.findByRole('heading', { name: 'Music root' })).toBeVisible();
-    expect(screen.queryByText('Enabled', { exact: true })).not.toBeInTheDocument();
-    expect(screen.queryByText('Disabled', { exact: true })).not.toBeInTheDocument();
-    expect(detailRule('Library scan').getByText('No schedule', { exact: true })).toBeVisible();
-    expect(sourceRequests).toEqual([
-      { method: 'create', config: { directory: '', watch: false, watch_quiet_seconds: 10, grace_seconds: 300, actions: [] } },
-    ]);
-
-    await user.click(screen.getByRole('button', { name: 'Scan now' }));
-    await waitFor(() => expect(onJobStarted).toHaveBeenCalledWith(expect.objectContaining({ kind: 'scan' })));
-    expect(sourceRequests.at(-1)).toEqual({ method: 'scan', id: 'source-1' });
-  });
-
-  it('disables and remembers watch and discovery settings under their own master switches', async () => {
-    const user = userEvent.setup();
-    renderSources();
-    const dialog = await clickAdd(user);
-    const scan = await openRule(user, dialog, 'Library scan');
-    const tag = await openRule(user, dialog, 'Tag files');
-    const scanMaster = scan.getByLabelText('Enable Library scan', { exact: true });
-    const tagMaster = tag.getByLabelText('Enable Tag files', { exact: true });
-    const watch = scan.getByLabelText('Watch for file changes', { exact: true });
-    const discovery = tag.getByLabelText('Tag new files when a scan discovers them', { exact: true });
-    await user.click(watch);
-    await user.click(discovery);
-    expect(ruleHeader(dialog, 'Library scan')).toHaveAccessibleName(/Watching for changes/);
-    expect(ruleHeader(dialog, 'Tag files')).toHaveAccessibleName(/Tag new files when a scan discovers them/);
-
-    await user.click(scanMaster);
-    expect(watch).toBeDisabled();
-    expect(watch).toBeChecked();
-    expect(discovery).toBeEnabled();
-    expect(ruleHeader(dialog, 'Library scan')).toHaveAccessibleName('Library scan Disabled');
-    await user.click(tagMaster);
-    expect(discovery).toBeDisabled();
-    expect(discovery).toBeChecked();
-    expect(ruleHeader(dialog, 'Tag files')).toHaveAccessibleName('Tag files Disabled');
-    expect(within(dialog).getAllByText('Disabled', { exact: true })).toHaveLength(2);
-
-    await user.click(scanMaster);
-    await user.click(tagMaster);
-    expect(watch).toBeEnabled();
-    expect(watch).toBeChecked();
-    expect(discovery).toBeEnabled();
-    expect(discovery).toBeChecked();
-    expect(within(dialog).queryByText('Disabled', { exact: true })).not.toBeInTheDocument();
-  });
-
-  it('saves only switched-off unconfigured actions in the sparse override', async () => {
-    const user = userEvent.setup();
-    const { sourceRequests } = renderSources();
-    const dialog = await clickAdd(user);
-    await chooseFolder(user, 'Inbox');
-    const archive = await openRule(user, dialog, 'Archive music');
-    await user.click(archive.getByLabelText('Enable Archive music', { exact: true }));
-    await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
-
-    await waitFor(() => expect(sourceRequests).toEqual([{
-      method: 'create',
-      config: {
-        directory: 'Inbox',
-        watch: false,
-        watch_quiet_seconds: 10,
-        grace_seconds: 300,
-        actions: [],
-        disabled_unconfigured_actions: ['archive_music'],
-      },
-    }]));
-  });
-
-  it('keeps schedules per task and preserves existing duplicate settings as read-only', async () => {
-    const user = userEvent.setup();
-    const legacyRule = {
-      action: { kind: 'find_duplicates', duplicates: { include_weak: true } },
-      enabled: true,
-      on_discovery: false,
-      scope: 'whole_directory',
-      schedules: [{ time: '18:00', timezone: 'Asia/Shanghai' }, { time: '09:45' }],
-    } as const;
-    const rule = { ...legacyRule, schedules: [...legacyRule.schedules] };
-    const source = makeSource();
-    const { sourceRequests } = renderSources({ sources: [{ ...source, config: { ...source.config, actions: [rule] } }] });
-    await user.click(await screen.findByRole('link', { name: '/Inbox' }));
-    const notice = appI18n.t('folderAutomation.duplicatesManualOnly');
-    expect(screen.getByText(notice)).toBeVisible();
-    expect(screen.queryByText(/Daily at 18:00/)).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Edit' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Edit folder automation' });
-    expect(within(dialog).getByText(notice)).toBeVisible();
-    expect(within(dialog).queryByRole('button', { name: /Find duplicates/ })).not.toBeInTheDocument();
-    expect(within(dialog).queryByRole('checkbox', { name: 'Include weak matches' })).not.toBeInTheDocument();
-    const scan = await openRule(user, dialog, 'Library scan');
-    const add = scan.getByRole('button', { name: 'Add time' });
-    await user.click(add);
-    await user.click(add);
-    await user.click(add);
-    const [first, second] = scan.getAllByLabelText('Time', { exact: true });
-    fireEvent.change(first!, { target: { value: '04:30' } });
-    expect(ruleHeader(dialog, 'Library scan')).not.toHaveAccessibleName(/Active schedules: 2/);
-    fireEvent.change(second!, { target: { value: '14:00' } });
-    await user.click(scan.getAllByRole('button', { name: 'Remove time' })[2]!);
-    expect(ruleHeader(dialog, 'Library scan')).toHaveAccessibleName('Library scan Active schedules: 2');
-    await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
-
-    await waitFor(() => expect(sourceRequests[0]).toMatchObject({
-      method: 'update',
-      config: { actions: [
-        rule,
-        { action: { kind: 'scan' }, enabled: true, on_discovery: false, schedules: [{ time: '04:30' }, { time: '14:00' }] },
-      ] },
-    }));
-    expect(sourceRequests[0]?.config?.actions?.find(({ action }) => action.kind === 'find_duplicates')).toEqual(rule);
-    await waitFor(() => expect(dialog).not.toBeInTheDocument());
-    const scanResult = detailRule('Library scan');
-    expect(scanResult.getByText('Active schedules: 2', { exact: true })).toBeVisible();
-    expect(scanResult.getByText(/^Daily at 04:30/)).toBeVisible();
-    expect(scanResult.queryByText('Enabled', { exact: true })).not.toBeInTheDocument();
-    expect(detailRule('Tag files').getByText('No schedule', { exact: true })).toBeVisible();
-
-    await user.click(screen.getByRole('button', { name: /^Edit$/ }));
-    const reopened = await screen.findByRole('dialog', { name: 'Edit folder automation' });
-    expect(ruleHeader(reopened, 'Library scan')).toHaveAccessibleName('Library scan Active schedules: 2');
-    const savedScan = await openRule(user, reopened, 'Library scan');
-    await user.click(savedScan.getByLabelText('Enable Library scan', { exact: true }));
-    expect(ruleHeader(reopened, 'Library scan')).toHaveAccessibleName('Library scan Disabled');
-    const [pausedFirst, pausedSecond] = savedScan.getAllByLabelText('Time', { exact: true });
-    expect(pausedFirst).toBeDisabled();
-    expect(pausedSecond).toBeDisabled();
-    expect(pausedFirst).toHaveValue('04:30');
-    expect(pausedSecond).toHaveValue('14:00');
-    await user.click(within(reopened).getByRole('button', { name: 'Save settings' }));
-    await waitFor(() => expect(reopened).not.toBeInTheDocument());
-    const pausedScan = detailRule('Library scan');
-    expect(pausedScan.getByText('Disabled', { exact: true })).toBeVisible();
-    expect(pausedScan.queryByText(/^(?:Enabled|No schedule|Active schedules: \d+)$/)).not.toBeInTheDocument();
-    expect(pausedScan.getByText(/Daily at 04:30.*paused/)).toBeVisible();
-    expect(pausedScan.getByText(/Daily at 14:00.*paused/)).toBeVisible();
-  }, 15_000);
-
-  it('keeps one combined attachment and tag warning when the rules are collapsed', async () => {
-    const user = userEvent.setup();
-    renderSources({ sources: [makeSource({ actions: [
-      { action: { kind: 'archive_music', archive_music: { albums: { destination: '', attachment_policy: 'best', lookup_release_date: false } } }, enabled: true },
-      { action: { kind: 'tag', tagging: { ...defaultTaggingOptions(), overwrite: true } }, enabled: true },
-    ] })] });
-    await user.click(await screen.findByRole('link', { name: '/Inbox' }));
-    await user.click(screen.getByRole('button', { name: 'Edit' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Edit folder automation' });
-    const fields = within(dialog);
-    const heading = appI18n.t('automaticDecision.warning');
-    const actions = within(fields.getByRole('group', { name: 'Save settings' }));
-    const notice = () => actions.getByRole('note', { name: heading });
-    expect(actions.getByRole('button', { name: 'Save settings' })).toBeVisible();
-    expect(notice()).toHaveTextContent(appI18n.t('automaticDecision.attachments'));
-    expect(notice()).toHaveTextContent(appI18n.t('automaticDecision.tags'));
-    const tag = await openRule(user, dialog, 'Tag files');
-    await user.click(tag.getByRole('checkbox', { name: /Also tag already imported music/ }));
-    expect(notice()).toBeVisible();
-    expect(fields.getAllByRole('note', { name: heading })).toHaveLength(1);
-    await user.click(ruleHeader(dialog, 'Tag files'));
-    expect(notice()).toBeVisible();
-    const archive = await openRule(user, dialog, 'Archive music');
-    await user.click(archive.getByRole('button', { name: appI18n.t('musicArchive.advanced') }));
-    await user.click(archive.getByRole('radio', { name: appI18n.t('fileOrganization.policy.keep_all') }));
-    await user.click(ruleHeader(dialog, 'Archive music'));
-    expect(notice()).toBeVisible();
-    expect(fields.getAllByRole('note', { name: heading })).toHaveLength(1);
-    expect(notice()).not.toHaveTextContent(appI18n.t('automaticDecision.attachments'));
-    expect(notice()).toHaveTextContent(appI18n.t('automaticDecision.tags'));
-  });
-
-  it('saves a unified rule with its own schedule and discovery, and shows how it will run while collapsed', async () => {
-    const user = userEvent.setup();
-    const { sourceRequests } = renderSources();
-    const dialog = await clickAdd(user);
-    const archive = await openRule(user, dialog, 'Archive music');
-    const full = appI18n.t('musicArchive.scopeMode.full');
-    expect(archive.getByRole('radio', { name: appI18n.t('musicArchive.scopeMode.scan') })).toBeChecked();
-    await user.click(archive.getByText(full, { exact: true }));
-    const runScope = appI18n.t('musicArchive.automationRunScope', { mode: full });
-    expect(archive.getByText(appI18n.t('musicArchive.automationDiscoveryScope'), { exact: true })).toBeVisible();
-    await user.click(archive.getByRole('button', { name: 'Add time' }));
-    fireEvent.change(archive.getByLabelText('Time', { exact: true }), { target: { value: '04:30' } });
-    await user.click(archive.getByLabelText('Run when a scan discovers new files', { exact: true }));
-    await user.click(archive.getByRole('checkbox', { name: appI18n.t('fileOrganization.updateCue') }));
-    await user.click(ruleHeader(dialog, 'Archive music'));
-
-    const summary = within(within(dialog).getByRole('region', { name: 'Archive music' }));
-    expect(summary.getByText(/Only tracks without an album tag/)).toBeVisible();
-    expect(summary.getByText(runScope, { exact: true })).toBeVisible();
-    const warning = within(dialog).getAllByRole('note', { name: appI18n.t('automaticDecision.warning') });
-    expect(warning).toHaveLength(1);
-    expect(warning[0]).toHaveTextContent(appI18n.t('automaticDecision.attachments'));
-
-    await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
-    await waitFor(() => expect(dialog).not.toBeInTheDocument());
-    expect(sourceRequests).toMatchObject([{ method: 'create', config: { actions: [{
-      action: { kind: 'archive_music', archive_music: { mode: 'full', albums: { destination: '' }, tracks: { destination: '', include_album_tracks: false }, update_cue: false } },
-      schedules: [{ time: '04:30' }], on_discovery: true,
-    }] } }]);
-    await screen.findByRole('heading', { name: 'Music root' });
-    const saved = detailRule('Archive music');
-    expect(saved.getByText(/Daily at 04:30/)).toBeVisible();
-    expect(saved.getByText(/Only tracks without an album tag/)).toBeVisible();
-    expect(saved.getByText(runScope, { exact: true })).toBeVisible();
-    await user.click(screen.getByRole('button', { name: 'Edit' }));
-    const reopened = await screen.findByRole('dialog', { name: 'Edit folder automation' });
-    const again = await openRule(user, reopened, 'Archive music');
-    expect(again.getByRole('switch', { name: appI18n.t('musicArchive.tracks') })).toBeChecked();
-    expect(again.getByRole('checkbox', { name: appI18n.t('fileOrganization.updateCue') })).not.toBeChecked();
-    expect(again.getByLabelText('Time', { exact: true })).toHaveValue('04:30');
-    expect(again.getByRole('radio', { name: full })).toBeChecked();
-  });
-
-  it('loads a saved opt-in and revokes it when a branch is disabled and restored', async () => {
-    const user = userEvent.setup();
-    const source = makeSource({ directory: 'Inbox', actions: [{
-      enabled: true, action: { kind: 'archive_music', archive_music: {
-        mode: 'scan', include_target_extras: true,
-        albums: { destination: 'Fav', lookup_release_date: false }, tracks: { destination: 'Outer' },
-      } },
-    }] });
-    const { sourceRequests } = renderSources({ sources: [source] }, `/automation?folder=${source.id}`);
-    await user.click(await screen.findByRole('button', { name: 'Edit' }));
-    const dialog = screen.getByRole('dialog', { name: 'Edit folder automation' });
-    const archive = await openRule(user, dialog, 'Archive music');
-    const extras = () => archive.getByRole('checkbox', { name: appI18n.t('musicArchive.scopeExtras') });
-    expect(extras()).toBeChecked();
-    await user.click(archive.getByRole('checkbox', { name: appI18n.t('fileOrganization.updateCue') }));
-    expect(extras()).toBeChecked();
-    const albums = archive.getByRole('switch', { name: appI18n.t('musicArchive.albums') });
-    await user.click(albums);
-    expect(extras()).not.toBeChecked();
-    await user.click(extras());
-    await user.click(albums);
-    expect(extras()).not.toBeChecked();
-    await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
-    await waitFor(() => expect(sourceRequests).toMatchObject([{ config: { actions: [{
-      action: { archive_music: { mode: 'scan', include_target_extras: false } },
-    }] } }]));
-  });
-
-  it('clears target extras when changing the automation source with the archive rule collapsed', async () => {
-    const user = userEvent.setup();
-    const { sourceRequests } = renderSources();
-    const dialog = await clickAdd(user);
-    const archive = await openRule(user, dialog, 'Archive music');
-    const tracks = within(archive.getByRole('group', { name: appI18n.t('musicArchive.tracks') }));
-    await user.click(tracks.getByRole('button', { name: appI18n.t('musicArchive.edit') }));
-    await user.click(tracks.getByRole('button', { name: appI18n.t('archive.chooseDestination') }));
-    const picker = within(await screen.findByRole('dialog', { name: appI18n.t('archive.pickerTitle') }));
-    await user.click(await picker.findByRole('button', { name: 'Open Inbox' }));
-    await user.click(await picker.findByRole('button', { name: 'Use Inbox' }));
-    await user.click(archive.getByRole('checkbox', { name: appI18n.t('musicArchive.scopeExtras') }));
-    await user.click(ruleHeader(dialog, 'Archive music'));
-    await chooseFolder(user, 'Inbox');
-    await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
-    await waitFor(() => expect(sourceRequests).toMatchObject([{ config: { directory: 'Inbox', actions: [{
-      action: { archive_music: { mode: 'scan', include_target_extras: false } },
-    }] } }]));
-  });
-
-  it('persists independent archive outputs and shows their risks in the collapsed editor and saved rule', async () => {
-    const user = userEvent.setup();
-    const { sourceRequests } = renderSources();
-    const dialog = await clickAdd(user);
-    const archive = await openRule(user, dialog, 'Archive music');
-    const albums = within(archive.getByRole('group', { name: appI18n.t('musicArchive.albums') }));
-    const tracks = within(archive.getByRole('group', { name: appI18n.t('musicArchive.tracks') }));
-    await user.click(albums.getByText(appI18n.t('musicArchive.outputCopy'), { exact: true }));
-    await user.click(tracks.getByText(appI18n.t('musicArchive.outputLink'), { exact: true }));
-    await user.selectOptions(tracks.getByRole('combobox', { name: appI18n.t('musicArchive.outputConflict') }), 'keep_both');
-    await user.click(ruleHeader(dialog, 'Archive music'));
-
-    function expectOutputs(summary: ReturnType<typeof within>) {
-      expect(summary.getByText(appI18n.t('musicArchive.outputCopy'), { exact: true })).toBeVisible();
-      expect(summary.getByText(appI18n.t('musicArchive.outputLink'), { exact: true })).toBeVisible();
-      expect(summary.getByText(appI18n.t('musicArchive.copyRisk'))).toBeVisible();
-      expect(summary.getByText(appI18n.t('musicArchive.linkRisk'))).toBeVisible();
-    }
-
-    expectOutputs(within(within(dialog).getByRole('region', { name: 'Archive music' })));
-    await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
-    await waitFor(() => expect(sourceRequests).toMatchObject([{ method: 'create', config: { actions: [{ action: {
-      kind: 'archive_music', archive_music: {
-        albums: { output: 'copy', conflict: 'skip', release_mode: 'copy', merge_albums: true, attachment_policy: 'keep_all' },
-        tracks: { output: 'link', conflict: 'keep_both' },
-      },
-    } }] } }]));
-    await screen.findByRole('heading', { name: 'Music root' });
-    expectOutputs(detailRule('Archive music'));
-  });
-
-  it('runs the saved unified action on demand while its schedule stays paused', async () => {
-    const user = userEvent.setup();
-    const options = { albums: null, tracks: { destination: null, filename_template: '{title}' } };
-    const source = makeSource({ actions: [{
-      action: { kind: 'archive_music', archive_music: options },
-      enabled: false,
-      schedules: [{ time: '04:30', timezone: 'UTC' }],
-    }] });
-    const { onJobStarted, sourceRequests } = renderSources({ sources: [source] });
-    await user.click(await screen.findByRole('link', { name: '/Inbox' }));
-    const archive = detailRule('Archive music');
-    expect(archive.getByText(/Daily at 04:30.*paused/)).toBeVisible();
-    await user.click(archive.getByRole('button', { name: appI18n.t('musicArchive.automationRun', { action: 'Archive music' }) }));
-    await waitFor(() => expect(onJobStarted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      kind: 'archive_music',
-      archive_music: options,
-      directory: source.config.directory,
-      status: 'queued',
-      origin: { source_id: source.id, trigger: 'manual' },
-    })));
-    expect(sourceRequests).toEqual([{ method: 'run', id: source.id, kind: 'archive_music' }]);
-    expect(archive.getByText(/Daily at 04:30.*paused/)).toBeVisible();
-  });
-
-  it('queues existing music only when requested explicitly, using folder defaults instead of remembered manual order', async () => {
-    const user = userEvent.setup();
-    const { sourceRequests, onJobStarted } = renderSources({
-      refinement: { catalogs: ['musicbrainz', 'discogs'] },
-      taggingPreference: ['discogs', 'musicbrainz'],
-    });
-    const dialog = await clickAdd(user);
-    await chooseFolder(user, 'Inbox');
-    const tag = await openRule(user, dialog, 'Tag files');
-    const existing = tag.getByRole('checkbox', { name: /Also tag already imported music/ });
-    expect(existing).not.toBeChecked();
-    expect(tag.getByRole('checkbox', { name: /Tag new files when a scan discovers them/ })).not.toBeChecked();
-    await user.click(existing);
-    await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
-
-    await waitFor(() => expect(onJobStarted).toHaveBeenCalledWith(expect.objectContaining({ kind: 'tag' })));
-    expect(sourceRequests).toEqual([
-      {
-        method: 'create',
-        config: {
-          directory: 'Inbox',
-          watch: false,
-          watch_quiet_seconds: 10,
-          grace_seconds: 300,
-          actions: [{
-            action: { kind: 'tag', tagging: defaultTaggingOptions(['musicbrainz', 'discogs']) },
-            enabled: true,
-            schedules: [],
-            on_discovery: false,
-            scope: 'incremental',
-          }],
-        },
-      },
-      { method: 'backfill', id: 'source-1' },
-    ]);
-  });
-
-  it('saves cache and matching choices per rule independently of manual preferences', async () => {
-    const user = userEvent.setup();
-    const { sourceRequests } = renderSources({
-      refinement: { catalogs: ['musicbrainz', 'discogs'] },
-      taggingPreference: ['discogs'],
-      taggingMatchMode: 'relaxed',
-    });
-    const dialog = await clickAdd(user);
-    await chooseFolder(user, 'Inbox');
-    const albums = await openRule(user, dialog, 'Archive music');
-    await user.click(albums.getByRole('button', { name: appI18n.t('musicArchive.online') }));
-    expect(albums.getByRole('checkbox', { name: appI18n.t('archiveAlbums.lookupReleaseDate') })).toBeChecked();
-    expect(albums.getByRole('radio', { name: 'Strict' })).toBeChecked();
-    await user.click(albums.getByRole('radio', { name: 'Relaxed' }));
-    expect(albums.queryByRole('checkbox', { name: appI18n.t('archiveAlbums.rememberSources') })).not.toBeInTheDocument();
-    await user.click(await albums.findByRole('button', { name: 'Move Discogs earlier' }));
-    const cacheName = appI18n.t('sourceCache.prefer');
-    expect(albums.getByRole('checkbox', { name: cacheName })).toBeChecked();
-    await user.click(albums.getByRole('checkbox', { name: cacheName }));
-    const tag = await openRule(user, dialog, 'Tag files');
-    expect(tag.getByRole('checkbox', { name: cacheName })).toBeChecked();
-    expect(tag.getByRole('radio', { name: 'Strict' })).toBeChecked();
-    expect(tag.queryByRole('checkbox', { name: 'Remember sources and order' })).not.toBeInTheDocument();
-    await user.click(tag.getByRole('checkbox', { name: cacheName }));
-    await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
-    await waitFor(() => expect(sourceRequests).toHaveLength(1));
-    expect(sourceRequests[0]).toMatchObject({
-      method: 'create',
-      config: { actions: [
-        { action: { tagging: { prefer_cache: false, catalogs: ['musicbrainz', 'discogs'], match_mode: 'strict' } } },
-        { action: { kind: 'archive_music', archive_music: { albums: { lookup_release_date: true, prefer_cache: false, catalogs: ['discogs', 'musicbrainz'], match_mode: 'relaxed' } } } },
-      ] },
-    });
-
-    await user.click(await screen.findByRole('button', { name: 'Edit' }));
-    const reopened = await screen.findByRole('dialog', { name: 'Edit folder automation' });
-    const again = await openRule(user, reopened, 'Archive music');
-    await user.click(again.getByRole('button', { name: appI18n.t('musicArchive.online') }));
-    expect(again.getByRole('checkbox', { name: appI18n.t('archiveAlbums.lookupReleaseDate') })).toBeChecked();
-    expect(again.getByRole('checkbox', { name: cacheName })).not.toBeChecked();
-    expect(again.getByRole('radio', { name: 'Relaxed' })).toBeChecked();
-    expect(await again.findByRole('button', { name: 'Move MusicBrainz earlier' })).toBeInTheDocument();
-    const tagAgain = await openRule(user, reopened, 'Tag files');
-    expect(tagAgain.getByRole('checkbox', { name: cacheName })).not.toBeChecked();
-    expect(tagAgain.getByRole('radio', { name: 'Strict' })).toBeChecked();
-  });
-
-  it('reports a failed backfill separately and retries it without saving the folder again', async () => {
-    const user = userEvent.setup();
-    const state = {
-      jobs: [],
-      items: {},
-      directories: { '': ['Inbox'] },
-      backfillFailure: new ApiError(400, 'source_action_unavailable', 'missing tag rule'),
-    };
-    const { sourceRequests, onJobStarted } = renderSources(state);
-    const dialog = await clickAdd(user);
-    await chooseFolder(user, 'Inbox');
-    const tag = await openRule(user, dialog, 'Tag files');
-    await user.click(tag.getByRole('checkbox', { name: /Also tag already imported music/ }));
-    await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
-    expect(await within(dialog).findByText(/Settings saved. The one-time tagging job could not be queued/)).toBeVisible();
-
-    await user.click(within(dialog).getByRole('button', { name: 'Try again' }));
-    await waitFor(() => expect(sourceRequests.map(({ method }) => method)).toEqual(['create', 'backfill', 'backfill']));
-    expect(onJobStarted).not.toHaveBeenCalled();
-  });
-
-  it('previews nested scope before saving and links the parent and child details afterwards', async () => {
-    const user = userEvent.setup();
-    renderSources({
-      sources: [makeSource({ directory: 'Inbox/Jazz' }, 'child'), makeSource({ directory: '' }, 'root')],
-    });
-    const dialog = await clickAdd(user);
-    await chooseFolder(user, 'Inbox');
-    expect(within(dialog).getByText(/After saving, \/Inbox will use these rules/)).toBeVisible();
-    expect(within(dialog).getByText('/Inbox/Jazz')).toBeVisible();
-    await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
-
-    expect(await screen.findByRole('heading', { name: '/Inbox' })).toBeVisible();
-    expect(screen.getByText('Separately managed subfolders')).toBeVisible();
-    await user.click(screen.getByRole('link', { name: '/Inbox/Jazz' }));
-    expect(await screen.findByRole('heading', { name: '/Inbox/Jazz' })).toBeVisible();
-    expect(screen.getByText('Independent of parent folder')).toBeVisible();
-    await user.click(screen.getByRole('link', { name: '/Inbox' }));
-    expect(await screen.findByRole('heading', { name: '/Inbox' })).toBeVisible();
-  });
-
-  it('opens inside the shell at /automation and shows a started job on its own page', async () => {
-    const user = userEvent.setup();
-    window.history.replaceState(null, '', '/automation');
-    const fake = createFakeApi({
-      jobs: [],
-      items: {},
-      directories: { '': ['Inbox'] },
-      sources: [makeSource({ directory: 'Inbox' })],
-    });
-    render(
-      <Providers api={fake.api}>
-        <App />
-      </Providers>,
-    );
-
-    expect(await screen.findByRole('button', { name: 'Add folder' })).toBeVisible();
-    expect(screen.getAllByRole('link', { name: 'Folder Automation' })[0]).toHaveAttribute('aria-current', 'page');
-    await user.click(await screen.findByRole('link', { name: '/Inbox' }));
-    await user.click(await screen.findByRole('button', { name: 'Scan now' }));
-    await waitFor(() => expect(window.location.pathname).toMatch(/^\/jobs\//));
-  });
+    expect(dialog).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
+    expect(name).toHaveValue('Unsaved name');
+  }
 });

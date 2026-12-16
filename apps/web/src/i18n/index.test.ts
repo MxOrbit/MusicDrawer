@@ -109,8 +109,6 @@ describe('translation catalogs', () => {
       'musicArchive.scopeHelp.scan',
       'musicArchive.scopeTargets',
       'musicArchive.scopeExtras',
-      'musicArchive.automationRunScope',
-      'musicArchive.automationDiscoveryScope',
       'reasons.archive_mapping_ambiguous',
       'reasons.archive_mapping_unverified',
       'reasons.archive_mapping_different',
@@ -130,9 +128,9 @@ describe('translation catalogs', () => {
     expect(i18n.t('duplicates.libraryLyrics', { summary: lyricBytes })).toContain(lyricBytes);
 
     for (const count of [0, 1, 1234]) {
-      const schedules = i18n.t('folderAutomation.scheduleCount', { count });
-      expect(schedules).toContain(new Intl.NumberFormat(locale).format(count));
-      expect(schedules).not.toContain('{{');
+      const affected = i18n.t('sources.notice.affected', { count });
+      expect(affected).toContain(new Intl.NumberFormat(locale).format(count));
+      expect(affected).not.toContain('{{');
     }
   });
 });

@@ -1,15 +1,21 @@
-import { Alert, Button, Loader, Stack, Text } from '@mantine/core';
+import { Alert, Anchor, Button, Loader, Stack, Text } from '@mantine/core';
 import type { UseQueryResult } from '@tanstack/react-query';
 import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router';
 import type { RuleReference } from '../../api/types';
+import { useFormatters } from '../../i18n/format';
 import { useFolderLabel } from '../shell/labels';
+import { useSources } from '../sources/queries';
+import { findPlan, planHref } from '../sources/reference';
 import classes from './RulesPanel.module.css';
 
-export function RuleReferences({ query }: { query: UseQueryResult<RuleReference[]> }) {
+export function RuleReferences({ query, onNavigate }: { query: UseQueryResult<RuleReference[]>; onNavigate: () => void }) {
   const { t } = useTranslation();
   const folderLabel = useFolderLabel();
+  const format = useFormatters();
   const heading = useId();
+  const sources = useSources(Boolean(query.data?.length));
 
   return (
     <Stack component="section" gap="xs" aria-labelledby={heading}>
@@ -28,12 +34,26 @@ export function RuleReferences({ query }: { query: UseQueryResult<RuleReference[
       {query.isSuccess && query.data.length === 0 ? <Text size="sm" c="var(--md-ink-muted)">{t('rules.noReferences')}</Text> : null}
       {query.data && query.data.length > 0 ? (
         <ul className={classes.references} role="list">
-          {query.data.map(({ directory, plan_id, step_id }) => (
-            <li key={JSON.stringify([directory, plan_id, step_id])}>
-              <Text size="sm"><bdi>{folderLabel(directory)}</bdi></Text>
-              <Text size="xs" c="var(--md-ink-muted)">{t('rules.referenceLocation', { plan: plan_id, step: step_id })}</Text>
-            </li>
-          ))}
+          {query.data.map((reference) => {
+            const { directory, plan_id, step_id } = reference;
+            const { plan, stepIndex } = findPlan(sources.data ?? [], reference);
+            const step = plan?.steps[stepIndex];
+            const taskKind = step?.task.kind === 'rule' ? step.task.task_kind
+              : step?.task.kind === 'inline' ? step.task.config.kind : step?.task.kind;
+            const position = stepIndex < 0 ? step_id : format.number(stepIndex + 1);
+            const location = taskKind ? t('rules.referenceLink', {
+              plan: plan?.name,
+              step: t('plans.stepPosition', { position: stepIndex + 1, task: t(`jobKind.${taskKind}`) }),
+            }) : t('rules.referenceLocation', { plan: plan?.name ?? plan_id, step: position });
+            return (
+              <li key={JSON.stringify([directory, plan_id, step_id])}>
+                <Text size="sm"><bdi>{folderLabel(directory)}</bdi></Text>
+                <Anchor component={Link} to={planHref(reference)} preventScrollReset size="sm" onClick={(event) => {
+                  if (!(event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)) onNavigate();
+                }}>{location}</Anchor>
+              </li>
+            );
+          })}
         </ul>
       ) : null}
     </Stack>

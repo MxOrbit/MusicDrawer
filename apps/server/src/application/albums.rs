@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     domain::{
-        diagnostics::FileErrorStage,
+        diagnostics::{FileError, FileErrorStage},
         inventory::CachedMedia,
         jobs::{ItemStatus, Job, JobItem, JobKind},
         media::Media,
@@ -28,6 +28,7 @@ use crate::{
     },
 };
 
+use links::AlternateLinks;
 pub(super) use links::{LinkWork, RetargetState};
 pub(super) use music::content::AudioReceipt;
 use planning::{AlbumDestination, replan};
@@ -44,6 +45,8 @@ pub(super) struct GroupPlan {
     publication: Option<PublishedPrimary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     assembly: Option<PendingAssembly>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    alternate_links: AlternateLinks,
     #[serde(default)]
     checked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -175,6 +178,46 @@ pub(super) fn mapping_error(
     Deferred::reconciliation(stage, detail).into()
 }
 
+#[derive(Debug)]
+struct ExcludedArchivePath(String);
+
+impl std::fmt::Display for ExcludedArchivePath {
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            output,
+            "Archive path {:?} is excluded from this folder automation",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for ExcludedArchivePath {}
+
+fn excluded_archive_path(path: &str, excluded: &str) -> JobItem {
+    protected_archive_target(path, path, excluded_archive_issue(excluded))
+}
+
+fn excluded_archive_issue(excluded: &str) -> FileError {
+    FileError {
+        stage: FileErrorStage::Plan,
+        message: ExcludedArchivePath(excluded.to_owned()).to_string(),
+    }
+}
+
+fn protected_archive_target(path: &str, source: &str, issue: FileError) -> JobItem {
+    let mut item = JobItem::failed(path.to_owned(), "automation_ignored")
+        .with_file_error(issue.stage, issue.message);
+    item.actual_path = source.to_owned();
+    item.status = ItemStatus::Skipped;
+    item
+}
+
+pub(super) fn has_automation_exclusions(job: &Job) -> bool {
+    job.origin
+        .as_ref()
+        .is_some_and(|origin| !origin.ignore.is_empty() || !origin.excluded_directories.is_empty())
+}
+
 struct Placement {
     primary: AlbumDestination,
     others: Vec<AlbumDestination>,
@@ -238,13 +281,19 @@ impl Application {
             validation,
             disposition,
         } = destination;
+        if job.automation_ignores(&primary.path) {
+            let item = excluded_archive_path(&path, &primary.path);
+            return self
+                .put_observed_item(&job.id, &original, file_id.as_deref(), item)
+                .await;
+        }
         if disposition.is_some()
             && let Some(proof) = &validation
             && !proof.current(self, job).await?
         {
             return Err(replan().into());
         }
-        music::disposition::before_placement(
+        if let Some(issue) = music::disposition::before_placement(
             self,
             job,
             &original,
@@ -252,7 +301,13 @@ impl Application {
             &primary.path,
             disposition,
         )
-        .await?;
+        .await?
+        {
+            let item = protected_archive_target(&original, &path, issue);
+            return self
+                .put_observed_item(&job.id, &original, file_id.as_deref(), item)
+                .await;
+        }
         let source = path.clone();
         let root = self.root.clone();
         let anchor = primary.anchor.clone();
@@ -264,6 +319,16 @@ impl Application {
         .await?;
         let physical = match decision {
             Ok(merge_audio::Plan::Ready(intent)) => {
+                if let Some(excluded) = intent
+                    .affected_paths()
+                    .iter()
+                    .find(|path| job.automation_ignores(path))
+                {
+                    let item = excluded_archive_path(&path, excluded);
+                    return self
+                        .put_observed_item(&job.id, &original, file_id.as_deref(), item)
+                        .await;
+                }
                 let chosen = intent.target_path();
                 if intent.renamed()
                     && let Some(proof) = &validation
@@ -324,6 +389,7 @@ impl Application {
             primary: Some(primary),
             publication: None,
             assembly: None,
+            alternate_links: BTreeMap::new(),
             checked: false,
             music,
             validation,
@@ -506,6 +572,42 @@ impl Application {
             return self.store.clear_file_inventory_scope(&job.id, &path).await;
         }
         if !published_only && confirmed_unpublished {
+            if let Operation::Group(group) = &operation
+                && let GroupFile::Merge(intent) = &group.physical
+                && let Some(excluded) = intent
+                    .affected_paths()
+                    .iter()
+                    .find(|path| job.automation_ignores(path))
+            {
+                self.clear_unpublished_move(job, &path).await?;
+                return self
+                    .store
+                    .put_item(
+                        &job.id,
+                        &protected_archive_target(
+                            &path,
+                            &source_path,
+                            excluded_archive_issue(excluded),
+                        ),
+                    )
+                    .await;
+            }
+            if job.kind == JobKind::ArchiveMusic
+                && !self.source_path_owned(job, &source_path).await?
+            {
+                self.clear_unpublished_move(job, &path).await?;
+                return self
+                    .store
+                    .put_item(
+                        &job.id,
+                        &protected_archive_target(
+                            &path,
+                            &source_path,
+                            excluded_archive_issue(&source_path),
+                        ),
+                    )
+                    .await;
+            }
             let ready = match self.check_commit_grace(job, &source_path, false).await {
                 Ok(()) if evidence.as_ref().is_some_and(|(_, stale)| *stale) => {
                     Err(Deferred::new("file_busy", Duration::from_secs(1)).into())
@@ -606,6 +708,29 @@ impl Application {
             }
         }
         if !published_only
+            && let Operation::Group(group) = &operation
+            && group.assembly.is_none()
+            && let GroupFile::Merge(intent) = &group.physical
+            && let Some(issue) = self
+                .protected_move_dependency(
+                    job,
+                    intent,
+                    group
+                        .primary
+                        .as_ref()
+                        .and_then(AlbumDestination::folder_plan)
+                        .map(|plan| plan.target.as_str()),
+                )
+                .await?
+        {
+            if !confirmed_unpublished {
+                return Err(Deferred::reconciliation(issue.stage, issue.message).into());
+            }
+            self.clear_unpublished_move(job, &path).await?;
+            let item = protected_archive_target(&path, &source_path, issue);
+            return self.put_observed_item(&job.id, &path, None, item).await;
+        }
+        if !published_only
             && confirmed_unpublished
             && let Some(target) = &target_path
         {
@@ -639,6 +764,19 @@ impl Application {
             }
             super::queue::check_cancelled()?;
         }
+        if !published_only
+            && confirmed_unpublished
+            && let Operation::Group(group) = &mut operation
+            && let GroupFile::Merge(intent) = &group.physical
+        {
+            let alternate_links = self.capture_alternate_move_links(job, intent).await?;
+            if group.alternate_links != alternate_links {
+                group.alternate_links = alternate_links;
+                self.store
+                    .save_intent(&job.id, &path, &serde_json::to_string(&operation)?)
+                    .await?;
+            }
+        }
         if let Some(target) = &target_path {
             self.store
                 .mark_file_inventory_scope(&job.id, &path, &source_path, target)
@@ -667,6 +805,7 @@ impl Application {
         } else {
             BTreeMap::new()
         };
+        let ignored = job.automation_ignore();
         let observed = super::queue::spawn_publication(move || {
             let Operation::Group(mut group) = operation else {
                 anyhow::bail!("expected a file move");
@@ -725,6 +864,7 @@ impl Application {
                                     primary: primary.clone(),
                                     publication: None,
                                     assembly: None,
+                                    alternate_links: group.alternate_links.clone(),
                                     checked: group.checked,
                                     music: group.music.clone(),
                                     validation: None,
@@ -781,6 +921,7 @@ impl Application {
                         &moved.item.actual_path,
                         &moved.identity,
                         relocations,
+                        &ignored,
                     )?;
                     group.assembly = Some(PendingAssembly {
                         item: moved.item.clone(),
@@ -898,7 +1039,7 @@ impl Application {
         if !published_only && observed.is_err() {
             super::queue::check_cancelled()?;
         }
-        let (mut moved, version, group, new_receipt) = match observed {
+        let (mut moved, version, mut group, new_receipt) = match observed {
             Ok(result) => result,
             Err(error) if error.is::<Deferred>() => return Err(error),
             Err(error) if error.is::<filesystem::UnpublishedMove>() => {
@@ -1120,7 +1261,14 @@ impl Application {
         let status = moved.item.status;
         let source = source_path.clone();
         match self
-            .follow_move(job, moved, source_path, version, primary_folder)
+            .follow_move(
+                job,
+                moved,
+                source_path,
+                version,
+                primary_folder,
+                std::mem::take(&mut group.alternate_links),
+            )
             .await
         {
             Ok(()) => Ok(()),

@@ -72,6 +72,7 @@ fn rule(job: &Job) -> Option<&AlbumRule> {
 
 impl Donor {
     fn capture(
+        job: &Job,
         root: &Path,
         directory: &str,
         layout: DiscLayout,
@@ -108,6 +109,7 @@ impl Donor {
         let files: Vec<_> = inventories
             .iter()
             .flat_map(|inventory| inventory.companions())
+            .filter(|(path, _)| !job.automation_ignores(path))
             .filter(|(path, _)| {
                 let relative = Path::new(path).strip_prefix(directory);
                 attachments::ordinary(path)
@@ -133,6 +135,7 @@ impl Donor {
                     work,
                     source_disc: None,
                     destination: None,
+                    preserves_source: true,
                 }
             })
             .collect();
@@ -169,6 +172,7 @@ impl Donor {
                 .map(|winner| (winner.member.original.clone(), winner.member.target.clone()))
                 .collect(),
             proofs: Vec::new(),
+            excluded_audio: Vec::new(),
             files: self.files,
             notices: Vec::new(),
             cleanup: None,
@@ -312,7 +316,10 @@ impl Application {
         }
         for (directory, members) in candidates {
             check_cancelled()?;
-            if !self.source_path_owned(job, directory).await? {
+            if !self
+                .source_archive_candidate_allowed(job, directory)
+                .await?
+            {
                 continue;
             }
             let mut tracks = BTreeMap::new();
@@ -346,9 +353,10 @@ impl Application {
             let layout = self.capture_source_layout(job, directory).await?;
             let root = self.root.clone();
             let path = directory.to_owned();
+            let frozen = job.clone();
             let _slot = self.queue.active_slot().await?;
             let donor = interruptible(spawn_blocking(move || {
-                Donor::capture(&root, &path, layout, tracks, releases)
+                Donor::capture(&frozen, &root, &path, layout, tracks, releases)
             }))
             .await??;
             let donor = match donor {

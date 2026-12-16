@@ -1,5 +1,5 @@
 import { ActionIcon, Button, Tooltip } from '@mantine/core';
-import { IconCalendarTime, IconEye, IconHandStop, IconX } from '@tabler/icons-react';
+import { IconCalendarTime, IconHandStop, IconX } from '@tabler/icons-react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import { isJobActive, type Job, type QueueNode } from '../../api/types';
@@ -8,10 +8,8 @@ import { CancelActions } from '../jobs/CancelActions';
 import { progressLabel } from '../jobs/labels';
 import { useCancelQueuedDeletion } from '../jobs/queries';
 import { RunProgress } from '../jobs/RunProgress';
-import { CollectingLine } from '../queue/JobStateLine';
 import { useQueue } from '../queue/QueueProvider';
 import { QueueWaits } from '../queue/QueueWaits';
-import { TriggerCount } from '../queue/TriggerChip';
 import classes from './Sidebar.module.css';
 
 const RECENT_FINISHED = 5;
@@ -19,7 +17,7 @@ const RECENT_FINISHED = 5;
 function TriggerIcon({ job }: { job: Job }) {
   const { t } = useTranslation();
   const label = t(`trigger.${job.trigger}`);
-  const Icon = job.trigger === 'watch' ? IconEye : job.trigger === 'automatic' ? IconCalendarTime : IconHandStop;
+  const Icon = job.trigger === 'automatic' ? IconCalendarTime : IconHandStop;
   return (
     <Tooltip label={label} withArrow>
       <span role="img" aria-label={label} style={{ display: 'inline-flex' }}>
@@ -49,8 +47,6 @@ function QueueRow({ node, job, selected, onNavigate }: QueueRowProps) {
   const directory = job?.directory;
   const folderName = job?.selected_count != null ? t('actions.scope', { count: job.selected_count })
     : directory === '' ? t('directoryPicker.root') : directory?.split('/').pop();
-  const collecting = status === 'waiting_for_writes';
-  const hasLine = cancelling || collecting;
   const stepLabel = node?.step ? t('runProgress.step', {
     ordinal: node.step.ordinal, total: node.step.total, kind: t(`jobKind.${node.step.kind}`),
   }) : undefined;
@@ -76,7 +72,7 @@ function QueueRow({ node, job, selected, onNavigate }: QueueRowProps) {
             <span className={classes.queueMeta}>
               {job ? <TriggerIcon job={job} /> : null}
               {folderName ? <span className={classes.folder} title={job?.selected_count != null ? folderName : directory === '' ? undefined : `/${directory}`}>{folderName}</span> : null}
-              {job && !node?.deletion ? <TriggerCount job={job} /> : null}
+              {job?.origin && !node?.deletion ? <span>{job.origin.plan_name}</span> : null}
               {job && job.kind !== 'cleanup_scan' && job.kind !== 'library_delete' && job.kind !== 'workflow' && !active && (status === 'completed' || status === 'partially_failed' || status === 'failed') ? <span>{progressLabel(t, job, true)}</span> : null}
             </span>
           </span>
@@ -90,12 +86,12 @@ function QueueRow({ node, job, selected, onNavigate }: QueueRowProps) {
         ) : null}
       </div>
       {stepLabel ? <div className={classes.stateLine}>{stepLabel}</div> : null}
-      {active && status !== 'waiting_for_writes' && !node.deletion && !node.cleanup_operation ? (
+      {active && !node.deletion && !node.cleanup_operation ? (
         <div className={classes.queueProgress}><RunProgress progress={progress} status={status} compact /></div>
       ) : null}
-      {hasLine ? (
+      {cancelling ? (
         <div className={classes.stateLine}>
-          {cancelling ? <span role="status">{t('queue.cancelling')}</span> : <CollectingLine batch={job?.watch_batch} compact />}
+          <span role="status">{t('queue.cancelling')}</span>
         </div>
       ) : null}
       {cancellingAction?.isError && active ? <div className={classes.stateLine} role="alert">{t('jobControl.cancelFailed')}</div> : null}

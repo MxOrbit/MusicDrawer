@@ -2,7 +2,6 @@ import { Badge, Group, Text } from '@mantine/core';
 import { useTranslation } from 'react-i18next';
 import type { Job } from '../../api/types';
 
-/** Names what started a job. A scheduled or watched job also names its folder in the tooltip. */
 export function TriggerChip({ job }: { job: Job }) {
   const { t } = useTranslation();
   const label = job.origin
@@ -11,13 +10,7 @@ export function TriggerChip({ job }: { job: Job }) {
   return (
     <Group gap={4} wrap="wrap">
       <Badge variant="outline" color="gray" size="sm" title={label}>{t(`trigger.${job.trigger}`)}</Badge>
-      <TriggerCount job={job} />
+      {job.origin ? <Text span size="xs" lineClamp={2}>{job.origin.plan_name}</Text> : null}
     </Group>
   );
-}
-
-export function TriggerCount({ job }: { job: Job }) {
-  const { t } = useTranslation();
-  const count = job.trigger_count ?? 1;
-  return count > 1 ? <Text span size="xs" c="dimmed">{t('queue.combinedTriggers', { count })}</Text> : null;
 }

@@ -74,6 +74,7 @@ const ARCHIVE_REASONS = [
   'archive_mapping_different',
   'archive_already_mapped',
   'archive_unknown_target',
+  'automation_ignored',
   'archive_other_copy',
   'archive_copy_moved',
   'archive_copy_deleted',

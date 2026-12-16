@@ -319,7 +319,7 @@ it('shows the effective archive scope for directory runs and hides it for a sele
   const { rerender } = render(settings());
   expect(screen.getByText(copy.scopeMode.scan, { selector: 'dd' })).toBeVisible();
   expect(screen.getByText(copy.scopeExtras)).toBeVisible();
-  rerender(settings({ origin: { trigger: 'discovery', source_id: 'source' } }));
+  rerender(settings({ archive_music: { ...job.archive_music, mode: 'database', include_target_extras: false } }));
   expect(screen.getByText(copy.scopeMode.database, { selector: 'dd' })).toBeVisible();
   expect(screen.queryByText(copy.scopeExtras)).not.toBeInTheDocument();
   rerender(settings({ selected_count: 2 }));

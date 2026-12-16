@@ -1,68 +1,78 @@
-import { Button, Group, Select, Stack, Text, TextInput } from '@mantine/core';
-import { useId } from 'react';
+import { Checkbox, Fieldset, Group, NativeSelect, NumberInput, SimpleGrid, Stack, Text, TextInput } from '@mantine/core';
 import { useTranslation } from 'react-i18next';
-import { scheduleDuplicates, scheduleHasValidTime, type ScheduleForm } from './form';
-import classes from './SourcesPanel.module.css';
+import { weekdayLabel, weekdays } from './ScheduleDescription';
+import { changeScheduleKind, MAX_INTERVAL_MINUTES, scheduleKinds, type ScheduleDraft } from './scheduleForm';
 
-interface ScheduleFieldsProps {
-  schedules: ScheduleForm[];
-  disabled: boolean;
-  timezone: string;
-  timezones: string[];
-  onChange: (schedules: ScheduleForm[]) => void;
-  showErrors: boolean;
-}
-
-export function ScheduleFields({ schedules, disabled, timezone, timezones, onChange, showErrors }: ScheduleFieldsProps) {
-  const { t } = useTranslation();
-  const labelId = useId();
-
-  function update(id: number, changes: Partial<ScheduleForm>) {
-    onChange(schedules.map((entry) => entry.id === id ? { ...entry, ...changes } : entry));
-  }
+export function ScheduleFields({ draft, onChange }: { draft: ScheduleDraft; onChange: (draft: ScheduleDraft) => void }) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage ?? i18n.language;
+  const { kind, time, timezone, numericValue } = draft;
+  const setNumber = (value: number | string) => onChange({ ...draft, numericValue: value });
+  const numberFormat = new Intl.NumberFormat(locale);
 
   return (
-    <Stack gap="xs" role="group" aria-labelledby={labelId}>
-      <Text size="sm" fw={500} id={labelId}>{t('folderAutomation.schedule.heading')}</Text>
-      {schedules.length === 0 ? <Text size="sm" c="dimmed">{t('sources.scheduleNone')}</Text> : null}
-      {schedules.map((schedule) => (
-        <div key={schedule.id} className={classes.scheduleRow}>
-          <TextInput
-            type="time"
-            disabled={disabled}
-            label={t('sources.form.time')}
-            value={schedule.time}
-            onChange={(event) => update(schedule.id, { time: event.currentTarget.value })}
-            error={showErrors && (
-              !scheduleHasValidTime(schedule) ? t('sources.form.timeInvalid') :
-              scheduleDuplicates(schedule, schedules) ? t('folderAutomation.schedule.duplicate') : undefined
-            )}
-          />
-          <Select
-            label={t('sources.form.timezone')}
-            searchable
-            disabled={disabled}
-            allowDeselect={false}
-            data={timezones}
-            value={schedule.timezone}
-            onChange={(value) => value !== null && update(schedule.id, { timezone: value })}
-            error={showErrors && schedule.timezone === '' ? t('sources.form.timezoneInvalid') : undefined}
-          />
-          <Button variant="subtle" color="red" disabled={disabled} onClick={() => onChange(schedules.filter(({ id }) => id !== schedule.id))}>
-            {t('folderAutomation.schedule.remove')}
-          </Button>
-        </div>
-      ))}
-      <Group>
-        <Button
-          variant="default"
-          disabled={disabled}
-          size="compact-sm"
-          onClick={() => onChange([...schedules, { id: Math.max(-1, ...schedules.map(({ id }) => id)) + 1, time: '', timezone }])}
-        >
-          {t('folderAutomation.schedule.add')}
-        </Button>
-      </Group>
+    <Stack gap="sm">
+      <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="sm">
+        <NativeSelect label={t('schedules.frequency')} value={kind}
+          data={scheduleKinds.map((value) => ({ value, label: t(`schedules.kinds.${value}`) }))}
+          onChange={(event) => {
+            const value = scheduleKinds.find((entry) => entry === event.currentTarget.value);
+            if (value) onChange(changeScheduleKind(draft, value));
+          }} />
+        <TextInput label={t('schedules.timezone')} description={t('schedules.timezoneHint')} value={timezone}
+          onChange={(event) => onChange({ ...draft, timezone: event.currentTarget.value })} spellCheck={false} />
+        {kind === 'interval' ? (
+          <NumberInput label={t('schedules.minutes')} value={numericValue} onChange={setNumber} min={1} max={MAX_INTERVAL_MINUTES}
+            allowNegative={false} allowDecimal={false} clampBehavior="none" />
+        ) : null}
+        {kind === 'hourly' ? (
+          <NumberInput label={t('schedules.minute')} value={numericValue} onChange={setNumber} min={0} max={59}
+            allowNegative={false} allowDecimal={false} clampBehavior="none" />
+        ) : null}
+        {kind === 'daily' || kind === 'weekly' || kind === 'monthly' ? (
+          <TextInput label={t('schedules.time')} type="time" value={time}
+            onChange={(event) => onChange({ ...draft, time: event.currentTarget.value })} />
+        ) : null}
+        {kind === 'monthly' ? (
+          <NativeSelect label={t('schedules.monthDay')} value={String(numericValue)} onChange={(event) => setNumber(Number(event.currentTarget.value))}
+            data={[
+              ...Array.from({ length: 31 }, (_, index) => ({ value: String(index + 1), label: numberFormat.format(index + 1) })),
+              { value: '0', label: t('schedules.lastDay') },
+            ]} />
+        ) : null}
+      </SimpleGrid>
+      {kind === 'weekly' ? (
+        <Fieldset legend={t('schedules.weekdays')} variant="unstyled" p={0}>
+          <Group gap="xs">
+            {weekdays.map((day) => (
+              <Checkbox key={day} label={weekdayLabel(locale, day, 'short')} aria-label={weekdayLabel(locale, day)}
+                checked={draft.weekdays.includes(day)} onChange={() => {
+                  onChange({ ...draft, weekdays: weekdays.filter((entry) => entry === day ? !draft.weekdays.includes(entry) : draft.weekdays.includes(entry)) });
+                }} />
+            ))}
+          </Group>
+        </Fieldset>
+      ) : null}
+      {kind === 'cron' ? (
+        <TextInput label={t('schedules.expression')} description={t('schedules.expressionHint')} value={draft.expression}
+          onChange={(event) => onChange({ ...draft, expression: event.currentTarget.value })} spellCheck={false} />
+      ) : null}
     </Stack>
   );
+}
+
+export function NextRunTime({ nextAt, timezone }: { nextAt: number; timezone: string }) {
+  const { t, i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage ?? i18n.language;
+  const options = { dateStyle: 'medium', timeStyle: 'short' } as const;
+  let zoneLabel = timezone;
+  let clock: Intl.DateTimeFormat;
+  try {
+    clock = new Intl.DateTimeFormat(locale, { ...options, timeZone: timezone });
+  } catch {
+    clock = new Intl.DateTimeFormat(locale, { ...options, timeZone: 'UTC' });
+    zoneLabel = 'UTC';
+  }
+  if (!Number.isFinite(new Date(nextAt).getTime())) return null;
+  return <Text size="xs" c="var(--md-ink-muted)">{t('schedules.next', { time: clock.format(nextAt), timezone: zoneLabel })}</Text>;
 }

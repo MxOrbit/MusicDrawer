@@ -46,7 +46,8 @@
     "references": "계획 참조",
     "noReferences": "이 규칙을 참조하는 계획이 없습니다.",
     "referencesLoadFailed": "계획 참조를 불러올 수 없습니다.",
-    "referenceLocation": "계획 {{plan}} · 단계 {{step}}",
+    "referenceLocation": "{{plan}} · 단계 {{step}}",
+    "referenceLink": "{{plan}} · {{step}}",
     "inUse": "이 규칙을 삭제하기 전에 모든 계획 단계에서 제거하세요.",
     "scanOnly": "스캔만",
     "rememberMode": "이 일치 기준 기억",
@@ -81,8 +82,20 @@
     "folderScope": "폴더 전체(하위 폴더 포함)",
     "selectedScope": "선택한 파일만",
     "selectedHint": "같은 앨범의 다른 트랙은 원래 위치에 남습니다.",
+    "scopeLabel": "보관 범위",
+    "scopeMode": {
+      "full": "전체",
+      "database": "데이터베이스",
+      "scan": "스캔"
+    },
+    "scopeHelp": {
+      "full": "현재 규칙에 따라 원본 및 대상 폴더의 모든 음악을 다시 정리합니다.",
+      "database": "라이브러리 데이터베이스에 알려진 변경 사항을 처리합니다.",
+      "scan": "스캔"
+    },
+    "scopeTargets": "대상 폴더: {{directories}}.",
+    "scopeExtras": "대상 폴더의 다른 음악도 정리",
     "automationRun": "지금 실행 · {{action}}",
-    "automationDiscoveryScope": "새 파일을 발견하면 항상 데이터베이스 범위를 사용합니다.",
     "albums": "앨범별",
     "tracks": "트랙별",
     "albumScope": "앨범 태그가 있는 트랙",
@@ -144,31 +157,6 @@
     "merge": "같은 발매판의 앨범 합치기",
     "separate": "기존 앨범을 각각 유지",
     "separateHint": "여러 앨범에 속할 수 있는 트랙은 확인할 수 있도록 원래 위치에 남습니다.",
-    "move": "파일 이동",
-    "link": "다른 앨범에는 상대 심볼릭 링크를 만듭니다. 플레이어가 심볼릭 링크를 지원해야 합니다.",
-    "copy": "다른 앨범에는 독립된 복사본을 만듭니다. 저장 공간이 더 필요하며 이후 편집 내용은 해당 복사본에만 적용됩니다.",
-    "first": "첫 번째 앨범에만 파일을 넣습니다.",
-    "attachments": "앨범 전체를 이동하면 공용 첨부 파일도 함께 이동합니다. 일부 트랙만 이동하면 첨부 파일을 복사합니다. 어느 앨범에 속하는지 알 수 없는 파일은 원래 위치에 남습니다.",
-    "invalid": "시작하기 전에 강조 표시된 보관 설정을 확인하세요.",
-    "ambiguous": "트랙이 어느 앨범에 속하는지 확인할 수 없습니다. 앨범을 직접 지정하거나 같은 발매판의 앨범을 합치도록 설정하세요.",
-    "keptName": "태그가 누락되어 기존 파일 이름을 유지했습니다",
-    "onlyUnchanged": "변경된 파일이 없습니다. 기본 필터는 변경되지 않은 결과를 숨깁니다.",
-    "albumExcluded": "앨범 태그가 없는 트랙을 제외했습니다",
-    "invalidOptions": "보관 규칙과 템플릿, 대상 폴더를 확인하세요.",
-    "scopeLabel": "보관 범위",
-    "scopeMode": {
-      "full": "전체",
-      "database": "데이터베이스",
-      "scan": "스캔"
-    },
-    "scopeHelp": {
-      "full": "현재 규칙에 따라 원본 및 대상 폴더의 모든 음악을 다시 정리합니다.",
-      "database": "라이브러리 데이터베이스에 알려진 변경 사항을 처리합니다.",
-      "scan": "스캔"
-    },
-    "scopeTargets": "대상 폴더: {{directories}}.",
-    "scopeExtras": "대상 폴더의 다른 음악도 정리",
-    "automationRunScope": "수동 및 예약 실행 범위: {{mode}}.",
     "selection": {
       "strategyLabel": "중복 트랙 처리",
       "strategy": {
@@ -199,6 +187,8 @@
         "online": "온라인 카탈로그 우선(엄격한 일치)"
       },
       "useOnline": "앨범 메타데이터에 온라인 소스 사용",
+      "lookupForNamingAndMetadata": "폴더 이름에 필요한 앨범 아티스트나 발매일이 없으면 검색합니다. 온라인 카탈로그를 우선하면 엄격하게 일치한 발매판에서 출력용 앨범 태그도 가져올 수 있습니다.",
+      "lookupForMetadata": "온라인 카탈로그를 우선하면 엄격하게 일치한 발매판에서 출력용 앨범 태그를 가져올 수 있습니다.",
       "strictOnline": "온라인 메타데이터는 설정된 카탈로그 순서에 따라 발매판이 엄격하게 일치해야 적용됩니다.",
       "risk": {
         "choose": "변환된 파일은 품질 판단에서 유리하게 평가되어 잘못 선택될 수 있습니다.",
@@ -206,19 +196,13 @@
         "link": "링크가 다른 원본 녹음을 가리킬 수 있습니다.",
         "unify": "앨범 메타데이터를 통일하면 기존 태그와 표지를 덮어쓸 수 있습니다.",
         "delete": "MusicDrawer는 가장 좋은 사본을 배치하고 검증한 후 확인된 다른 사본과 해당 사본만 사용하는 가사 파일, 그리고 검증된 관리 링크를 영구 삭제합니다."
-      },
-      "lookupForNamingAndMetadata": "폴더 이름에 필요한 앨범 아티스트나 발매일이 없으면 검색합니다. 온라인 카탈로그를 우선하면 엄격하게 일치한 발매판에서 출력용 앨범 태그도 가져올 수 있습니다.",
-      "lookupForMetadata": "온라인 카탈로그를 우선하면 엄격하게 일치한 발매판에서 출력용 앨범 태그를 가져올 수 있습니다."
+      }
     },
     "comparison": {
       "title": "트랙 비교",
       "winner": "선택된 오디오 소스",
       "quality": "선택 근거",
       "candidates": "확인된 다른 사본",
-      "contributions": "사용된 태그와 첨부 파일",
-      "albumLookup": "각 조회는 앨범 전체를 대상으로 합니다. 비교 결과에 출력에 사용된 내용이 표시됩니다.",
-      "fingerprintFallback": "일부 사본의 오디오 지문을 얻을 수 없었습니다. 해당 사본은 파일 내용 또는 디코딩된 오디오가 완전히 같은지만 확인했습니다.",
-      "review": "다른 사본 살펴보기",
       "rejected": "제외된 후보",
       "rejectedReason": {
         "unverified_release": "발매판을 확인할 수 없음",
@@ -234,8 +218,23 @@
         "lyrics": "가사 차이",
         "cover": "표지 차이"
       },
-      "detailsUnavailable": "세부 정보를 사용할 수 없음"
-    }
+      "detailsUnavailable": "세부 정보를 사용할 수 없음",
+      "contributions": "사용된 태그와 첨부 파일",
+      "albumLookup": "각 조회는 앨범 전체를 대상으로 합니다. 비교 결과에 출력에 사용된 내용이 표시됩니다.",
+      "fingerprintFallback": "일부 사본의 오디오 지문을 얻을 수 없었습니다. 해당 사본은 파일 내용 또는 디코딩된 오디오가 완전히 같은지만 확인했습니다.",
+      "review": "다른 사본 살펴보기"
+    },
+    "move": "파일 이동",
+    "link": "다른 앨범에는 상대 심볼릭 링크를 만듭니다. 플레이어가 심볼릭 링크를 지원해야 합니다.",
+    "copy": "다른 앨범에는 독립된 복사본을 만듭니다. 저장 공간이 더 필요하며 이후 편집 내용은 해당 복사본에만 적용됩니다.",
+    "first": "첫 번째 앨범에만 파일을 넣습니다.",
+    "attachments": "앨범 전체를 이동하면 공용 첨부 파일도 함께 이동합니다. 일부 트랙만 이동하면 첨부 파일을 복사합니다. 어느 앨범에 속하는지 알 수 없는 파일은 원래 위치에 남습니다.",
+    "invalid": "시작하기 전에 강조 표시된 보관 설정을 확인하세요.",
+    "ambiguous": "트랙이 어느 앨범에 속하는지 확인할 수 없습니다. 앨범을 직접 지정하거나 같은 발매판의 앨범을 합치도록 설정하세요.",
+    "keptName": "태그가 누락되어 기존 파일 이름을 유지했습니다",
+    "onlyUnchanged": "변경된 파일이 없습니다. 기본 필터는 변경되지 않은 결과를 숨깁니다.",
+    "albumExcluded": "앨범 태그가 없는 트랙을 제외했습니다",
+    "invalidOptions": "보관 규칙과 템플릿, 대상 폴더를 확인하세요."
   },
   "cleanup": {
     "scanCategories": "스캔할 범주",
@@ -389,12 +388,12 @@
     }
   },
   "jobKind": {
-    "library_delete": "라이브러리 삭제",
-    "cleanup_scan": "라이브러리 정리",
     "scan": "라이브러리 스캔",
     "find_duplicates": "중복 파일 찾기",
     "tag": "파일 태그 지정",
     "archive_music": "음악 보관",
+    "cleanup_scan": "라이브러리 정리",
+    "library_delete": "라이브러리 삭제",
     "refine": "수동 태그 편집",
     "workflow": "워크플로"
   },
@@ -406,7 +405,6 @@
     "partially_failed": "부분 실패",
     "failed": "실패",
     "cancelled": "취소됨",
-    "waiting_for_writes": "변경 사항 수집 중",
     "interrupted": "중단됨"
   },
   "itemStatus": {
@@ -421,10 +419,26 @@
     "cleanup_scan_failed": "정리 스캔을 완료할 수 없습니다",
     "workflow_step_interrupted": "단계가 중단되었습니다.",
     "recovery_unavailable": "이 작업을 안전하게 복구할 수 없습니다.",
+    "archive_mapping_ambiguous": "보관 일치 후보가 여러 개입니다",
+    "archive_mapping_unverified": "보관 일치를 확인할 수 없습니다",
+    "archive_mapping_different": "보관 후보의 내용이 다릅니다",
+    "archive_already_mapped": "이미 보관된 음악과 일치합니다",
+    "archive_unknown_target": "대상에 일치 여부가 확인되지 않은 음악이 있습니다",
+    "automation_ignored": "자동화 제외 설정으로 관련 파일이나 경로가 보호됩니다",
     "archive_peer_changed": "이 트랙이 같은 발매판에 속한다고 판단한 근거가 바뀌어 파일을 원래 위치에 두었습니다.",
     "album_assignment_ambiguous": "트랙이 어느 앨범에 속하는지 확인할 수 없습니다. 앨범을 직접 지정하거나 같은 발매판의 앨범을 합치도록 설정하세요.",
     "filename_preserved": "태그가 누락되어 기존 파일 이름을 유지했습니다",
+    "archive_other_copy": "다른 사본을 원래 위치에 유지함",
+    "archive_copy_moved": "다른 사본을 이동함",
+    "archive_copy_deleted": "다른 사본을 영구 삭제함",
+    "archive_selection_changed": "비교 후 사본이 변경됨",
+    "archive_fingerprint_unavailable": "오디오 지문을 사용할 수 없음",
+    "archive_disposition_directory": "다른 사본을 둘 폴더가 이번 정리와 충돌함",
+    "archive_units_combined": "트랙 내용을 병합함",
     "non_album_track_excluded": "앨범 태그가 없는 트랙을 제외했습니다",
+    "tags_already_complete": "선택한 태그가 이미 모두 채워져 있습니다",
+    "fields_filled_by_previous_sources": "앞선 소스가 선택한 항목을 이미 채웠습니다",
+    "musicbrainz_fields_only": "나머지 항목은 MusicBrainz에서만 가져올 수 있습니다",
     "missing_tags": "누락된 태그",
     "destination_exists": "대상 경로가 이미 사용 중임",
     "cross_device": "대상이 다른 파일 시스템에 있음",
@@ -434,8 +448,8 @@
     "lyrics_unverified": "가사 또는 자막을 확인할 수 없어 기존 내용을 보존했습니다.",
     "source_changed": "파일 검증에 실패함",
     "source_file_changed": "원본 파일을 확인할 수 없음",
-    "file_busy_timeout": "파일을 사용할 수 있을 때까지 기다리다 시간이 초과되어 건너뜀",
     "file_busy": "파일 사용 중",
+    "file_busy_timeout": "파일을 사용할 수 있을 때까지 기다리다 시간이 초과되어 건너뜀",
     "source_missing": "작업 중 파일이 사라짐",
     "invalid_filename": "템플릿으로 만든 파일 이름이 올바르지 않음",
     "invalid_path": "잘못된 경로",
@@ -462,6 +476,7 @@
     "archive_conflict": "보관 경로 충돌",
     "archive_incomplete": "보관이 완료되지 않음",
     "album_metadata_ambiguous": "앨범 태그만으로 앨범을 특정할 수 없음",
+    "directory_unavailable": "이 폴더를 사용할 수 없습니다.",
     "album_link_conflict": "앨범 링크 경로가 이미 사용 중임",
     "album_link_failed": "앨범 링크를 만들 수 없음",
     "album_link_pending": "링크 업데이트가 중단됨. 다시 시도할 예정",
@@ -470,6 +485,11 @@
     "album_copy_failed": "앨범 복사본을 만들 수 없음",
     "album_disambiguated": "앨범 폴더 이름 조정됨",
     "album_joined": "기존 앨범에 추가됨",
+    "album_merged": "기존 앨범에 병합됨",
+    "album_collision_kept": "이름이 같은 트랙을 보존함",
+    "album_partial": "앨범이 일부 보관됨",
+    "album_attachments_recovered": "나머지 앨범 첨부 파일을 복구함",
+    "album_attachment_failed": "앨범 첨부 파일을 처리할 수 없음",
     "album_dependency_cycle": "앨범 이동이 서로 의존하므로 건너뜀",
     "album_archive_conflict": "앨범 보관 경로 충돌",
     "refinement_changed": "편집기에서 연 뒤 파일이 변경됨",
@@ -478,39 +498,18 @@
     "fingerprint_unavailable_for_file": "이 파일의 오디오 지문이 없음",
     "duplicate_link_skipped": "링크를 건너뜀",
     "unknown": "기타 사유 ({{code}})",
-    "tags_already_complete": "선택한 태그가 이미 모두 채워져 있습니다",
-    "fields_filled_by_previous_sources": "앞선 소스가 선택한 항목을 이미 채웠습니다",
-    "musicbrainz_fields_only": "나머지 항목은 MusicBrainz에서만 가져올 수 있습니다",
-    "directory_unavailable": "이 폴더를 사용할 수 없습니다.",
-    "album_merged": "기존 앨범에 병합됨",
-    "album_collision_kept": "이름이 같은 트랙을 보존함",
-    "album_partial": "앨범이 일부 보관됨",
-    "album_attachments_recovered": "나머지 앨범 첨부 파일을 복구함",
-    "album_attachment_failed": "앨범 첨부 파일을 처리할 수 없음",
     "album_info_complete": "로컬 앨범 정보만으로 폴더 템플릿에 필요한 항목을 채울 수 있습니다",
-    "album_lookup_disabled": "온라인 앨범 조회가 꺼져 있었습니다",
-    "archive_mapping_ambiguous": "보관 일치 후보가 여러 개입니다",
-    "archive_mapping_unverified": "보관 일치를 확인할 수 없습니다",
-    "archive_mapping_different": "보관 후보의 내용이 다릅니다",
-    "archive_already_mapped": "이미 보관된 음악과 일치합니다",
-    "archive_unknown_target": "대상에 일치 여부가 확인되지 않은 음악이 있습니다",
-    "archive_other_copy": "다른 사본을 원래 위치에 유지함",
-    "archive_copy_moved": "다른 사본을 이동함",
-    "archive_copy_deleted": "다른 사본을 영구 삭제함",
-    "archive_selection_changed": "비교 후 사본이 변경됨",
-    "archive_fingerprint_unavailable": "오디오 지문을 사용할 수 없음",
-    "archive_disposition_directory": "다른 사본을 둘 폴더가 이번 정리와 충돌함",
-    "archive_units_combined": "트랙 내용을 병합함"
+    "album_lookup_disabled": "온라인 앨범 조회가 꺼져 있었습니다"
   },
   "errors": {
     "library_delete_changed": "미리보기를 준비하는 동안 파일이 변경되었습니다. 다시 시도하세요.",
     "library_delete_unavailable": "선택한 항목은 더 이상 삭제할 수 없습니다.",
+    "cleanup_candidate_changed": "스캔 후 이 항목이 변경되었거나 사라졌습니다. 현재 결과를 보려면 다시 스캔하세요.",
+    "cleanup_candidate_not_found": "이 항목은 더 이상 스캔 결과에 없습니다.",
+    "cleanup_preview_unavailable": "이 항목은 미리 볼 수 없습니다.",
     "invalid_cleanup_query": "잘못된 정리 요청입니다.",
     "cleanup_selection_unavailable": "선택한 일부 항목을 사용할 수 없거나 다른 정리 작업에서 처리 중입니다. 결과를 확인하거나 전체 스캔으로 후보를 새로 확인하세요.",
     "cleanup_operation_not_found": "이 정리 작업을 사용할 수 없습니다.",
-    "cleanup_preview_unavailable": "이 항목은 미리 볼 수 없습니다.",
-    "cleanup_candidate_not_found": "이 항목은 더 이상 스캔 결과에 없습니다.",
-    "cleanup_candidate_changed": "스캔 후 이 항목이 변경되었거나 사라졌습니다. 현재 결과를 보려면 다시 스캔하세요.",
     "directory_unavailable": "이 폴더를 사용할 수 없습니다.",
     "invalid_template": "폴더 또는 파일 이름 템플릿이 올바르지 않습니다.",
     "invalid_page_size": "요청한 페이지 크기가 올바르지 않습니다.",
@@ -523,6 +522,7 @@
     "invalid_job": "작업 옵션이 올바르지 않습니다.",
     "invalid_rule": "규칙 이름과 작업 설정을 확인하세요.",
     "rule_changed": "이 규칙이 변경되거나 삭제되었습니다. 최신 버전을 보려면 다시 불러오세요.",
+    "rule_directory_conflict": "다른 사본을 저장할 폴더에 이 규칙을 사용하는 원본 폴더가 포함되어 있습니다. 다른 폴더를 선택하세요.",
     "rule_not_found": "이 규칙은 더 이상 존재하지 않습니다.",
     "rule_in_use": "이 규칙을 삭제하기 전에 모든 계획 참조를 제거하세요.",
     "invalid_source": "소스 설정이 올바르지 않습니다.",
@@ -546,7 +546,6 @@
     "unknown": "요청이 거부되었습니다 ({{code}}).",
     "invalid_tagging_options": "메타데이터 소스와 필드를 각각 하나 이상 선택하고 중복 항목을 제거하세요.",
     "source_directory_in_use": "이 폴더에는 이미 자동화 설정이 있습니다.",
-    "source_action_unavailable": "먼저 이 작업의 설정을 저장하세요.",
     "job_already_finished": "이미 끝난 작업입니다.",
     "cancel_preview_changed": "취소 결과가 변경되었습니다."
   },
@@ -561,17 +560,17 @@
   },
   "newJob": {
     "kindDescription": {
-      "cleanup_scan": "이 폴더와 하위 폴더에서 검토할 항목을 찾습니다. 스캔은 읽기 전용입니다.",
       "find_duplicates": "폴더와 하위 폴더에서 같은 녹음의 중복 파일을 찾습니다. 스캔이 끝나면 그룹별로 확인하고 삭제할 파일을 선택할 수 있습니다. 스캔 중에는 파일을 삭제하지 않습니다.",
       "scan": "폴더와 하위 폴더에 있는 오디오 파일의 기존 태그, 커버, 가사를 읽습니다. 파일은 변경하지 않습니다.",
+      "cleanup_scan": "이 폴더와 하위 폴더에서 검토할 항목을 찾습니다. 스캔은 읽기 전용입니다.",
       "tag": "폴더와 하위 폴더에 있는 오디오 파일을 각각 온라인으로 검색하여 찾은 태그를 씁니다. 기본값은 빠진 태그만 채우는 것입니다."
     },
     "directory": "폴더",
     "sourceDirectory": "소스 폴더",
     "browse": "찾아보기…",
     "submit": {
-      "cleanup_scan": "스캔",
       "scan": "스캔 시작",
+      "cleanup_scan": "스캔",
       "find_duplicates": "중복 스캔 시작",
       "tag": "태그 지정 시작"
     },
@@ -598,42 +597,131 @@
     "openFolder": "{{name}} 열기"
   },
   "origin": {
-    "detail": "{{source}} 소스 · {{trigger}}",
+    "detail": "{{plan}} · {{trigger}} · {{source}}",
     "trigger": {
       "manual": "수동 실행",
-      "watch": "폴더 감시",
-      "schedule": "매일 예약 실행",
-      "discovery": "스캔에서 발견"
+      "schedule": "예약 실행"
     }
   },
   "sources": {
-    "loadFailed": "소스 폴더를 불러올 수 없습니다.",
+    "loadFailed": "자동화 폴더를 불러올 수 없습니다.",
     "retry": "다시 시도",
-    "fact": {
-      "action": "실행할 작업"
-    },
-    "watchOn": "변경 사항 감시 중",
-    "watchOff": "폴더 감시 꺼짐",
-    "scheduleNone": "예약 없음",
-    "scheduleDaily": "매일 {{time}} ({{timezone}})",
-    "schedulePaused": "매일 {{time}} ({{timezone}}) · 일시 중지",
-    "runNow": {
-      "scan": "지금 스캔"
-    },
-    "runFailed": "소스 작업을 실행할 수 없습니다.",
-    "runFailedWithDetail": "소스 작업을 실행할 수 없습니다 ({{detail}}).",
-    "edit": "편집",
-    "deleteFailed": "소스를 삭제할 수 없습니다.",
-    "deleteFailedWithDetail": "소스를 삭제할 수 없습니다 ({{detail}}).",
+    "runNow": "지금 실행",
+    "runFailed": "실행을 대기열에 추가하지 못했습니다.",
+    "savedTriggerOnly": "일정을 실행하기 전에 계획의 변경 사항을 모두 저장하세요.",
+    "deleteFailed": "이 폴더의 자동화를 제거하지 못했습니다.",
     "form": {
-      "folderLocked": "소스를 만든 후에는 폴더를 변경할 수 없습니다.",
-      "time": "시간",
-      "timeInvalid": "03:30과 같은 형식으로 시간을 입력하세요.",
-      "timezone": "시간대",
-      "timezoneInvalid": "시간대를 선택하세요.",
-      "cancel": "취소",
-      "saveFailed": "소스를 저장할 수 없습니다.",
-      "saveFailedWithDetail": "소스를 저장할 수 없습니다 ({{detail}})."
+      "folderLocked": "폴더는 추가한 후 변경할 수 없습니다.",
+      "saveFailed": "자동화 변경 사항을 저장하지 못했습니다.",
+      "conflict": "이 폴더에 더 최신 설정이 있습니다. 작성 중인 내용은 여기에 남아 있습니다. 편집기를 다시 열어 최신 저장 설정에서 시작하세요."
+    },
+    "status": {
+      "enabled": "활성",
+      "directory": "폴더 일시 중지됨",
+      "plan": "계획 일시 중지됨",
+      "trigger": "트리거 일시 중지됨"
+    },
+    "notice": {
+      "affected_one": "영향을 받는 실행 {{count, number}}개는 제출된 설정으로 계속 실행됩니다. 변경 사항은 이후 실행에 적용됩니다.",
+      "affected_other": "영향을 받는 실행 {{count, number}}개는 제출된 설정으로 계속 실행됩니다. 변경 사항은 이후 실행에 적용됩니다.",
+      "view": "영향을 받는 실행 보기",
+      "viewIndexed": "영향을 받는 실행 {{index, number}} 보기"
+    }
+  },
+  "plans": {
+    "risks": {
+      "remove": "영구 삭제될 수 있는 항목",
+      "overwrite": "덮어쓸 수 있는 항목",
+      "attachments": "이름이 같은 첨부 파일",
+      "verifiedCopies": "기타 검증된 사본과 해당 사본에서만 사용하는 가사 및 관리 링크",
+      "trackMetadata": "트랙 태그, 아트워크, 가사",
+      "albumMetadata": "앨범 태그와 표지 이미지",
+      "details": "위험 상세 정보"
+    },
+    "add": "계획 추가",
+    "edit": "계획 편집",
+    "save": "계획 저장",
+    "saved": "계획을 저장했습니다.",
+    "deleted": "계획을 삭제했습니다.",
+    "delete": "계획 삭제",
+    "deleteConfirm": "“{{name}}” 및 해당 일정을 삭제할까요?",
+    "empty": "이 폴더에는 아직 계획이 없습니다.",
+    "name": "계획 이름",
+    "nameRequired": "제어 문자 없이 1~128자의 계획 이름을 입력하세요.",
+    "enabled": "계획 사용",
+    "latest": "최근 실행 · {{status}}",
+    "noRuns": "아직 실행 기록이 없습니다",
+    "missingReference": "참조된 폴더, 계획 또는 단계를 더 이상 사용할 수 없습니다.",
+    "steps": "단계",
+    "stepsHint": "단계는 이 순서대로 실행됩니다. 단계가 실패해도 실행은 다음 단계로 계속됩니다.",
+    "addStep": "단계 추가",
+    "stepPosition": "{{position, number}}. {{task}}",
+    "dragStep": "드래그하여 단계 {{position, number}} 순서 변경",
+    "moveStepUp": "단계 {{position, number}} 위로 이동",
+    "moveStepDown": "단계 {{position, number}} 아래로 이동",
+    "removeStep": "단계 {{position, number}} 제거",
+    "stepRequired": "단계를 하나 이상 추가하세요.",
+    "independent": "독립 설정",
+    "rule": "전역 규칙 참조",
+    "ruleFollowing": "이 단계는 실행이 대기열에 추가될 때마다 현재 전역 규칙을 사용합니다.",
+    "ruleMissing": "이 규칙을 사용할 수 없습니다. 다른 규칙을 선택하거나 독립 설정을 사용하세요.",
+    "chooseRule": "전역 규칙 선택",
+    "convert": "독립 설정으로 전환",
+    "editOriginal": "전역 규칙 편집",
+    "invalidStep": "이 단계의 작업 설정을 완료하세요.",
+    "mode": "실행 모드",
+    "modes": {
+      "whole_directory": "전체 폴더",
+      "incremental": "새 파일 또는 변경된 파일",
+      "imported": "이전에 가져온 파일",
+      "full": "전체 보관",
+      "database": "데이터베이스 증분",
+      "scan": "스캔 증분"
+    },
+    "targetExtras": "대상 폴더의 다른 음악도 정리 (스캔 증분만 해당)",
+    "schedules": "일정",
+    "noSchedules": "아직 일정이 없습니다.",
+    "addSchedule": "일정 추가",
+    "removeSchedule": "일정 {{position, number}} 제거",
+    "schedulePosition": "일정 {{position, number}}",
+    "enableSchedule": "일정 사용",
+    "overrides": "단계 모드 재정의",
+    "overrideLabel": "단계 {{position, number}}의 모드 · {{task}}",
+    "inheritMode": "단계 모드 사용 · {{mode}}"
+  },
+  "schedules": {
+    "frequency": "반복",
+    "kinds": {
+      "interval": "고정 간격",
+      "hourly": "매시간",
+      "daily": "매일",
+      "weekly": "매주",
+      "monthly": "매월",
+      "cron": "사용자 지정 Cron"
+    },
+    "timezone": "시간대",
+    "timezoneHint": "Europe/Berlin 또는 UTC 같은 시간대를 사용하세요.",
+    "time": "시간",
+    "minutes": "간격(분)",
+    "minute": "시간 내 분",
+    "weekdays": "요일",
+    "monthDay": "월 중 일자",
+    "lastDay": "월 마지막 날",
+    "expression": "Cron 표현식",
+    "expressionHint": "5개 필드를 사용하세요. 예: 0 3 * * 1-5.",
+    "invalid": "일정 값과 시간대를 확인하세요.",
+    "previewing": "다음 실행 확인 중…",
+    "previewFailed": "다음 실행 시간을 불러올 수 없습니다.",
+    "next": "다음 실행 {{time}} ({{timezone}})",
+    "summary": {
+      "interval_one": "{{count, number}}분마다",
+      "interval_other": "{{count, number}}분마다",
+      "hourly": "매시간 {{minute}}분",
+      "daily": "매일 {{time}}",
+      "weekly": "{{weekdays}} {{time}}",
+      "monthly": "매월 {{day, number}}일 {{time}}",
+      "lastDay": "매월 마지막 날 {{time}}",
+      "cron": "Cron {{expression}}"
     }
   },
   "recent": {
@@ -651,6 +739,9 @@
     "archiveFoldersNone": "하위 폴더 없이 대상 폴더에 바로 저장",
     "additionalFolder": "링크 폴더",
     "failureReason": "작업 실패",
+    "noCause": "이 작업의 원인이 기록되지 않았습니다.",
+    "retrying": "최근 오류",
+    "retryingNote": "작업이 완료되지 않은 항목을 자동으로 다시 시도합니다.",
     "matching": "비교 기준",
     "matchingStrict": "동일 항목만",
     "matchingWeak": "동일 항목과 유사 항목",
@@ -662,10 +753,7 @@
     "processedSoFar_one": "파일 {{count, number}}개 처리됨",
     "processedSoFar_other": "파일 {{count, number}}개 처리됨",
     "resultCount_one": "결과 {{count, number}}개",
-    "resultCount_other": "결과 {{count, number}}개",
-    "noCause": "이 작업의 원인이 기록되지 않았습니다.",
-    "retrying": "최근 오류",
-    "retryingNote": "작업이 완료되지 않은 항목을 자동으로 다시 시도합니다."
+    "resultCount_other": "결과 {{count, number}}개"
   },
   "files": {
     "loadMore": "더 불러오기",
@@ -710,15 +798,15 @@
     "findDuplicates": "중복 찾기",
     "copyPaths": "경로 복사",
     "barLabel": "선택한 파일 작업",
+    "hidden_one": "필터로 {{count, number}}개 숨김",
     "hidden_other": "필터로 {{count, number}}개 숨김",
+    "unavailable_one": "{{count, number}}개 사용할 수 없음",
     "unavailable_other": "{{count, number}}개 사용할 수 없음",
     "removeUnavailable": "제거",
     "jobStarted": "{{kind}} 작업을 시작했습니다",
     "viewJob": "보기",
     "more": "더보기",
-    "loadingMatching": "일치하는 파일을 찾는 중…",
-    "hidden_one": "필터로 {{count, number}}개 숨김",
-    "unavailable_one": "{{count, number}}개 사용할 수 없음"
+    "loadingMatching": "일치하는 파일을 찾는 중…"
   },
   "tagging": {
     "matchMode": "일치 기준",
@@ -799,6 +887,39 @@
       "dependency_cycle": "순환 관계의 각 폴더는 같은 작업에 속한 다른 폴더가 먼저 이동하기를 기다립니다."
     }
   },
+  "fileOrganization": {
+    "updateCue": "CUE 참조 업데이트",
+    "updateCueHint": "트랙이 이동하거나 이름이 바뀌면 CUE 참조를 업데이트합니다. 끄면 CUE 내용은 그대로 유지되며 참조가 끊길 수 있습니다.",
+    "cueOn": "켜짐",
+    "cueOff": "꺼짐",
+    "attachmentPolicy": "이름이 같은 첨부 파일",
+    "attachmentScope": "표지와 소책자처럼 인식된 첨부 파일에 적용됩니다. 알 수 없는 파일은 그대로 두며, 이름이 같은 CUE 시트는 모두 보존합니다.",
+    "policy": {
+      "best": "더 나은 파일 보존",
+      "keep_all": "모두 보존"
+    },
+    "policyHint": {
+      "best": "이미지는 열 수 있는지, 픽셀 수, 파일 크기 순으로 비교합니다. 다른 첨부 파일은 크기가 큰 쪽을 보존합니다. 조건이 같으면 기존 대상 파일을 보존합니다.",
+      "keep_all": "내용이 다르면 번호를 붙입니다. 내용이 동일하다고 확인된 첨부 파일은 하나만 남깁니다."
+    },
+    "reasonCount": "{{reason}} ({{value}})",
+    "collisionHint": "두 트랙을 모두 보존했습니다. 중복 검색으로 같은 녹음인지 확인할 수 있습니다.",
+    "findDuplicatesHere": "이 대상 폴더에서 중복 검색…",
+    "partialHint": "완료된 트랙은 대상에 남습니다. 아래의 경로와 세부 정보에서 미완료 항목을 확인하세요.",
+    "attachments": "첨부 파일",
+    "attachmentSource": "원본 경로",
+    "attachmentTarget": "대상 경로",
+    "attachmentAction": {
+      "moved": "이동됨",
+      "renamed": "새 이름으로 보존됨",
+      "kept_target": "대상 보존 및 원본 복사본 삭제",
+      "replaced_target": "교체 및 이전 대상 파일 삭제",
+      "deduplicated": "동일한 복사본 삭제",
+      "updated": "업데이트됨",
+      "retained": "원래 위치에 보존됨",
+      "failed": "실패"
+    }
+  },
   "archiveAlbums": {
     "layoutDescriptions": {
       "artist_album": "앨범 아티스트별 폴더 안에 앨범별 폴더를 만듭니다. 앨범 아티스트를 확인할 수 없으면 Various Artists를 사용합니다.",
@@ -828,7 +949,6 @@
     "directStrictMatches": "직접 일치하는 쌍만 표시합니다. 파일 내용이나 디코딩된 오디오가 같으면 정확한 일치입니다.",
     "directMatches": "직접 일치하는 쌍만 표시합니다. 정확한 일치는 파일 내용이나 디코딩된 오디오가 같습니다. 유사 일치는 지문을 비교한 결과이며 미리 선택되지 않습니다.",
     "fingerprintFallback": "지문을 사용할 수 없어 정확한 일치만 확인한 파일 수 · {{count, number}}",
-    "scanIncomplete": "스캔이 완료되기 전에 끝났습니다. 표시할 중복 그룹이 없습니다.",
     "recommendationReason": {
       "decodable": "오디오 디코딩 가능",
       "lossless": "무손실 오디오",
@@ -840,6 +960,7 @@
       "stable_order": "품질이 같아 고정된 파일 순서로 선택"
     },
     "scanRunning": "스캔이 끝나면 결과가 표시됩니다.",
+    "scanIncomplete": "스캔이 완료되기 전에 끝났습니다. 표시할 중복 그룹이 없습니다.",
     "scanFailed": "스캔에 실패해 표시할 결과가 없습니다.",
     "loadFailed": "중복 그룹을 불러올 수 없습니다.",
     "retry": "다시 시도",
@@ -983,56 +1104,31 @@
   },
   "folderAutomation": {
     "addTitle": "폴더 추가",
-    "editTitle": "폴더 자동화 편집",
+    "editTitle": "폴더 설정",
     "folder": "폴더",
     "save": "설정 저장",
     "empty": "자동화가 설정된 폴더가 없습니다.",
     "allFolders": "모든 폴더",
-    "scheduleCount": "활성 일정: {{count, number}}개",
     "disabled": "꺼짐",
-    "enable": "{{action}} 켜기",
-    "automaticTriggers": "이 옵션을 끄면 자동 실행이 일시 중지되고 실행 조건 설정은 유지됩니다.",
-    "watch": "파일 변경 감시",
-    "watchDescription": "라이브러리 자동 스캔이 켜져 있을 때만 파일 변경을 감지한 뒤 쓰기가 끝나면 스캔을 시작합니다.",
+    "enable": "폴더 자동화 사용",
+    "pauseHint": "일시 중지하면 새 트리거를 건너뜁니다. 대기열의 실행은 계속됩니다.",
     "grace": "쓰기 유예 시간(초)",
     "graceDescription": "외부 쓰기가 끝난 후 파일 이름 변경이나 교체까지 이 시간만큼 기다립니다. 기본값은 5분입니다.",
     "graceInvalid": "0부터 {{max, number}}까지의 정수 초를 입력하세요.",
     "graceSummary": "쓰기 유예 시간 {{seconds, number}}초",
-    "schedule": {
-      "heading": "매일 실행 시간",
-      "add": "시간 추가",
-      "remove": "시간 삭제",
-      "duplicate": "이미 일정에 등록된 시간입니다.",
-      "missed": "서버가 오프라인인 동안 놓친 예약 실행은 건너뜁니다."
-    },
-    "tagScope": {
-      "label": "예약 태그 작업 범위",
-      "incremental": "새 파일 또는 변경된 파일만",
-      "whole_directory": "매번 전체 폴더 확인"
-    },
-    "tagOnDiscovery": "스캔에서 새로 발견한 파일에 태그 지정",
-    "tagOnDiscoveryDescription": "수동, 예약 또는 파일 변경으로 시작된 스캔에서 처음 발견한 파일에 태그를 지정합니다. 이미 가져온 파일은 건너뜁니다.",
-    "organizeOnDiscovery": "스캔에서 새 파일을 발견하면 실행",
-    "includeExisting": "이미 가져온 음악도 태그 지정",
-    "includeExistingDescription": "저장하면 이 설정을 사용하는 일회성 태그 작업을 별도로 대기열에 추가합니다.",
-    "duplicatesManualOnly": "자동 중복 검색이 중지되었습니다. 기존 설정은 보존됩니다. 검색은 수동으로 시작하세요.",
+    "ignore": "무시할 경로",
+    "ignoreHint": "한 줄에 하나의 패턴을 이 폴더 기준 상대 경로로 입력하세요. 이 폴더의 모든 실행은 일치하는 경로를 건너뜁니다.",
     "scope": {
       "parentPreview": "저장하면 {{folder}}에 이 규칙이 적용됩니다. {{parent}}의 자동화는 이 폴더를 건너뜁니다.",
       "parent": "다음 상위 폴더와 독립적으로 관리",
       "childrenPreview": "저장 후에도 다음 폴더에는 자체 규칙이 적용됩니다.",
       "children": "별도로 관리되는 하위 폴더",
-      "standalonePreview": "이 규칙은 이 폴더와 자체 설정이 없는 하위 폴더에 적용됩니다."
+      "standalonePreview": "이 설정은 이 폴더와 자체 자동화가 없는 하위 폴더에 적용됩니다."
     },
-    "backfillPending": "설정을 저장했습니다. 일회성 태그 작업을 대기열에 추가하는 중…",
-    "backfillFailed": "설정을 저장했지만 일회성 태그 작업을 대기열에 추가하지 못했습니다.",
-    "backfillFailedWithDetail": "설정을 저장했지만 일회성 태그 작업을 대기열에 추가하지 못했습니다({{detail}}).",
-    "remove": "제거",
     "removeTitle": "폴더 자동화 제거",
-    "removeConfirm": "{{folder}}의 자동화를 제거할까요? 대기열에 추가된 작업은 제출 당시의 설정으로 계속 실행됩니다.",
-    "watchQuiet": "변경 후 대기 시간(초)",
-    "watchQuietDescription": "감시 중인 폴더는 새 변경 없이 이 시간이 지난 뒤에 작업을 시작합니다. 기본값은 10초입니다.",
-    "watchQuietInvalid": "1에서 {{max, number}} 사이의 정수(초)를 입력하세요.",
-    "watchQuietSummary": "변경 없이 {{seconds, number}}초가 지나면 시작"
+    "removeConfirm": "{{folder}}의 모든 계획과 일정을 제거할까요?",
+    "saved": "폴더 설정을 저장했습니다.",
+    "deleted": "폴더 자동화를 제거했습니다."
   },
   "jobControl": {
     "queue": "작업 대기열",
@@ -1110,8 +1206,7 @@
   },
   "trigger": {
     "manual": "수동",
-    "automatic": "예약",
-    "watch": "감시"
+    "automatic": "예약"
   },
   "folders": {
     "heading": "폴더",
@@ -1130,35 +1225,30 @@
     "blockedBy_one": "다른 작업 {{count, number}}개를 기다리는 중",
     "blockedBy_other": "다른 작업 {{count, number}}개를 기다리는 중",
     "conflictingPaths": "충돌하는 경로",
-    "watchWindow": "파일: {{count, number}}개 · 첫 변경: {{first}} · 마지막 변경: {{last}}",
     "waitingForJob": "<job/> 작업을 기다리는 중",
     "rateLimited": "{{provider}} 요청 제한 중",
     "busyFiles": "사용 중인 파일 ({{count, number}}개)",
     "sharedBlocker": "대기 관계에 이미 표시됨",
     "waitChain": "대기 관계",
-    "combinedTriggers": "트리거 {{count, number}}개 통합",
     "showBusySkipped": "사용 중이어서 건너뛴 파일 보기 ({{count, number}}개)",
     "heading": "대기열",
     "summaryIdle": "실행 중인 작업이 없습니다.",
     "cancelling": "취소하는 중…",
     "cancelJob": "{{kind}} 취소",
-    "processed_other": "{{count, number}}개 파일",
-    "activeCount_other": "활성 작업 {{count, number}}개",
-    "originOn": "{{trigger}} · {{folder}}",
     "processed_one": "{{count, number}}개 파일",
-    "activeCount_one": "활성 작업 {{count, number}}개"
+    "processed_other": "{{count, number}}개 파일",
+    "activeCount_one": "활성 작업 {{count, number}}개",
+    "activeCount_other": "활성 작업 {{count, number}}개",
+    "originOn": "{{trigger}} · {{folder}}"
   },
   "jobState": {
-    "collecting_other": "변경 사항 수집 중 · 파일 {{count, number}}개 · 마지막 변경 {{when}}",
-    "collectingNoFiles": "변경 사항 수집 중 · 첫 파일을 기다리는 중",
     "cancelledResumable": "취소되었습니다. 지금까지의 결과는 유지됩니다.",
     "cancelledKept": "취소되었습니다. 지금까지의 결과는 유지됩니다. 이 작업은 이어서 실행할 수 없습니다.",
     "interrupted": "이 작업 중에 서비스가 다시 시작되었습니다. 지금까지의 결과는 유지됩니다.",
     "resume": "남은 파일 이어서 처리",
     "resumeHint": "남은 파일을 원래 설정으로 이어서 처리합니다.",
     "resumeFailed": "작업을 이어서 실행하지 못했습니다.",
-    "scanAgain": "{{folder}} 다시 스캔",
-    "collecting_one": "변경 사항 수집 중 · 파일 {{count, number}}개 · 마지막 변경 {{when}}"
+    "scanAgain": "{{folder}} 다시 스캔"
   },
   "runProgress": {
     "phase": {
@@ -1243,13 +1333,13 @@
     "deleted": "삭제됨",
     "cantRead": "지금은 열 수 없음 · 태그는 마지막 읽기 기준",
     "cantReadHint": "지금은 이 파일을 읽을 수 없습니다. 마지막으로 읽은 곡명, 아티스트, 앨범을 표시하고 있습니다.",
+    "matching_one": "파일 {{count, number}}개",
     "matching_other": "파일 {{count, number}}개",
     "updatingLive": "파일이 처리되는 대로 갱신됩니다",
     "noSelected": "선택한 파일이 목록에 없습니다.",
     "noMatches": "이 필터와 일치하는 파일이 없습니다.",
     "resultsAppear": "파일이 처리되면 결과가 여기에 표시됩니다.",
     "noResults": "이 작업에는 기록된 파일 결과가 없습니다.",
-    "matching_one": "파일 {{count, number}}개",
     "selectableMatching_one": "선택할 수 있는 일치 파일 {{count, number}}개",
     "selectableMatching_other": "선택할 수 있는 일치 파일 {{count, number}}개",
     "groupsLabel": "열 그룹"
@@ -1260,6 +1350,7 @@
     "searchPlaceholder": "파일 이름, 경로, 제목, 아티스트 또는 앨범",
     "removeCondition": "조건 {{condition}} 삭제",
     "tagFilters": "태그 필터",
+    "tagFiltersActive_one": "태그 필터 (활성 {{count, number}}개)",
     "tagFiltersActive_other": "태그 필터 (활성 {{count, number}}개)",
     "field": "필드",
     "equals": "같음",
@@ -1267,33 +1358,32 @@
     "removeRow": "{{field}} 조건 삭제",
     "addCondition": "조건 추가",
     "apply": "적용",
-    "allMustMatch": "모든 조건을 만족하는 파일만 표시됩니다.",
-    "tagFiltersActive_one": "태그 필터 (활성 {{count, number}}개)"
+    "allMustMatch": "모든 조건을 만족하는 파일만 표시됩니다."
   },
   "actions": {
-    "scope_other": "선택한 파일 {{count, number}}개",
-    "scopeWithHidden_other": "선택한 파일 {{count, number}}개 · 현재 필터로 {{hidden, number}}개 숨김",
-    "skippedUnavailable_other": "{{count, number}}개 파일은 더 이상 사용할 수 없어 건너뜁니다.",
     "scope_one": "선택한 파일 {{count, number}}개",
+    "scope_other": "선택한 파일 {{count, number}}개",
     "scopeWithHidden_one": "선택한 파일 {{count, number}}개 · 현재 필터로 {{hidden, number}}개 숨김",
-    "skippedUnavailable_one": "{{count, number}}개 파일은 더 이상 사용할 수 없어 건너뜁니다."
+    "scopeWithHidden_other": "선택한 파일 {{count, number}}개 · 현재 필터로 {{hidden, number}}개 숨김",
+    "skippedUnavailable_one": "{{count, number}}개 파일은 더 이상 사용할 수 없어 건너뜁니다.",
+    "skippedUnavailable_other": "{{count, number}}개 파일은 더 이상 사용할 수 없어 건너뜁니다."
   },
   "actionTitle": {
-    "cleanup_scan": "라이브러리 정리",
     "scan": "파일 스캔",
     "find_duplicates": "중복 찾기",
     "tag": "소스로 태그 지정",
     "archive_music": "음악 보관",
+    "cleanup_scan": "라이브러리 정리",
     "refine": "태그 편집"
   },
   "outcome": {
     "all": "모든 결과 {{formatted}}",
     "byReason": "사유로 필터",
-    "wholeJob": "개수는 현재 검색이나 태그 필터가 아니라 작업 전체 기준입니다.",
     "noData": "데이터 없음",
     "noneSelectedHint": "선택한 결과 유형이 없어 표시할 결과가 없습니다.",
     "showAll": "모든 결과 표시",
-    "reset": "기본값으로 되돌리기"
+    "reset": "기본값으로 되돌리기",
+    "wholeJob": "개수는 현재 검색이나 태그 필터가 아니라 작업 전체 기준입니다."
   },
   "observation": {
     "discovered": "신규",
@@ -1308,6 +1398,8 @@
     "title": "이 결과의 이유",
     "loading": "세부 정보 불러오는 중",
     "loadFailed": "이 결과의 세부 정보를 불러오지 못했습니다.",
+    "noCause": "실패한 이 결과의 원인이 기록되지 않았습니다.",
+    "copies": "복사본",
     "fileErrors": "파일 오류",
     "sources": "소스",
     "stage": {
@@ -1335,8 +1427,6 @@
       "strict": "정확히 일치",
       "relaxed": "유사한 결과"
     },
-    "noCause": "실패한 이 결과의 원인이 기록되지 않았습니다.",
-    "copies": "복사본",
     "albumSources": "앨범 조회 소스",
     "lookupUsageHint": "카탈로그 조회에 사용된 보조 서비스의 활동도 집계에 포함됩니다.",
     "albumLookupHint": "앨범 전체를 조회합니다. 폴더 이름에 쓸 정보를 얻을 수 있고, 온라인 카탈로그를 우선하면 엄격하게 일치하는 발매판에서 앨범 태그를 가져올 수 있습니다.",
@@ -1418,6 +1508,7 @@
     "jobDetails": "작업 상세",
     "details": "상세",
     "targetFolder": "폴더 {{folder}}",
+    "targetMissing_one": "태그가 부족한 파일 {{count, number}}개",
     "targetMissing_other": "태그가 부족한 파일 {{count, number}}개",
     "started": "{{kind}} 작업을 시작했습니다",
     "replacedNotice": "이 파일은 교체되었습니다. 작업이 기록한 내용만 표시됩니다.",
@@ -1425,8 +1516,7 @@
     "unidentifiedNotice": "작업이 이 파일을 식별하지 못했습니다. 기록된 내용만 표시됩니다.",
     "duplicatesView": "중복 보기",
     "groups": "그룹",
-    "files": "파일",
-    "targetMissing_one": "태그가 부족한 파일 {{count, number}}개"
+    "files": "파일"
   },
   "scanFile": {
     "action": "파일 스캔",
@@ -1460,38 +1550,5 @@
     "seek": "재생 위치",
     "show": "보기",
     "close": "재생 중지"
-  },
-  "fileOrganization": {
-    "updateCue": "CUE 참조 업데이트",
-    "updateCueHint": "트랙이 이동하거나 이름이 바뀌면 CUE 참조를 업데이트합니다. 끄면 CUE 내용은 그대로 유지되며 참조가 끊길 수 있습니다.",
-    "cueOn": "켜짐",
-    "cueOff": "꺼짐",
-    "attachmentPolicy": "이름이 같은 첨부 파일",
-    "attachmentScope": "표지와 소책자처럼 인식된 첨부 파일에 적용됩니다. 알 수 없는 파일은 그대로 두며, 이름이 같은 CUE 시트는 모두 보존합니다.",
-    "policy": {
-      "best": "더 나은 파일 보존",
-      "keep_all": "모두 보존"
-    },
-    "policyHint": {
-      "best": "이미지는 열 수 있는지, 픽셀 수, 파일 크기 순으로 비교합니다. 다른 첨부 파일은 크기가 큰 쪽을 보존합니다. 조건이 같으면 기존 대상 파일을 보존합니다.",
-      "keep_all": "내용이 다르면 번호를 붙입니다. 내용이 동일하다고 확인된 첨부 파일은 하나만 남깁니다."
-    },
-    "reasonCount": "{{reason}} ({{value}})",
-    "collisionHint": "두 트랙을 모두 보존했습니다. 중복 검색으로 같은 녹음인지 확인할 수 있습니다.",
-    "findDuplicatesHere": "이 대상 폴더에서 중복 검색…",
-    "partialHint": "완료된 트랙은 대상에 남습니다. 아래의 경로와 세부 정보에서 미완료 항목을 확인하세요.",
-    "attachments": "첨부 파일",
-    "attachmentSource": "원본 경로",
-    "attachmentTarget": "대상 경로",
-    "attachmentAction": {
-      "moved": "이동됨",
-      "renamed": "새 이름으로 보존됨",
-      "kept_target": "대상 보존 및 원본 복사본 삭제",
-      "replaced_target": "교체 및 이전 대상 파일 삭제",
-      "deduplicated": "동일한 복사본 삭제",
-      "updated": "업데이트됨",
-      "retained": "원래 위치에 보존됨",
-      "failed": "실패"
-    }
   }
 }

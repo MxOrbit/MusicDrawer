@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeFile, makeJob, makeJobFile, makeQueueNode, makeSource } from '../test/fakeApi';
 import { createApi, MAX_PAGE } from './client';
-import { ApiError } from './errors';
 
 function stubFetch(response: Response) {
   const fetchStub = vi.fn<(request: Request) => Promise<Response>>().mockImplementation(async () => response.clone());
@@ -264,10 +263,11 @@ describe('source endpoints', () => {
     vi.unstubAllGlobals();
   });
 
-  it('lists, creates and updates sources with the config as the JSON body', async () => {
-    const source = makeSource();
-    const fetchStub = stubFetch(jsonResponse([source]));
-    expect(await api.listSources()).toEqual([source]);
+  it('lists sources with recent runs and sends the expected revision for updates', async () => {
+    const source = makeSource({ plans: [{ id: 'nightly', name: 'Nightly', steps: [{ id: 'scan', task: { kind: 'scan' }, mode: 'whole_directory' }] }] });
+    const view = { ...source, latest_runs: [{ plan_id: 'nightly', job_id: 'run-1', status: 'completed' }] };
+    const fetchStub = stubFetch(jsonResponse([view]));
+    expect(await api.listSources()).toEqual([view]);
     expect(fetchStub.mock.calls[0]?.[0]).toMatchObject({ method: 'GET', url: 'http://localhost/api/sources' });
 
     fetchStub.mockResolvedValue(jsonResponse(source, 201));
@@ -276,46 +276,61 @@ describe('source endpoints', () => {
     expect([create.method, create.url]).toEqual(['POST', 'http://localhost/api/sources']);
     expect(await create.json()).toEqual(source.config);
 
-    fetchStub.mockResolvedValue(jsonResponse(source));
-    await api.updateSource('source-1', source.config);
+    const saved = { ...source, revision: 2, affected_runs: ['run-1'] };
+    fetchStub.mockResolvedValue(jsonResponse(saved));
+    const body = { revision: source.revision, config: source.config };
+    expect(await api.updateSource(source.id, body)).toEqual(saved);
     const update = fetchStub.mock.calls[2]?.[0] as Request;
     expect([update.method, update.url]).toEqual(['PUT', 'http://localhost/api/sources/source-1']);
-    expect(await update.json()).toEqual(source.config);
+    expect(await update.json()).toEqual(body);
   });
 
-  it('treats an empty 204 response as a successful delete and reports a failed one', async () => {
-    const fetchStub = stubFetch(new Response(null, { status: 204 }));
-    await expect(api.deleteSource('source-1')).resolves.toBeUndefined();
-    expect(fetchStub.mock.calls[0]?.[0]).toMatchObject({ method: 'DELETE', url: 'http://localhost/api/sources/source-1' });
+  it('deletes a source by revision and returns the affected runs', async () => {
+    const affected = { affected_runs: ['run-2'] };
+    const fetchStub = stubFetch(jsonResponse(affected));
+    await expect(api.deleteSource('source-1', 7)).resolves.toEqual(affected);
+    expect(fetchStub.mock.calls[0]?.[0]).toMatchObject({ method: 'DELETE', url: 'http://localhost/api/sources/source-1?revision=7' });
 
     fetchStub.mockResolvedValue(jsonResponse({ code: 'source_not_found' }, 404));
-    await expect(api.deleteSource('source-1')).rejects.toMatchObject({ status: 404, code: 'source_not_found' });
+    await expect(api.deleteSource('source-1', 7)).rejects.toMatchObject({ status: 404, code: 'source_not_found' });
   });
 
-  it('returns the job that a scan started and surfaces the error code of a rejected one', async () => {
-    const job = makeJob({ status: 'queued', origin: { source_id: 'source-1', trigger: 'manual' } });
-    const fetchStub = stubFetch(jsonResponse(job, 202));
-    expect(await api.scanSource('source-1')).toEqual(job);
-    expect(fetchStub.mock.calls[0]?.[0]).toMatchObject({ method: 'POST', url: 'http://localhost/api/sources/source-1/scan' });
-
-    fetchStub.mockResolvedValue(jsonResponse({ code: 'source_directory_locked' }, 409));
-    await expect(api.scanSource('source-1')).rejects.toBeInstanceOf(ApiError);
-  });
-
-  it('runs a saved action at the configured API origin without sending a new configuration', async () => {
+  it.each(['scan', 'workflow'] as const)('runs a saved timer at the configured API origin and returns its %s job', async (kind) => {
     const client = createApi('http://localhost:3014');
-    const job = makeJob({ kind: 'archive_music', status: 'queued' });
+    const job = makeJob({ kind, status: 'queued' });
     const fetchStub = stubFetch(jsonResponse(job, 202));
-    expect(await client.runSource('source-1', 'archive_music')).toEqual(job);
+    expect(await client.runPlanTrigger('source-1', 'nightly', 'daily', 1)).toEqual(job);
+    const url = 'http://localhost:3014/api/sources/source-1/plans/nightly/triggers/daily/run?revision=1';
     expect(fetchStub).toHaveBeenCalledTimes(1);
-    expect(fetchStub.mock.calls[0]?.[0]).toMatchObject({
-      method: 'POST', url: 'http://localhost:3014/api/sources/source-1/run/archive_music', body: null,
-    });
+    expect(fetchStub.mock.calls[0]?.[0]).toMatchObject({ method: 'POST', url, body: null });
 
-    fetchStub.mockResolvedValueOnce(jsonResponse({ code: 'source_action_unavailable' }, 400));
-    await expect(client.runSource('source-1', 'tag')).rejects.toMatchObject({
-      status: 400, code: 'source_action_unavailable',
+    fetchStub.mockResolvedValueOnce(jsonResponse({ code: 'source_conflict' }, 409));
+    await expect(client.runPlanTrigger('source-1', 'nightly', 'daily', 1)).rejects.toMatchObject({
+      status: 409, code: 'source_conflict',
     });
+  });
+
+  it('posts the schedule itself for the next time in epoch milliseconds', async () => {
+    const schedule = { kind: 'weekly', time: '02:00', timezone: 'Europe/Berlin', weekdays: [1, 3, 5] } as const;
+    const next = { next_at: Date.UTC(2027, 0, 1, 1) };
+    const fetchStub = stubFetch(jsonResponse(next));
+
+    await expect(api.previewSchedule({ ...schedule, weekdays: [...schedule.weekdays] })).resolves.toEqual(next);
+    const request = fetchStub.mock.calls[0]?.[0] as Request;
+    expect([request.method, request.url]).toEqual(['POST', 'http://localhost/api/sources/preview']);
+    expect(await request.json()).toEqual(schedule);
+  });
+
+  it('receives rule update and delete impacts and maps an empty 204 to no affected runs', async () => {
+    const rule = { id: 'maintenance', name: 'Maintenance', version: 2, config: { kind: 'cleanup_scan', cleanup_scan: {} } } as const;
+    const affected = { affected_runs: ['run-4'] };
+    const fetchStub = stubFetch(jsonResponse({ ...rule, ...affected }));
+    const body = { version: 1, name: rule.name, config: rule.config };
+    expect(await api.updateRule(rule.id, body)).toEqual({ ...rule, ...affected });
+
+    fetchStub.mockResolvedValueOnce(jsonResponse(affected)).mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await expect(api.deleteRule(rule.id, rule.version)).resolves.toEqual(affected);
+    await expect(api.deleteRule(rule.id, rule.version)).resolves.toEqual({ affected_runs: [] });
   });
 });
 

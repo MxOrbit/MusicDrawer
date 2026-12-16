@@ -21,7 +21,8 @@ export const rules = {
   references: 'Plan references',
   noReferences: 'No plans reference this rule.',
   referencesLoadFailed: 'Plan references could not be loaded.',
-  referenceLocation: 'Plan {{plan}} · Step {{step}}',
+  referenceLocation: '{{plan}} · Step {{step}}',
+  referenceLink: '{{plan}} · {{step}}',
   inUse: 'Remove this rule from all plan steps before deleting it.',
   scanOnly: 'Scan only',
 };

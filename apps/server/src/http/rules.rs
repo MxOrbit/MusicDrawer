@@ -8,7 +8,7 @@ use axum::{
     response::IntoResponse,
     routing::get,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
@@ -18,7 +18,7 @@ use super::{
 use crate::{
     application::Application,
     domain::rules::{RuleConfig, RuleReference, TaskRule},
-    infrastructure::storage::{RuleConflict, RuleInUse},
+    infrastructure::storage::{RuleConflict, RuleDirectoryConflict, RuleInUse},
 };
 
 pub(super) fn routes() -> Router<Application> {
@@ -43,6 +43,13 @@ pub(super) struct UpdateRule {
     config: RuleConfig,
 }
 
+#[derive(Serialize, ToSchema)]
+pub(super) struct SavedRule {
+    #[serde(flatten)]
+    rule: TaskRule,
+    affected_runs: Vec<String>,
+}
+
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 #[serde(deny_unknown_fields)]
@@ -54,9 +61,11 @@ fn invalid() -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, "invalid_rule")
 }
 
-fn write_error(error: anyhow::Error) -> ApiError {
+pub(super) fn write_error(error: anyhow::Error) -> ApiError {
     if error.is::<RuleConflict>() {
         ApiError(StatusCode::CONFLICT, "rule_changed")
+    } else if error.is::<RuleDirectoryConflict>() {
+        ApiError(StatusCode::CONFLICT, "rule_directory_conflict")
     } else if error.is::<RuleInUse>() {
         ApiError(StatusCode::CONFLICT, "rule_in_use")
     } else {
@@ -80,7 +89,15 @@ async fn validate(app: &Application, rule: &mut TaskRule) -> Result<(), ApiError
     {
         return Err(invalid());
     }
-    match &mut rule.config {
+    validate_config(app, &mut rule.config, "").await
+}
+
+pub(super) async fn validate_config(
+    app: &Application,
+    config: &mut RuleConfig,
+    directory: &str,
+) -> Result<(), ApiError> {
+    match config {
         RuleConfig::Tag { tagging } => validate_catalog(app, tagging),
         RuleConfig::CleanupScan { cleanup_scan } => validate_cleanup(cleanup_scan),
         RuleConfig::ArchiveMusic { archive_music } => {
@@ -89,8 +106,7 @@ async fn validate(app: &Application, rule: &mut TaskRule) -> Result<(), ApiError
                 .await
                 .map_err(internal)?;
             options.normalize();
-            // The source directory is checked again when the copy is submitted.
-            validate_music_archive(app, &options, "").await?;
+            validate_music_archive(app, &options, directory).await?;
             **archive_music = options.into();
             Ok(())
         }
@@ -152,13 +168,13 @@ pub(super) async fn create(
 }
 
 #[utoipa::path(put, operation_id="update_task_rule", path="/api/rules/{id}", params(("id"=String, Path)), request_body=UpdateRule, responses(
-    (status=200, body=TaskRule), (status=400, body=ErrorBody), (status=404, body=ErrorBody),
+    (status=200, body=SavedRule), (status=400, body=ErrorBody), (status=404, body=ErrorBody),
     (status=409, body=ErrorBody), (status=503, body=ErrorBody)))]
 pub(super) async fn update(
     State(app): State<Application>,
     Path(id): Path<String>,
     input: Result<Json<UpdateRule>, JsonRejection>,
-) -> Result<Json<TaskRule>, ApiError> {
+) -> Result<Json<SavedRule>, ApiError> {
     let Json(input) = input.map_err(|_| invalid())?;
     let current = lookup(&app, &id).await?;
     if current.config.kind() != input.config.kind() {
@@ -174,24 +190,33 @@ pub(super) async fn update(
         config: input.config,
     };
     validate(&app, &mut rule).await?;
-    app.store
+    let affected_runs = app
+        .store
         .update_task_rule(&rule)
         .await
         .map_err(write_error)?;
-    Ok(Json(rule))
+    Ok(Json(SavedRule {
+        rule,
+        affected_runs,
+    }))
 }
 
 #[utoipa::path(delete, operation_id="delete_task_rule", path="/api/rules/{id}", params(("id"=String, Path), RuleVersion), responses(
-    (status=204), (status=400, body=ErrorBody), (status=409, body=ErrorBody)))]
+    (status=200, body=super::sources::RunImpact), (status=204), (status=400, body=ErrorBody), (status=409, body=ErrorBody)))]
 pub(super) async fn delete(
     State(app): State<Application>,
     Path(id): Path<String>,
     query: Result<Query<RuleVersion>, QueryRejection>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<impl IntoResponse, ApiError> {
     let Query(query) = query.map_err(|_| invalid())?;
-    app.store
+    let affected_runs = app
+        .store
         .delete_task_rule(&id, query.version)
         .await
         .map_err(write_error)?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(if affected_runs.is_empty() {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        Json(super::sources::RunImpact { affected_runs }).into_response()
+    })
 }

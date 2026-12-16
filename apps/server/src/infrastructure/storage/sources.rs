@@ -1,19 +1,18 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
 use sqlx::{ColumnIndex, Database, Decode, Encode, Executor, IntoArguments, Row, Type};
 
 use crate::domain::{
     inventory::{FileVersion, InventoryInput, InventoryObservation, ObservationChange, Publish},
-    jobs::{Job, JobItem, JobKind},
+    jobs::{Job, JobItem},
     source_cache::SourceLink,
-    sources::{Source, SourceRunMode, contains_path},
+    sources::{Source, SourceConfig, StepMode, contains_path},
 };
 use crate::infrastructure::discovery;
 use crate::infrastructure::filesystem::{FileIdentity, FileObservation};
 
-use super::{Pool, Store, kind_name, postgres, sqlite};
+use super::{Pool, Store, postgres, sqlite};
 
 struct FileTransition<'a> {
     source: &'a str,
@@ -42,11 +41,7 @@ pub(crate) struct SourceClaim {
     pub(crate) imported: bool,
 }
 
-#[derive(Serialize, Deserialize)]
-struct WatchSettings {
-    revision: i64,
-    quiet_seconds: u32,
-}
+mod plans;
 
 macro_rules! with_source_write {
     ($pool:expr, $tx:ident, $is_postgres:ident, $body:block) => {{
@@ -98,20 +93,25 @@ macro_rules! source_version_ancestors {
     };
 }
 
-macro_rules! guard_source {
-    ($tx:ident, $id:expr, $root:expr, $revision:expr) => {{
-        // The update takes a row lock until commit, including against an edit or deletion.
-        sqlx::query(
-            "UPDATE sources SET revision = revision WHERE id = $1 AND root_key = $2
-             AND (CAST($3 AS BIGINT) IS NULL OR revision = $3)",
-        )
-        .bind($id)
-        .bind($root)
-        .bind($revision)
-        .execute(&mut *$tx)
-        .await?
-        .rows_affected()
-            == 1
+// The root lock protects the current plan configuration while a frozen job
+// claims work. Paused steps keep their progress and retired steps may finish.
+macro_rules! source_step_exists {
+    ($tx:ident, $root:expr, $origin:expr, $step:expr) => {{
+        let config: Option<String> =
+            sqlx::query_scalar("SELECT config FROM sources WHERE id = $1 AND root_key = $2")
+                .bind(&$origin.source_id)
+                .bind($root)
+                .fetch_optional(&mut *$tx)
+                .await?;
+        let config = config
+            .as_deref()
+            .map(serde_json::from_str::<SourceConfig>)
+            .transpose()?;
+        config.is_some_and(|config| {
+            config.plans.iter().any(|plan| {
+                plan.id == $origin.plan_id && plan.steps.iter().any(|step| step.id == $step)
+            })
+        })
     }};
 }
 
@@ -158,107 +158,25 @@ macro_rules! record_claim {
     };
 }
 
-macro_rules! insert_run {
-    ($tx:ident, $source:expr, $job:expr, $mode:expr, $settings:expr, $sealed:expr) => {{
-        insert_job!(&mut *$tx, $job, Some($source.root_key.as_str()));
+macro_rules! claim_step {
+    ($tx:ident, $origin:expr, $step:expr, $path:expr, $version:expr, $job:expr) => {
         sqlx::query(
-            "INSERT INTO source_runs (job_id, source_id, action, mode, settings, grace_seconds,
-                sealed) VALUES ($1,$2,$3,$4,$5,$6,$7)",
-        )
-        .bind(&$job.id)
-        .bind(&$source.id)
-        .bind(kind_name($job.kind))
-        .bind($mode.as_str())
-        .bind($settings)
-        .bind(i64::from($source.config.grace_seconds))
-        .bind($sealed)
-        .execute(&mut *$tx)
-        .await?;
-        if $sealed && $job.kind != JobKind::ArchiveMusic {
-            sqlx::query("UPDATE jobs SET inputs_sealed = TRUE WHERE id = $1")
-                .bind(&$job.id)
-                .execute(&mut *$tx)
-                .await?;
-        }
-    }};
-}
-
-macro_rules! merge_automation {
-    ($tx:ident, $source:expr, $job:expr, $mode:expr, $settings:expr) => {{
-        lock_queue!(&mut *$tx);
-        let merged: Option<String> = sqlx::query_scalar(
-            "UPDATE jobs SET revision = revision + 1, status = $6, inputs_sealed = FALSE
-             WHERE id = (
-                 SELECT r.job_id FROM source_runs r
-                 JOIN jobs j ON j.id = r.job_id
-                 JOIN queue_entries q ON q.job_id = r.job_id
-                 WHERE r.source_id = $1 AND r.action = $2 AND r.settings = $3
-                   AND r.mode = $4 AND j.root_key = $5 AND j.trigger = $7 AND NOT q.merge_closed
-                   AND j.status IN ('waiting_for_writes','queued') AND j.cancel_requested = 0
-                   AND NOT EXISTS (SELECT 1 FROM job_statistics s
-                                   WHERE s.job_id = j.id AND s.started_at IS NOT NULL)
-                 ORDER BY q.position DESC LIMIT 1
-             ) AND status IN ('waiting_for_writes','queued') AND cancel_requested = 0
-             RETURNING id",
-        )
-        .bind(&$source.id)
-        .bind(kind_name($job.kind))
-        .bind($settings)
-        .bind($mode.as_str())
-        .bind(&$source.root_key)
-        .bind(super::status_name($job.status))
-        .bind(super::trigger_name($job.trigger))
-        .fetch_optional(&mut *$tx)
-        .await?;
-        if let Some(id) = &merged {
-            sqlx::query(
-                "UPDATE queue_entries SET trigger_count = trigger_count + 1 WHERE job_id = $1",
-            )
-            .bind(id)
-            .execute(&mut *$tx)
-            .await?;
-        }
-        merged
-    }};
-}
-
-macro_rules! discovered_files {
-    () => {
-        " FROM inventory_scan_entries e JOIN inventory_files f ON f.id = e.file_id
-          WHERE e.job_id = $1 AND f.first_scan_job_id = $1
-            AND f.revision = e.file_revision AND f.availability = 'available'
-            AND e.source_version IS NOT NULL
-            AND $2 = (
-                SELECT s.id FROM sources s
-                WHERE s.root_key = $3 AND (s.directory = ''
-                    OR substr(f.path, 1, length(s.directory) + 1) = s.directory || '/')
-                ORDER BY length(s.directory) DESC, s.id LIMIT 1
-            )
-            AND (NOT $4 OR NOT EXISTS (
-                SELECT 1 FROM own_outputs o WHERE o.root_key = $3
-                 AND o.path = f.path AND o.version = e.source_version
-            ))"
-    };
-}
-
-macro_rules! claim_action {
-    ($tx:ident, $id:expr, $kind:expr, $path:expr, $version:expr, $job:expr) => {
-        sqlx::query(
-            "INSERT INTO source_action_seen (source_id, action, path, version, job_id)
-             VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT (source_id, action, path) DO UPDATE
+            "INSERT INTO source_step_seen (source_id, plan_id, step_id, path, version, job_id)
+             VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT (source_id, plan_id, step_id, path) DO UPDATE
              SET version = excluded.version, job_id = excluded.job_id
-             WHERE source_action_seen.version <> excluded.version OR (
-                 EXISTS (SELECT 1 FROM jobs j WHERE j.id = source_action_seen.job_id
+             WHERE source_step_seen.version <> excluded.version OR (
+                 EXISTS (SELECT 1 FROM jobs j WHERE j.id = source_step_seen.job_id
                          AND j.status IN ('cancelled','failed','interrupted'))
                  AND NOT EXISTS (
-                     SELECT 1 FROM job_items i WHERE i.job_id = source_action_seen.job_id
-                       AND i.path = source_action_seen.path
+                     SELECT 1 FROM job_items i WHERE i.job_id = source_step_seen.job_id
+                       AND i.path = source_step_seen.path
                  )
              )",
         )
-        .bind($id)
-        .bind($kind)
+        .bind(&$origin.source_id)
+        .bind(&$origin.plan_id)
+        .bind($step)
         .bind($path)
         .bind($version)
         .bind($job)
@@ -269,24 +187,6 @@ macro_rules! claim_action {
     };
 }
 
-macro_rules! shadowed_path {
-    ($tx:ident, $root:expr, $directory:expr, $path:expr) => {{
-        let shadow: Option<i32> = sqlx::query_scalar(
-            "SELECT 1 FROM sources
-             WHERE root_key = $1 AND directory <> $2
-               AND ($2 = '' OR substr(directory, 1, length($2) + 1) = $2 || '/')
-               AND ($3 = directory OR substr($3, 1, length(directory) + 1) = directory || '/')
-             LIMIT 1",
-        )
-        .bind($root)
-        .bind($directory)
-        .bind($path)
-        .fetch_optional(&mut *$tx)
-        .await?;
-        shadow.is_some()
-    }};
-}
-
 impl Store {
     pub(crate) async fn settle_source_claim(
         &self,
@@ -295,18 +195,21 @@ impl Store {
         path: &str,
         version: &str,
     ) -> Result<bool> {
-        let source = &job.origin.as_ref().context("missing job origin")?.source_id;
-        let action = kind_name(job.kind);
+        let origin = job.origin.as_ref().context("missing job origin")?;
+        let step = origin
+            .step_id
+            .as_deref()
+            .context("missing automation step")?;
         with_source_write!(&self.pool, tx, pg, {
             lock_root!(tx, pg, root);
-            let exists = guard_source!(tx, source, root, None::<i64>);
             let incremental: bool = sqlx::query_scalar(
                 "SELECT mode = 'incremental' FROM source_runs
-                 WHERE job_id = $1 AND source_id = $2 AND action = $3",
+                 WHERE job_id = $1 AND source_id = $2 AND plan_id = $3 AND step_id = $4",
             )
             .bind(&job.id)
-            .bind(source)
-            .bind(action)
+            .bind(&origin.source_id)
+            .bind(&origin.plan_id)
+            .bind(step)
             .fetch_one(&mut *tx)
             .await?;
             let updated = sqlx::query(
@@ -325,7 +228,8 @@ impl Store {
                 updated.rows_affected() == 1,
                 "provisional source input changed"
             );
-            let changed = !exists || claim_action!(tx, source, action, path, version, &job.id);
+            let exists = source_step_exists!(tx, root, origin, step);
+            let changed = !exists || claim_step!(tx, origin, step, path, version, &job.id);
             if incremental && !changed {
                 sqlx::query("DELETE FROM source_claims WHERE job_id = $1 AND path = $2")
                     .bind(&job.id)
@@ -352,27 +256,6 @@ impl Store {
         })
     }
 
-    pub async fn create_folder_automation(&self, source: &Source) -> Result<bool> {
-        with_source_write!(&self.pool, tx, pg, {
-            lock_root!(tx, pg, &source.root_key);
-            let result = sqlx::query(
-                "INSERT INTO sources (id, config, root_key, directory, revision)
-                 SELECT $1,$2,$3,$4,$5 WHERE NOT EXISTS (
-                     SELECT 1 FROM sources WHERE root_key = $3 AND directory = $4
-                 )",
-            )
-            .bind(&source.id)
-            .bind(serde_json::to_string(&source.config)?)
-            .bind(&source.root_key)
-            .bind(&source.config.directory)
-            .bind(source.revision)
-            .execute(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            Ok(result.rows_affected() == 1)
-        })
-    }
-
     pub async fn sources_for_root(&self, root_key: &str) -> Result<Vec<Source>> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
@@ -384,314 +267,6 @@ impl Store {
             .await?;
             tx.commit().await?;
             rows.iter().map(decode_source).collect()
-        })
-    }
-
-    /// Update the rules at the caller's expected revision.
-    pub async fn update_source(&self, source: &Source) -> Result<bool> {
-        let next = source
-            .revision
-            .checked_add(1)
-            .context("source revision overflow")?;
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
-            let result = sqlx::query(
-                "UPDATE sources SET config = $2, revision = $3
-                 WHERE id = $1 AND revision = $4 AND root_key = $5 AND directory = $6",
-            )
-            .bind(&source.id)
-            .bind(serde_json::to_string(&source.config)?)
-            .bind(next)
-            .bind(source.revision)
-            .bind(&source.root_key)
-            .bind(&source.config.directory)
-            .execute(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            Ok(result.rows_affected() == 1)
-        })
-    }
-
-    pub async fn delete_source(&self, id: &str) -> Result<bool> {
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
-            let result = sqlx::query("DELETE FROM sources WHERE id = $1")
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
-            tx.commit().await?;
-            Ok(result.rows_affected() == 1)
-        })
-    }
-
-    /// Record one observed event window and its scan inputs. The source root
-    /// lock serializes collectors and source edits in both supported databases.
-    pub async fn collect_watch_batch(
-        &self,
-        source: &Source,
-        new_job: &Job,
-        paths: &[(String, bool)],
-        first_at: i64,
-        last_at: i64,
-    ) -> Result<Option<String>> {
-        validate_submission(source, new_job)?;
-        if !source.config.watch_enabled() {
-            return Ok(None);
-        }
-        with_source_write!(&self.pool, tx, pg, {
-            lock_root!(tx, pg, &source.root_key);
-            if !guard_source!(tx, &source.id, &source.root_key, Some(source.revision)) {
-                tx.commit().await?;
-                return Ok(None);
-            }
-            let settings = serde_json::to_string(&WatchSettings {
-                revision: source.revision,
-                quiet_seconds: source.config.watch_quiet_seconds,
-            })?;
-            let existing =
-                merge_automation!(tx, source, new_job, SourceRunMode::Incremental, &settings);
-            let id = if let Some(id) = existing {
-                sqlx::query("UPDATE source_runs SET sealed = FALSE WHERE job_id = $1")
-                    .bind(&id)
-                    .execute(&mut *tx)
-                    .await?;
-                id
-            } else {
-                insert_run!(
-                    tx,
-                    source,
-                    new_job,
-                    SourceRunMode::Incremental,
-                    Some(&settings),
-                    false
-                );
-                sqlx::query(
-                    "UPDATE jobs SET watch_batch_id = id, watch_first_event_at = $2, watch_last_event_at = $3
-                     WHERE id = $1",
-                )
-                .bind(&new_job.id)
-                .bind(first_at)
-                .bind(last_at)
-                .execute(&mut *tx)
-                .await?;
-                new_job.id.clone()
-            };
-            sqlx::query(
-                "UPDATE jobs SET watch_last_event_at = $3
-                 WHERE root_key = $1 AND status = 'waiting_for_writes'
-                   AND id IN (SELECT job_id FROM source_runs WHERE source_id = $2)",
-            )
-            .bind(&source.root_key)
-            .bind(&source.id)
-            .bind(last_at)
-            .execute(&mut *tx)
-            .await?;
-            for (path, counted) in paths {
-                if shadowed_path!(tx, &source.root_key, &source.config.directory, path) {
-                    continue;
-                }
-                sqlx::query(
-                    "INSERT INTO watch_batch_paths (job_id, path, counted) VALUES ($1, $2, $3)
-                     ON CONFLICT (job_id, path) DO UPDATE
-                     SET counted = watch_batch_paths.counted OR excluded.counted",
-                )
-                .bind(&id)
-                .bind(path)
-                .bind(counted)
-                .execute(&mut *tx)
-                .await?;
-            }
-            sqlx::query(
-                "UPDATE jobs SET watch_file_count = (
-                    SELECT COUNT(*) FROM watch_batch_paths WHERE job_id = $1 AND counted
-                 ) WHERE id = $1",
-            )
-            .bind(&id)
-            .execute(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            Ok(Some(id))
-        })
-    }
-
-    pub async fn seal_watch_batch(&self, source: &Source, id: &str) -> Result<bool> {
-        if !source.config.watch_enabled() {
-            return Ok(false);
-        }
-        with_source_write!(&self.pool, tx, pg, {
-            lock_root!(tx, pg, &source.root_key);
-            if !guard_source!(tx, &source.id, &source.root_key, Some(source.revision)) {
-                tx.commit().await?;
-                return Ok(false);
-            }
-            lock_queue!(&mut *tx);
-            let sealed = sqlx::query(
-                "UPDATE jobs SET status = 'queued', inputs_sealed = TRUE
-                 WHERE id = $1 AND root_key = $2 AND status = 'waiting_for_writes'
-                 AND EXISTS (SELECT 1 FROM source_runs r WHERE r.job_id = $1 AND r.source_id = $3)",
-            )
-            .bind(id)
-            .bind(&source.root_key)
-            .bind(&source.id)
-            .execute(&mut *tx)
-            .await?;
-            if sealed.rows_affected() == 1 {
-                sqlx::query("UPDATE source_runs SET sealed = TRUE WHERE job_id = $1")
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-            tx.commit().await?;
-            Ok(sealed.rows_affected() == 1)
-        })
-    }
-
-    pub(crate) async fn waiting_watch_sources(&self, root: &str) -> Result<Vec<String>> {
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
-            let ids = sqlx::query_scalar(
-                "SELECT DISTINCT r.source_id FROM jobs j JOIN source_runs r ON j.id = r.job_id
-                 WHERE j.root_key = $1 AND j.status = 'waiting_for_writes'",
-            )
-            .bind(root)
-            .fetch_all(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            Ok(ids)
-        })
-    }
-
-    pub(crate) async fn waiting_watch_batches(
-        &self,
-        source: &Source,
-    ) -> Result<Vec<(String, u32)>> {
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
-            let rows: Vec<(String, Option<String>)> = sqlx::query_as(
-                "SELECT j.id, r.settings FROM jobs j JOIN source_runs r ON j.id = r.job_id
-                 WHERE j.root_key = $1 AND r.source_id = $2 AND j.status = 'waiting_for_writes'",
-            )
-            .bind(&source.root_key)
-            .bind(&source.id)
-            .fetch_all(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            rows.into_iter()
-                .map(|(id, settings)| {
-                    let quiet = settings
-                        .map(|json| serde_json::from_str::<WatchSettings>(&json))
-                        .transpose()?
-                        .map_or(source.config.watch_quiet_seconds, |settings| {
-                            settings.quiet_seconds
-                        });
-                    Ok((id, quiet))
-                })
-                .collect()
-        })
-    }
-
-    pub(crate) async fn interrupt_watch_batch(&self, source: &str) -> Result<()> {
-        let now = jiff::Timestamp::now().as_millisecond();
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
-            let states: Vec<String> = sqlx::query_scalar(
-                "UPDATE jobs SET status = 'interrupted', reason = 'watch_interrupted', ended_at = $2
-                 WHERE status = 'waiting_for_writes'
-                  AND EXISTS (SELECT 1 FROM source_runs r WHERE r.job_id = jobs.id AND r.source_id = $1)
-                 RETURNING id",
-            )
-            .bind(source)
-            .bind(now)
-            .fetch_all(&mut *tx)
-            .await?;
-            for id in states {
-                super::queue::record_job_end!(&mut *tx, &id, now);
-            }
-            tx.commit().await?;
-            Ok(())
-        })
-    }
-
-    pub async fn watch_batch_paths(&self, id: &str) -> Result<Vec<String>> {
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
-            let paths = sqlx::query_scalar(
-                "SELECT path FROM watch_batch_paths WHERE job_id = $1 ORDER BY path",
-            )
-            .bind(id)
-            .fetch_all(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            Ok(paths)
-        })
-    }
-
-    pub async fn start_automation(
-        &self,
-        source: &Source,
-        job: &Job,
-        mode: SourceRunMode,
-    ) -> Result<bool> {
-        validate_submission(source, job)?;
-        with_source_write!(&self.pool, tx, pg, {
-            lock_root!(tx, pg, &source.root_key);
-            let current = guard_source!(tx, &source.id, &source.root_key, Some(source.revision));
-            if current {
-                insert_run!(tx, source, job, mode, None::<&str>, false);
-            }
-            tx.commit().await?;
-            Ok(current)
-        })
-    }
-
-    pub(crate) async fn schedule_automation(
-        &self,
-        source: &Source,
-        job: &Job,
-        mode: SourceRunMode,
-        due: i64,
-    ) -> Result<bool> {
-        validate_submission(source, job)?;
-        with_source_write!(&self.pool, tx, pg, {
-            lock_root!(tx, pg, &source.root_key);
-            if !guard_source!(tx, &source.id, &source.root_key, Some(source.revision)) {
-                tx.commit().await?;
-                return Ok(false);
-            }
-            let tick = sqlx::query(
-                "INSERT INTO source_schedule_ticks (source_id, action, due) VALUES ($1,$2,$3)
-                 ON CONFLICT (source_id, action) DO UPDATE SET due = excluded.due
-                 WHERE source_schedule_ticks.due < excluded.due",
-            )
-            .bind(&source.id)
-            .bind(kind_name(job.kind))
-            .bind(due)
-            .execute(&mut *tx)
-            .await?;
-            if tick.rows_affected() == 0 {
-                tx.commit().await?;
-                return Ok(false);
-            }
-            let settings = format!("schedule:{}", source.revision);
-            let merged = merge_automation!(tx, source, job, mode, &settings);
-            if merged.is_none() {
-                insert_run!(tx, source, job, mode, Some(&settings), false);
-            }
-            tx.commit().await?;
-            Ok(merged.is_none())
-        })
-    }
-
-    pub(crate) async fn automation_grace(&self, id: &str) -> Result<Option<u64>> {
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
-            let grace: Option<i64> =
-                sqlx::query_scalar("SELECT grace_seconds FROM source_runs WHERE job_id = $1")
-                    .bind(id)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-            tx.commit().await?;
-            Ok(grace.map(u64::try_from).transpose()?)
         })
     }
 
@@ -798,160 +373,53 @@ impl Store {
         })
     }
 
-    /// Finalize first successful observations and all eligible actions with
-    /// the scan's terminal state. A concurrent cancel can win before this lock.
-    pub(crate) async fn publish_scan_entries(
-        &self,
-        scan: &Job,
-        root: &str,
-        jobs: &[(Source, Vec<Job>)],
-    ) -> Result<bool> {
+    /// Publish first successful scan observations together with the scan's terminal state.
+    pub async fn finish_scan(&self, job: &Job) -> Result<()> {
+        let root = self.root_key(&job.id).await?.context("scan missing root")?;
         let now = jiff::Timestamp::now().as_millisecond();
         with_source_write!(&self.pool, tx, pg, {
-            lock_root!(tx, pg, root);
-            let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sources WHERE root_key = $1")
-                .bind(root)
-                .fetch_one(&mut *tx)
-                .await?;
-            if count != i64::try_from(jobs.len())? {
-                tx.commit().await?;
-                return Ok(false);
-            }
-            for (source, _) in jobs {
-                if !guard_source!(tx, &source.id, root, Some(source.revision)) {
-                    tx.commit().await?;
-                    return Ok(false);
-                }
-            }
-            lock_queue!(&mut *tx);
-            let active = sqlx::query(
-                "UPDATE jobs SET status = status WHERE id = $1 AND root_key = $2
-                 AND status = 'running' AND cancel_requested = 0",
-            )
-            .bind(&scan.id)
-            .bind(root)
-            .execute(&mut *tx)
-            .await?;
-            if active.rows_affected() == 0 {
-                let cancelled = sqlx::query(
-                    "UPDATE jobs SET status = 'cancelled', ended_at = $2
-                     WHERE id = $1 AND status = 'running' AND cancel_requested = 1",
-                )
-                .bind(&scan.id)
-                .bind(now)
-                .execute(&mut *tx)
-                .await?;
-                if cancelled.rows_affected() == 1 {
-                    super::queue::record_job_end!(&mut *tx, &scan.id, now);
-                    delete_job_deferrals!(&mut *tx, &scan.id);
-                }
-                tx.commit().await?;
-                return Ok(true);
-            }
-            sqlx::query(
-                "UPDATE inventory_files SET first_scan_job_id = $1
-                 WHERE root_key = $2 AND first_scan_job_id IS NULL AND availability = 'available'
-                   AND (CAST($3 AS TEXT) IS NULL OR NOT EXISTS (
-                       SELECT 1 FROM sources s WHERE s.root_key = $2 AND s.directory <> $3
-                       AND ($3 = '' OR substr(s.directory, 1, length($3) + 1) = $3 || '/')
-                       AND substr(inventory_files.path, 1, length(s.directory) + 1) = s.directory || '/'
-                   ))
-                   AND EXISTS (
-                       SELECT 1 FROM inventory_scan_entries e WHERE e.job_id = $1
-                       AND e.file_id = inventory_files.id AND e.file_revision = inventory_files.revision
-                   )",
-            )
-            .bind(&scan.id)
-            .bind(root)
-            .bind(scan.origin.as_ref().map(|_| scan.directory.as_str()))
-            .execute(&mut *tx)
-            .await?;
-            let watch = scan.trigger == crate::domain::jobs::JobTrigger::Watch;
-            for (source, jobs) in jobs {
-                if jobs.is_empty() {
-                    continue;
-                }
-                let discovered = sqlx::query(concat!("SELECT 1", discovered_files!(), " LIMIT 1"))
-                    .bind(&scan.id)
-                    .bind(&source.id)
-                    .bind(root)
-                    .bind(watch)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-                if discovered.is_none() {
-                    continue;
-                }
-                for job in jobs {
-                    insert_run!(
-                        tx,
-                        source,
-                        job,
-                        SourceRunMode::Incremental,
-                        None::<&str>,
-                        true
-                    );
-                    sqlx::query(concat!(
-                        "INSERT INTO source_claims (job_id, path, version)
-                         SELECT $5, f.path, e.source_version",
-                        discovered_files!()
-                    ))
-                    .bind(&scan.id)
-                    .bind(&source.id)
-                    .bind(root)
-                    .bind(watch)
-                    .bind(&job.id)
-                    .execute(&mut *tx)
-                    .await?;
-                    sqlx::query(
-                        "INSERT INTO job_inventory_inputs (job_id, file_id, path, file_revision, identity, version)
-                         SELECT $1, f.id, f.path, 0, '', ''
-                         FROM source_claims c JOIN inventory_files f ON f.root_key = $2 AND f.path = c.path
-                         WHERE c.job_id = $1 AND f.first_scan_job_id = $3
-                           AND f.version = c.version AND f.availability = 'available'",
-                    )
-                    .bind(&job.id)
-                    .bind(root)
-                    .bind(&scan.id)
-                    .execute(&mut *tx)
-                    .await?;
-                    if job.kind == JobKind::ArchiveMusic {
-                        sqlx::query("UPDATE jobs SET inputs_sealed = TRUE WHERE id = $1")
-                            .bind(&job.id)
-                            .execute(&mut *tx)
-                            .await?;
-                    } else {
-                        sqlx::query(
-                            "INSERT INTO source_action_seen (source_id, action, path, version, job_id)
-                             SELECT $1,$2,path,version,$3 FROM source_claims WHERE job_id = $3
-                             ON CONFLICT (source_id, action, path) DO UPDATE
-                             SET version = excluded.version, job_id = excluded.job_id",
-                        )
-                        .bind(&source.id)
-                        .bind(kind_name(job.kind))
-                        .bind(&job.id)
-                        .execute(&mut *tx)
-                        .await?;
-                    }
-                }
-            }
-            sqlx::query("DELETE FROM inventory_scan_entries WHERE job_id = $1")
-                .bind(&scan.id)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query(
+            lock_root!(tx, pg, &root);
+            let status: Option<String> = sqlx::query_scalar(
                 "UPDATE jobs SET status = CASE
+                     WHEN cancel_requested = 1 THEN 'cancelled'
                      WHEN failed = 0 THEN 'completed'
                      WHEN updated + unchanged > 0 THEN 'partially_failed'
-                     ELSE 'failed' END, ended_at = $2 WHERE id = $1",
+                     ELSE 'failed' END,
+                     ended_at = $3
+                 WHERE id = $1 AND root_key = $2 AND kind = 'scan' AND cleanup_scan IS NULL
+                   AND status = 'running'
+                 RETURNING status",
             )
-            .bind(&scan.id)
+            .bind(&job.id)
+            .bind(&root)
             .bind(now)
-            .execute(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await?;
-            clear_job_failure!(&mut *tx, &scan.id);
-            super::queue::record_job_end!(&mut *tx, &scan.id, now);
+            if let Some(status) = status {
+                if status != "cancelled" {
+                    sqlx::query(
+                        "UPDATE inventory_files SET first_scan_job_id = $1
+                         WHERE root_key = $2 AND first_scan_job_id IS NULL AND availability = 'available'
+                           AND EXISTS (
+                               SELECT 1 FROM inventory_scan_entries e WHERE e.job_id = $1
+                               AND e.file_id = inventory_files.id AND e.file_revision = inventory_files.revision
+                           )",
+                    )
+                    .bind(&job.id)
+                    .bind(&root)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                sqlx::query("DELETE FROM inventory_scan_entries WHERE job_id = $1")
+                    .bind(&job.id)
+                    .execute(&mut *tx)
+                    .await?;
+                clear_job_failure!(&mut *tx, &job.id);
+                super::queue::record_job_end!(&mut *tx, &job.id, now);
+                delete_job_deferrals!(&mut *tx, &job.id);
+            }
             tx.commit().await?;
-            Ok(true)
+            Ok(())
         })
     }
 
@@ -968,18 +436,23 @@ impl Store {
         let Some(origin) = &job.origin else {
             return Ok(false);
         };
+        let step = origin
+            .step_id
+            .as_deref()
+            .context("missing automation step")?;
         with_source_write!(&self.pool, tx, pg, {
             lock_root!(tx, pg, root);
             let running = sqlx::query(
                 "UPDATE jobs SET revision = revision
                  WHERE id = $1 AND root_key = $2 AND status = 'running' AND cancel_requested = 0
                    AND EXISTS (SELECT 1 FROM source_runs WHERE job_id = $1
-                       AND mode <> 'imported' AND source_id = $3 AND action = $4)",
+                       AND mode <> 'imported' AND source_id = $3 AND plan_id = $4 AND step_id = $5)",
             )
             .bind(&job.id)
             .bind(root)
             .bind(&origin.source_id)
-            .bind(kind_name(job.kind))
+            .bind(&origin.plan_id)
+            .bind(step)
             .execute(&mut *tx)
             .await?;
             if running.rows_affected() == 0 {
@@ -1000,15 +473,17 @@ impl Store {
             .await?;
             if updated.rows_affected() == 1 {
                 sqlx::query(
-                    "UPDATE source_action_seen SET version = $5
-                     WHERE source_id = $1 AND job_id = $2 AND version = $3 AND path = $4 AND action = $6",
+                    "UPDATE source_step_seen SET version = $5
+                     WHERE source_id = $1 AND job_id = $2 AND version = $3 AND path = $4
+                       AND plan_id = $6 AND step_id = $7",
                 )
                 .bind(&origin.source_id)
                 .bind(&job.id)
                 .bind(previous)
                 .bind(path)
                 .bind(version)
-                .bind(kind_name(job.kind))
+                .bind(&origin.plan_id)
+                .bind(step)
                 .execute(&mut *tx)
                 .await?;
                 // A sibling may still have the discovery version when this job
@@ -1188,13 +663,19 @@ impl Store {
         let Some(origin) = &job.origin else {
             return Ok(Vec::new());
         };
+        let step = origin
+            .step_id
+            .as_deref()
+            .context("missing automation step")?;
         let origin_json = serde_json::to_string(origin)?;
+        let ignored = job.automation_ignore();
         with_source_write!(&self.pool, tx, pg, {
             lock_root!(tx, pg, root_key);
             // Result publication locks the same row before recording a terminal item.
             let active = sqlx::query(
                 "UPDATE jobs SET revision = revision WHERE id = $1 AND root_key = $2
-                 AND origin = $3 AND selection IS NULL AND status IN ('queued', 'running')",
+                 AND origin = $3 AND selection IS NULL AND status IN ('queued', 'running')
+                 AND cancel_requested = 0",
             )
             .bind(&job.id)
             .bind(root_key)
@@ -1216,9 +697,9 @@ impl Store {
                 tx.commit().await?;
                 return Ok(Vec::new());
             };
-            let imported = mode == SourceRunMode::Imported.as_str();
-            let incremental = mode == SourceRunMode::Incremental.as_str();
-            let source_exists = guard_source!(tx, &origin.source_id, root_key, None::<i64>);
+            let imported = mode == StepMode::Imported.as_str();
+            let incremental = mode == StepMode::Incremental.as_str();
+            let step_exists = source_step_exists!(tx, root_key, origin, step);
             let mut paths = Vec::new();
             for (
                 path,
@@ -1232,7 +713,7 @@ impl Store {
                 if imported != evidence.is_some() {
                     continue;
                 }
-                if shadowed_path!(tx, root_key, &job.directory, path) {
+                if !contains_path(&job.directory, path) || ignored(path) {
                     continue;
                 }
                 let (claimed, terminal): (Option<String>, bool) = sqlx::query_as(
@@ -1256,9 +737,6 @@ impl Store {
                     continue;
                 }
                 if let Some(candidate) = evidence {
-                    if !contains_path(&job.directory, path) {
-                        continue;
-                    }
                     // Recheck the confirmed ID and physical evidence under the
                     // root lock, and keep the actual discovery version for replay.
                     let inserted = sqlx::query(
@@ -1285,16 +763,9 @@ impl Store {
                     }
                 }
                 let changed = if let Some(version) = version
-                    && source_exists
+                    && step_exists
                 {
-                    claim_action!(
-                        tx,
-                        &origin.source_id,
-                        kind_name(job.kind),
-                        path,
-                        version,
-                        &job.id
-                    )
+                    claim_step!(tx, origin, step, path, version, &job.id)
                 } else {
                     true
                 };
@@ -1406,12 +877,7 @@ impl Store {
     }
 
     /// Only call after a rooted observation confirmed the path is absent.
-    pub(crate) async fn is_own_watch_removal(
-        &self,
-        root: &str,
-        path: &str,
-        known: bool,
-    ) -> Result<bool> {
+    pub async fn is_own_removal(&self, root: &str, path: &str, known: bool) -> Result<bool> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             let own = sqlx::query_scalar(
@@ -1850,12 +1316,12 @@ impl Store {
                     .await?;
                     let previous = input.as_deref().unwrap_or(version);
                     sqlx::query(
-                        "INSERT INTO source_action_seen (source_id, action, path, version, job_id)
-                         SELECT a.source_id, a.action, $4, $5, a.job_id
-                         FROM source_action_seen a JOIN sources s ON a.source_id = s.id
+                        "INSERT INTO source_step_seen (source_id, plan_id, step_id, path, version, job_id)
+                         SELECT a.source_id, a.plan_id, a.step_id, $4, $5, a.job_id
+                         FROM source_step_seen a JOIN sources s ON a.source_id = s.id
                          WHERE s.root_key = $1 AND a.path = $2 AND a.version = $3
                            AND (s.directory = '' OR substr($4, 1, length(s.directory) + 1) = s.directory || '/')
-                         ON CONFLICT (source_id, action, path) DO UPDATE SET
+                         ON CONFLICT (source_id, plan_id, step_id, path) DO UPDATE SET
                              version = excluded.version, job_id = excluded.job_id",
                     )
                     .bind(&root)
@@ -1982,16 +1448,6 @@ where
     Ok(())
 }
 
-fn validate_submission(source: &Source, job: &Job) -> Result<()> {
-    ensure!(
-        job.origin
-            .as_ref()
-            .is_some_and(|origin| origin.source_id == source.id),
-        "job origin does not match source"
-    );
-    Ok(())
-}
-
 fn decode_source<R: Row>(row: &R) -> Result<Source>
 where
     for<'r> &'r str: ColumnIndex<R> + Decode<'r, R::Database> + Type<R::Database>,
@@ -2012,16 +1468,79 @@ mod tests {
     use crate::{
         application::queued,
         domain::{
-            jobs::{ItemStatus, JobStatus},
+            jobs::{ItemStatus, JobKind, JobStatus, WorkflowStep},
             refinement::Catalog,
+            rules::RuleConfig,
             source_cache::{Confidence, MatchedSource},
-            sources::{JobOrigin, Trigger},
+            sources::{AutomationPlan, JobOrigin, PlanStep, PlanTrigger, Schedule, StepTask},
         },
         infrastructure::filesystem::observe_identity,
     };
 
     const ROOT: &str = "test-library";
     const PATH: &str = "original.wav";
+
+    fn tag_source(plans: &[(&str, StepMode)]) -> Source {
+        Source {
+            id: "source".into(),
+            root_key: ROOT.into(),
+            revision: 1,
+            config: SourceConfig {
+                plans: plans
+                    .iter()
+                    .map(|&(id, mode)| AutomationPlan {
+                        id: id.into(),
+                        name: id.into(),
+                        enabled: true,
+                        steps: vec![PlanStep {
+                            id: "tag".into(),
+                            task: StepTask::Inline {
+                                config: RuleConfig::Tag {
+                                    tagging: Default::default(),
+                                },
+                            },
+                            mode,
+                            include_target_extras: false,
+                        }],
+                        triggers: vec![PlanTrigger {
+                            id: "daily".into(),
+                            enabled: true,
+                            schedule: Schedule::Daily {
+                                timezone: "UTC".into(),
+                                time: "05:00".into(),
+                            },
+                            overrides: Vec::new(),
+                        }],
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+        }
+    }
+
+    async fn enqueue_tag(store: &Store, source: &Source, plan: usize) -> Result<Job> {
+        let plan = &source.config.plans[plan];
+        let trigger = &plan.triggers[0];
+        let step = &plan.steps[0];
+        let mut job = queued(JobKind::Tag, source.config.directory.clone())?;
+        job.origin = Some(JobOrigin {
+            source_id: source.id.clone(),
+            plan_id: plan.id.clone(),
+            plan_name: plan.name.clone(),
+            trigger_id: trigger.id.clone(),
+            schedule: Some(trigger.schedule.clone()),
+            step_id: Some(step.id.clone()),
+            mode: step.mode,
+            ..Default::default()
+        });
+        let steps = [WorkflowStep {
+            key: step.id.clone(),
+            job: job.clone(),
+            files: None,
+        }];
+        assert!(store.enqueue_plan(source, &job, &steps, None).await?);
+        Ok(job)
+    }
 
     async fn register_file(store: &Store, identity: &str, version: &str) -> Result<FileVersion> {
         store
@@ -2060,73 +1579,6 @@ mod tests {
             ),
             (0, "", "")
         );
-    }
-
-    #[tokio::test]
-    async fn archive_discovery_seals_claims_without_advancing_the_source_cursor() -> Result<()> {
-        let store = Store::connect("sqlite::memory:").await?;
-        let source = Source {
-            id: "source".into(),
-            root_key: ROOT.into(),
-            revision: 1,
-            config: Default::default(),
-        };
-        assert!(store.create_folder_automation(&source).await?);
-        let scan = queued(JobKind::Scan, String::new())?;
-        store.create_scoped(&scan, ROOT).await?;
-        store.set_status(&scan.id, JobStatus::Running, None).await?;
-        let observation = InventoryObservation {
-            path: PATH.into(),
-            expected: None,
-            change: ObservationChange::Read {
-                identity: "audio-inode".into(),
-                version: "audio-version".into(),
-                media: Default::default(),
-            },
-        };
-        store
-            .record_scan_observation(
-                ROOT,
-                &scan.id,
-                &observation,
-                &updated_item(PATH),
-                Some("audio-version"),
-            )
-            .await?;
-        let file = store
-            .inventory_path(ROOT, PATH)
-            .await?
-            .context("scanned file")?;
-        let mut archive = queued(JobKind::ArchiveMusic, String::new())?;
-        archive.trigger = crate::domain::jobs::JobTrigger::Automatic;
-        archive.origin = Some(JobOrigin {
-            source_id: source.id.clone(),
-            trigger: Trigger::Discovery,
-            batch_id: None,
-        });
-        archive.archive_music = Some(serde_json::from_str(r#"{"mode":"database","tracks":{}}"#)?);
-        let id = archive.id.clone();
-        assert!(
-            store
-                .publish_scan_entries(&scan, ROOT, &[(source, vec![archive])])
-                .await?
-        );
-        assert!(store.automation_sealed(&id).await?);
-        assert!(store.job_inputs_sealed(&id).await?);
-        assert_eq!(store.unprocessed_source_paths(&id, None, 10).await?, [PATH]);
-        let input = store
-            .job_inventory_input(&id, PATH)
-            .await?
-            .context("sealed discovery input")?;
-        assert_stable_input(&input, &file.id);
-        let Pool::Sqlite(pool) = &store.pool else {
-            unreachable!();
-        };
-        let seen: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM source_action_seen")
-            .fetch_one(pool)
-            .await?;
-        assert_eq!(seen, 0);
-        Ok(())
     }
 
     #[tokio::test]
@@ -2424,35 +1876,11 @@ mod tests {
     #[tokio::test]
     async fn ordinary_claims_bind_at_exact_version_and_verified_write() -> Result<()> {
         let store = Store::connect("sqlite::memory:").await?;
-        let source = Source {
-            id: "source".into(),
-            root_key: ROOT.into(),
-            revision: 1,
-            config: Default::default(),
-        };
+        let source = tag_source(&[("ordinary", StepMode::WholeDirectory)]);
         assert!(store.create_folder_automation(&source).await?);
-        let new_job = || -> Result<Job> {
-            let mut job = queued(JobKind::Tag, String::new())?;
-            job.origin = Some(JobOrigin {
-                source_id: source.id.clone(),
-                trigger: Trigger::Manual,
-                batch_id: None,
-            });
-            Ok(job)
-        };
-        let (early, stale, exact, imported) = (new_job()?, new_job()?, new_job()?, new_job()?);
-        for job in [&early, &stale, &exact] {
-            assert!(
-                store
-                    .start_automation(&source, job, SourceRunMode::WholeDirectory)
-                    .await?
-            );
-        }
-        assert!(
-            store
-                .start_automation(&source, &imported, SourceRunMode::Imported)
-                .await?
-        );
+        let early = enqueue_tag(&store, &source, 0).await?;
+        let stale = enqueue_tag(&store, &source, 0).await?;
+        let exact = enqueue_tag(&store, &source, 0).await?;
         for (job, version) in [(&early, "before"), (&stale, "old")] {
             assert_eq!(
                 store
@@ -2462,14 +1890,6 @@ mod tests {
             );
             assert!(store.job_inventory_input(&job.id, PATH).await?.is_none());
         }
-        let Pool::Sqlite(pool) = &store.pool else {
-            unreachable!()
-        };
-        sqlx::query("INSERT INTO source_claims (job_id, path, version) VALUES ($1, $2, 'before')")
-            .bind(&imported.id)
-            .bind(PATH)
-            .execute(pool)
-            .await?;
         let original = register_file(&store, "pre-write-inode", "before").await?;
         assert_eq!(
             store
@@ -2531,47 +1951,121 @@ mod tests {
             Some(exact_before)
         );
         assert!(store.job_inventory_input(&stale.id, PATH).await?.is_none());
-        assert!(store.unbound_imported_claim(&imported.id, PATH).await?);
         assert!(store.is_own_output(ROOT, PATH, "after").await?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn imported_claim_keeps_its_scanned_identity_after_reopen_and_replacement() -> Result<()>
+    {
+        let database = tempfile::tempdir()?;
+        let url = format!("sqlite://{}", database.path().join("jobs.db").display());
+        let store = Store::connect(&url).await?;
+        let source = tag_source(&[("import", StepMode::Imported)]);
+        assert!(store.create_folder_automation(&source).await?);
+        let scan = queued(JobKind::Scan, String::new())?;
+        store.create_scoped(&scan, ROOT).await?;
+        store.set_status(&scan.id, JobStatus::Running, None).await?;
+        let observation = InventoryObservation {
+            path: PATH.into(),
+            expected: None,
+            change: ObservationChange::Read {
+                identity: "first-audio:1:-".into(),
+                version: "first-version".into(),
+                media: Default::default(),
+            },
+        };
+        store
+            .record_scan_observation(ROOT, &scan.id, &observation, &updated_item(PATH))
+            .await?;
+        assert!(
+            store
+                .imported_source_page(ROOT, "", "", 10)
+                .await?
+                .is_empty()
+        );
+        store.finish_scan(&scan).await?;
+        let original = store
+            .imported_source_page(ROOT, "", "", 10)
+            .await?
+            .remove(0);
+        let run = enqueue_tag(&store, &source, 0).await?;
+        store
+            .claim_imported_source_page(&run, ROOT, &[(original.clone(), None)])
+            .await?;
+        store.seal_automation(&run.id).await?;
+        drop(store);
+
+        let store = Store::connect(&url).await?;
+        let replacement = register_file(&store, "other-audio:2:-", "other-version").await?;
+        assert_ne!(replacement.id, original.file.id);
+        assert!(store.automation_sealed(&run.id).await?);
+        assert_eq!(
+            store.unprocessed_source_paths(&run.id, None, 10).await?,
+            [PATH]
+        );
+        assert_eq!(
+            store.job_inventory_input(&run.id, PATH).await?,
+            Some(original.clone())
+        );
+        assert!(
+            store
+                .inventory_input(ROOT, &original.file.id)
+                .await?
+                .is_none()
+        );
+        assert!(!store.unbound_imported_claim(&run.id, PATH).await?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn history_expiry_releases_only_unfinished_step_claims() -> Result<()> {
+        let store = Store::connect("sqlite::memory:").await?;
+        let source = tag_source(&[("incremental", StepMode::Incremental)]);
+        assert!(store.create_folder_automation(&source).await?);
+        let expired = enqueue_tag(&store, &source, 0).await?;
+        let page = [
+            ("recorded.wav".into(), "first".into()),
+            ("unfinished.wav".into(), "second".into()),
+        ];
+        assert_eq!(
+            store.claim_source_page(&expired, ROOT, &page).await?.len(),
+            2
+        );
+        store
+            .put_item(
+                &expired.id,
+                &JobItem::failed("recorded.wav".into(), "read_failed"),
+            )
+            .await?;
+        store
+            .set_status(&expired.id, JobStatus::Failed, Some("fixture_failure"))
+            .await?;
+        assert_eq!(store.prune_job_history(i64::MAX, 1).await?, 1);
+        assert!(store.snapshot(&expired.id).await?.is_none());
+        let retry = enqueue_tag(&store, &source, 0).await?;
+        assert_eq!(
+            store.claim_source_page(&retry, ROOT, &page).await?,
+            ["unfinished.wav"]
+        );
         Ok(())
     }
 
     #[tokio::test]
     async fn refreshing_a_claim_keeps_newer_seen_ownership_and_receipt_ancestry() -> Result<()> {
         let store = Store::connect("sqlite::memory:").await?;
-        let source = Source {
-            id: "source".into(),
-            root_key: ROOT.into(),
-            revision: 1,
-            config: Default::default(),
-        };
+        let source = tag_source(&[
+            ("tracks", StepMode::WholeDirectory),
+            ("companion", StepMode::WholeDirectory),
+        ]);
         assert!(store.create_folder_automation(&source).await?);
         let audio = tempfile::tempdir()?;
         let root = audio.path().canonicalize()?;
         std::fs::write(root.join(PATH), b"audio")?;
         let observation = observe_identity(&root, PATH)?;
         let mut jobs = Vec::new();
-        for (kind, version) in [
-            (JobKind::ArchiveMusic, "original"),
-            (JobKind::ArchiveMusic, "newer"),
-            (JobKind::Tag, "original"),
-        ] {
-            let mut job = queued(kind, String::new())?;
-            if kind == JobKind::ArchiveMusic {
-                job.archive_music = Some(serde_json::from_str(
-                    r#"{"tracks":{"include_album_tracks":true,"filename_template":"{title}"}}"#,
-                )?);
-            }
-            job.origin = Some(JobOrigin {
-                source_id: source.id.clone(),
-                trigger: Trigger::Manual,
-                batch_id: None,
-            });
-            assert!(
-                store
-                    .start_automation(&source, &job, SourceRunMode::WholeDirectory)
-                    .await?
-            );
+        for (plan, version) in [(0, "original"), (0, "newer"), (1, "original")] {
+            let job = enqueue_tag(&store, &source, plan).await?;
             store
                 .claim_observed_source_page(
                     &job,
@@ -2609,8 +2103,13 @@ mod tests {
             unreachable!()
         };
         let seen: (String, String) = sqlx::query_as(
-            "SELECT job_id, version FROM source_action_seen WHERE source_id = $1 AND path = $2 AND action = 'archive_music'",
-        ).bind(&source.id).bind(PATH).fetch_one(pool).await?;
+            "SELECT job_id, version FROM source_step_seen
+             WHERE source_id = $1 AND path = $2 AND plan_id = 'tracks' AND step_id = 'tag'",
+        )
+        .bind(&source.id)
+        .bind(PATH)
+        .fetch_one(pool)
+        .await?;
         assert_eq!(seen, (newer.id.clone(), "newer".into()));
         assert_eq!(
             store.source_version(&tag.id, PATH).await?.as_deref(),

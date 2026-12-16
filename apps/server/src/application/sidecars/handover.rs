@@ -184,7 +184,9 @@ impl Application {
         if !accepts_group(job, inputs.snapshot.music.is_some())
             || (inputs.owner != job.id
                 && (job.selection.is_some() || !contains_path(&job.directory, directory)))
-            || !self.source_path_owned(job, directory).await?
+            || !self
+                .source_archive_candidate_allowed(job, directory)
+                .await?
         {
             return Err(blocked(
                 directory,
@@ -254,7 +256,7 @@ impl Application {
         }
         if let Some(cleanup) = &mut work.cleanup {
             cleanup.protect(&[directory.to_owned()]);
-            self.protect_directories(job, cleanup).await?;
+            self.protect_directories(job, directory, cleanup).await?;
         }
         let payload = serde_json::to_string(&work)?;
         ensure!(
@@ -274,7 +276,9 @@ impl Application {
     }
 
     async fn finish_displaced(&self, job: &Job, mut work: Work, mut saved: String) -> Result<()> {
-        if !self.source_path_owned(job, &work.source).await?
+        if !self
+            .source_archive_candidate_allowed(job, &work.source)
+            .await?
             || work.job != job.id
                 && (job.selection.is_some() || !contains_path(&job.directory, &work.source))
         {
@@ -288,7 +292,7 @@ impl Application {
         }
         if let Some(cleanup) = &mut work.cleanup {
             cleanup.protect(std::slice::from_ref(&work.source));
-            self.protect_directories(job, cleanup).await?;
+            self.protect_directories(job, &work.source, cleanup).await?;
         }
         while !work.complete() {
             check_cancelled()?;

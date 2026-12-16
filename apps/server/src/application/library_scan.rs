@@ -207,6 +207,7 @@ struct Scan<'a> {
     key: &'a str,
     root: Arc<ScanRoot>,
     exclusions: Vec<String>,
+    ignores: Arc<dyn Fn(&str) -> bool + Send + Sync>,
 }
 
 #[derive(Default)]
@@ -367,7 +368,8 @@ impl Application {
         })
         .await??;
 
-        self.revalidate_managed_links(key, &path, &[], true).await?;
+        self.revalidate_managed_links(key, &path, &|_| false, true)
+            .await?;
         for _ in 0..RECHECK_ATTEMPTS {
             let expected = self.store.inventory_path(key, &path).await?;
             let reader = root.clone();
@@ -387,7 +389,7 @@ impl Application {
             );
             let movement = match &read {
                 FileScanRead::Audio(stamp, Some(_)) => {
-                    self.scan_move_from(key, &root, &path, expected.as_ref(), stamp, &[])
+                    self.scan_move_from(key, &root, &path, expected.as_ref(), stamp, &|_| false)
                         .await?
                 }
                 FileScanRead::Missing(proof) => {
@@ -434,7 +436,7 @@ impl Application {
         &self,
         key: &str,
         scope: &str,
-        exclusions: &[String],
+        ignores: &(dyn Fn(&str) -> bool + Sync),
         quick: bool,
     ) -> Result<()> {
         let mut after = String::new();
@@ -463,9 +465,9 @@ impl Application {
             let rows: Vec<_> = rows
                 .into_iter()
                 .filter(|row| {
-                    [&row.link_path, &row.target_path].iter().any(|path| {
-                        in_scope(scope, path) && !exclusions.iter().any(|dir| in_scope(dir, path))
-                    })
+                    let paths = [row.link_path.as_str(), row.target_path.as_str()];
+                    paths.iter().any(|path| in_scope(scope, path))
+                        && !paths.into_iter().any(ignores)
                 })
                 .collect();
             let stale = interruptible(spawn_blocking(move || {
@@ -509,9 +511,6 @@ impl Application {
         }
     }
 
-    /// A sealed watch batch uses exact path hints. A directory scan recursively
-    /// establishes its own coverage. The queue owns terminal state and import
-    /// promotion after this scanner returns successfully.
     pub(super) async fn run_library_scan(
         &self,
         job: &Job,
@@ -545,7 +544,12 @@ impl Application {
             job,
             key: &key,
             root,
-            exclusions: self.source_exclusions(job, &key).await?,
+            exclusions: job
+                .origin
+                .as_ref()
+                .map(|origin| origin.excluded_directories.clone())
+                .unwrap_or_default(),
+            ignores: Arc::new(job.automation_ignore()),
         };
         scan.run(candidates).boxed().await
     }
@@ -587,7 +591,7 @@ impl Application {
         path: &str,
         expected: Option<&FileVersion>,
         stamp: &AudioStamp,
-        exclusions: &[String],
+        ignores: &(dyn Fn(&str) -> bool + Sync),
     ) -> Result<Option<MoveEvidence>> {
         let identity = stamp.physical_identity();
         if expected.is_some_and(|entry| entry.identity == identity) || !stamp.unique_for_move() {
@@ -598,7 +602,7 @@ impl Application {
             return Ok(None);
         }
         let (source, prior) = matches.pop().expect("one indexed identity");
-        if source == path || exclusions.iter().any(|folder| in_scope(folder, &source)) {
+        if source == path || ignores(&source) {
             return Ok(None);
         }
         let root = root.clone();
@@ -629,13 +633,13 @@ impl Scan<'_> {
         let directory = self.job.directory.clone();
         let targeted = candidates.is_some();
         let walk_candidates = candidates.map(<[String]>::to_vec);
-        let exclusions = self.exclusions.clone();
+        let ignores = self.ignores.clone();
         let root = self.root.clone();
         let walker = spawn_blocking(move || {
             root.walk(
                 &directory,
                 walk_candidates.as_deref(),
-                &exclusions,
+                |path| ignores(path),
                 |event| tx.blocking_send(event).is_ok(),
                 || !tx.is_closed(),
             );
@@ -718,11 +722,9 @@ impl Scan<'_> {
         self.sweep(&coverage, targeted).boxed().await?;
         let scopes = candidates.unwrap_or(std::slice::from_ref(&self.job.directory));
         for scope in scopes {
-            if in_scope(&self.job.directory, scope)
-                && !self.exclusions.iter().any(|dir| in_scope(dir, scope))
-            {
+            if in_scope(&self.job.directory, scope) && !(self.ignores)(scope) {
                 self.app
-                    .revalidate_managed_links(self.key, scope, &self.exclusions, false)
+                    .revalidate_managed_links(self.key, scope, self.ignores.as_ref(), false)
                     .boxed()
                     .await?;
             }
@@ -829,7 +831,7 @@ impl Scan<'_> {
                             path,
                             expected.as_ref(),
                             &stamp,
-                            &self.exclusions,
+                            self.ignores.as_ref(),
                         )
                         .boxed()
                         .await?
@@ -905,7 +907,7 @@ impl Scan<'_> {
         }
         let root = self.root.clone();
         let selected = path.to_owned();
-        let (observation, item, source_version, detail) = match read {
+        let (observation, item, detail) = match read {
             FileRead::Read(stamp, media, observed) => {
                 let movement = self
                     .app
@@ -915,7 +917,7 @@ impl Scan<'_> {
                         path,
                         expected.as_ref(),
                         &stamp,
-                        &self.exclusions,
+                        self.ignores.as_ref(),
                     )
                     .boxed()
                     .await?;
@@ -937,9 +939,8 @@ impl Scan<'_> {
                     Ok(verified) => verified,
                     Err(error) => return Ok(retry_read(error)),
                 };
-                let version = observed.version.clone();
                 let (change, item) = scan_result(path, observed, *media, movement);
-                (change, item, Some(version), None)
+                (change, item, None)
             }
             FileRead::Failed(before, error) => {
                 let identity = before.as_ref().map(AudioStamp::physical_identity);
@@ -963,7 +964,6 @@ impl Scan<'_> {
                     ObservationChange::Unreadable { identity },
                     JobItem::failed(path.to_owned(), "read_failed")
                         .with_file_error(FileErrorStage::Read, detail.clone()),
-                    None,
                     Some(detail),
                 )
             }
@@ -989,13 +989,7 @@ impl Scan<'_> {
         let outcome = self
             .app
             .store
-            .record_scan_observation(
-                self.key,
-                &self.job.id,
-                &observation,
-                &item,
-                source_version.as_deref(),
-            )
+            .record_scan_observation(self.key, &self.job.id, &observation, &item)
             .await?;
         if outcome != Publish::Stale
             && let Some(detail) = detail
@@ -1039,7 +1033,7 @@ impl Scan<'_> {
             let result = self
                 .app
                 .store
-                .record_scan_observation(self.key, &self.job.id, &observation, &item, None)
+                .record_scan_observation(self.key, &self.job.id, &observation, &item)
                 .await?;
             if result != Publish::Stale {
                 if let Some(error) = &error {
@@ -1120,7 +1114,8 @@ impl Scan<'_> {
 
     async fn sweep_file(&self, row: InventoryInput, coverage: &Coverage) -> Result<()> {
         check_cancelled()?;
-        if coverage.observed.contains(&row.path)
+        if (self.ignores)(&row.path)
+            || coverage.observed.contains(&row.path)
             || parents(&row.path).any(|p| coverage.blocked.contains(p))
         {
             return Ok(());
@@ -1162,7 +1157,7 @@ impl Scan<'_> {
         check_cancelled()?;
         self.app
             .store
-            .record_scan_observation(self.key, &self.job.id, &observation, &item, None)
+            .record_scan_observation(self.key, &self.job.id, &observation, &item)
             .await?;
         Ok(())
     }

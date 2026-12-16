@@ -1,6 +1,10 @@
 use super::*;
 use crate::{
-    domain::organization::{ReleaseIdentity, archive_release_track},
+    application::albums::has_automation_exclusions,
+    domain::{
+        diagnostics::{FileError, FileErrorStage},
+        organization::{ReleaseIdentity, archive_release_track},
+    },
     infrastructure::{discovery, filesystem::attachments::DiscLayout},
 };
 
@@ -86,6 +90,99 @@ pub(super) fn folder_release(folder: &FolderPlan) -> Result<ReleaseIdentity> {
 }
 
 impl Application {
+    pub(in crate::application) async fn protected_cue_dependency(
+        &self,
+        job: &Job,
+        source: &str,
+        destination: Option<(&str, Option<&str>)>,
+    ) -> Result<Option<FileError>> {
+        if !has_automation_exclusions(job) {
+            return Ok(None);
+        }
+        let directory = self.sidecar_directory(job, source).await?;
+        let layout = self.capture_source_layout(job, &directory).await?;
+        let boundary = std::iter::once(job.directory.as_str())
+            .chain(
+                job.archive_music
+                    .iter()
+                    .flat_map(|options| options.target_directories()),
+            )
+            .filter(|path| contains_path(path, source))
+            .max_by_key(|path| path.len())
+            .unwrap_or(&directory)
+            .to_owned();
+        let source = source.to_owned();
+        let destination =
+            destination.map(|(track, album)| (track.to_owned(), album.map(str::to_owned)));
+        let root = self.root.clone();
+        let ignored = job.automation_ignore();
+        spawn_blocking(move || {
+            let discs = layout.discover(&root, &directory)?;
+            let mut companions = BTreeSet::new();
+            for inventory in attachments::album_inventories(&root, &directory, &discs)? {
+                companions.extend(
+                    inventory
+                        .companions()
+                        .iter()
+                        .filter(|(path, _)| {
+                            Path::new(path)
+                                .extension()
+                                .is_some_and(|extension| extension.eq_ignore_ascii_case("cue"))
+                        })
+                        .map(|(path, _)| path.clone()),
+                );
+            }
+            let mut sheets = companions.clone();
+            for ancestor in Path::new(&source)
+                .ancestors()
+                .skip(1)
+                .filter_map(Path::to_str)
+                .take_while(|path| contains_path(&boundary, path))
+            {
+                sheets.extend(cue::discover_directory(&root, ancestor)?);
+            }
+            let source_key = normalized_path(&source);
+            let identity = filesystem::identity(&root, &source).ok();
+            for path in sheets {
+                let planned = destination.as_ref().filter(|_| companions.contains(&path));
+                if !ignored(&path) && planned.is_none() {
+                    continue;
+                }
+                check_cancelled()?;
+                let sheet = cue::capture(&root, &path)?;
+                let references = sheet.audio_dependencies();
+                if !references.iter().any(|reference| {
+                    reference == &source
+                        || (normalized_path(reference) == source_key
+                            && identity.as_ref().is_some_and(|expected| {
+                                filesystem::identity(&root, reference)
+                                    .is_ok_and(|actual| &actual == expected)
+                            }))
+                }) {
+                    continue;
+                }
+                if ignored(&path) {
+                    return Ok(Some(FileError {
+                        stage: FileErrorStage::Plan,
+                        message: format!("Kept {source:?} in place because CUE sheet {path:?} references it and is excluded from this folder automation"),
+                    }));
+                }
+                if let Some((track, album)) = planned
+                    && let Some(excluded) = protected_cue_output(
+                        &root, &path, &source, track, album.as_deref(), &ignored,
+                    )?
+                {
+                    return Ok(Some(FileError {
+                        stage: FileErrorStage::Plan,
+                        message: format!("Kept {source:?} in place because CUE sheet {path:?} references it and its destination {excluded:?} is excluded from this folder automation"),
+                    }));
+                }
+            }
+            Ok(None)
+        })
+        .await?
+    }
+
     async fn source_layout(
         &self,
         job: &Job,
@@ -198,7 +295,12 @@ impl Application {
                     .extend_from_slice(plan.disc_templates());
             }
             let layout = self.source_layout(job, &work.source, layout).await?;
-            let allowed = work.proofs.iter().cloned().collect::<BTreeMap<_, _>>();
+            let allowed = work
+                .proofs
+                .iter()
+                .chain(&work.excluded_audio)
+                .cloned()
+                .collect::<BTreeMap<_, _>>();
             Some((work.source.clone(), layout, allowed))
         } else {
             None
@@ -334,6 +436,41 @@ impl Application {
     }
 }
 
+fn protected_cue_output(
+    root: &Path,
+    sheet: &str,
+    source: &str,
+    target: &str,
+    album: Option<&str>,
+    ignored: &impl Fn(&str) -> bool,
+) -> Result<Option<String>> {
+    if parent(source) == parent(target) {
+        return Ok(None);
+    }
+    let target_parent = parent(target);
+    // A sheet can follow its tracks to the disc or be placed in the album
+    // folder when the album moves together. Stationary sheets stay put.
+    let folders = [
+        Some(target_parent),
+        album.filter(|folder| *folder != target_parent),
+    ];
+    for folder in folders.into_iter().flatten() {
+        if folder == parent(sheet) {
+            continue;
+        }
+        let name = Path::new(sheet).file_name().context("Missing CUE name")?;
+        let proposed = Path::new(folder).join(name).to_string_lossy().into_owned();
+        if ignored(&proposed) {
+            return Ok(Some(proposed));
+        }
+        let actual = cue::preview_target(root, sheet, folder)?;
+        if ignored(&actual) {
+            return Ok(Some(actual));
+        }
+    }
+    Ok(None)
+}
+
 fn change_times(root: &Path, files: &[(String, FileIdentity)]) -> Result<ChangeTimes> {
     files
         .iter()
@@ -370,6 +507,7 @@ pub(super) fn same_album(root: &Path, files: &[(String, FileIdentity)]) -> Resul
 impl Snapshot {
     pub(super) fn capture_music(
         &mut self,
+        job: &Job,
         root: &Path,
         directory: &str,
         layout: DiscLayout,
@@ -378,18 +516,27 @@ impl Snapshot {
         if self.audio.is_empty() {
             return Ok(());
         }
-        let captured = change_times(root, &self.audio)?;
+        let ignored = job.automation_ignore();
+        let allowed: Vec<_> = self
+            .audio
+            .iter()
+            .filter(|(path, _)| !ignored(path))
+            .cloned()
+            .collect();
+        let selected = (allowed.len() != self.audio.len())
+            .then(|| allowed.iter().map(|(path, _)| path.clone()).collect());
+        let captured = change_times(root, &allowed)?;
         let album = self
             .pinned_target
             .as_ref()
             .is_some_and(|target| target != directory)
-            && !matches!(same_album(root, &self.audio), Ok(false));
+            && !matches!(same_album(root, &allowed), Ok(false));
         if !album {
             self.cleanup = None;
             self.pinned_target = None;
         }
         self.music = Some(Inputs {
-            selected: None,
+            selected,
             captured,
             layout,
             album,
@@ -551,7 +698,7 @@ impl Work {
                     file.work.redirect_disc();
                 }
                 if subset {
-                    file.work.preserve_sources();
+                    file.preserve_source();
                 }
             } else {
                 let references = file.work.cue_references();

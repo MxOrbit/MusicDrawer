@@ -55,7 +55,7 @@ export function indexQueue(snapshot: QueueNode[]): QueueGraph {
 }
 
 function reportsWait(node: QueueNode): boolean {
-  return node.status === 'waiting_for_writes' || node.file_waiting > 0
+  return node.file_waiting > 0
     || node.provider_waiting.some(({ count }) => count > 0) || node.work_waiting.some(({ count }) => count > 0);
 }
 

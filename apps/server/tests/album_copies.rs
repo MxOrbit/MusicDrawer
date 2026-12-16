@@ -16,9 +16,9 @@ use musicdrawer::{
     domain::{
         diagnostics::{AlbumAction, JobFileDetails},
         inventory::{FileAvailability, FileRecord, JobFile},
-        jobs::{ItemStatus, Job, JobKind, JobStatus, JobTrigger},
-        organization::ReleaseMode,
-        sources::{Source, Trigger},
+        jobs::{ItemStatus, Job, JobKind, JobStatus},
+        organization::{ArchiveMode, ReleaseMode},
+        sources::Source,
         stats::JobStatistics,
     },
     http::router,
@@ -31,6 +31,10 @@ use musicdrawer::{
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tower::ServiceExt;
+
+#[path = "sources/plans.rs"]
+mod source_plans;
+use source_plans::{inline_step, plan, run_path, source_config};
 
 const SOURCE: &str = "Inbox/input.wav";
 const PRIMARY_DIR: &str = "Albums/Original";
@@ -621,18 +625,36 @@ async fn unified_independent_homonymous_releases_keep_distinct_ids_and_paths() -
 }
 
 #[tokio::test]
-async fn discovery_runs_the_saved_copy_rule_on_the_scanned_file_id() -> Result<()> {
+async fn database_archive_plan_copies_the_scanned_file_and_keeps_its_primary_id() -> Result<()> {
     let fixture = Fixture::new(true).await?;
-    let source: Source = fixture.request(Method::POST, "/api/sources", json!({
-        "directory":"Inbox", "grace_seconds":0, "watch":false,
-        "actions":[{"on_discovery":true, "action":{
-            "kind":"archive_music", "archive_music":{"albums":{"directory_template":"{album}", "lookup_release_date":false, "destination":"Albums", "release_mode":"copy"}}
-        }}]
-    }), StatusCode::CREATED).await?;
+    let copy = inline_step(
+        "copy",
+        json!({
+            "kind":"archive_music",
+            "archive_music":{"albums":{
+                "directory_template":"{album}", "lookup_release_date":false,
+                "destination":"Albums", "release_mode":"copy"
+            }}
+        }),
+        "database",
+    );
+    let scan_step = json!({"id":"scan","task":{"kind":"scan"},"mode":"whole_directory"});
+    let source: Source = fixture
+        .request(
+            Method::POST,
+            "/api/sources",
+            source_config(
+                "Inbox",
+                0,
+                [plan("scan", [scan_step]), plan("copy", [copy])],
+            ),
+            StatusCode::CREATED,
+        )
+        .await?;
     let scan: Job = fixture
         .request(
             Method::POST,
-            &format!("/api/sources/{}/scan", source.id),
+            &run_path(&source, "scan", "daily"),
             Value::Null,
             StatusCode::ACCEPTED,
         )
@@ -642,24 +664,19 @@ async fn discovery_runs_the_saved_copy_rule_on_the_scanned_file_id() -> Result<(
     assert_eq!(discovery.result.path, SOURCE);
     let file_id = discovery.file_id.as_deref().context("discovered file ID")?;
 
-    let jobs: Vec<Job> = fixture.get("/api/jobs").await?;
-    let group = jobs
-        .iter()
-        .find(|job| {
-            job.kind == JobKind::ArchiveMusic
-                && job.origin.as_ref().is_some_and(|origin| {
-                    origin.source_id == source.id && origin.trigger == Trigger::Discovery
-                })
-        })
-        .context("saved music archive rule did not run on discovery")?;
-    assert_eq!(group.trigger, JobTrigger::Automatic);
+    let group: Job = fixture
+        .request(
+            Method::POST,
+            &run_path(&source, "copy", "daily"),
+            Value::Null,
+            StatusCode::ACCEPTED,
+        )
+        .await?;
+    assert_eq!(group.kind, JobKind::ArchiveMusic);
+    let options = group.archive_music.as_ref().context("archive options")?;
+    assert_eq!(options.mode, ArchiveMode::Database);
     assert_eq!(
-        group
-            .archive_music
-            .as_ref()
-            .and_then(|options| options.albums.as_ref())
-            .context("saved album rule")?
-            .release_mode,
+        options.albums.as_ref().context("album rule")?.release_mode,
         ReleaseMode::Copy
     );
     let (job, grouped) = fixture.finish(&group.id).await?;
@@ -680,5 +697,9 @@ async fn discovery_runs_the_saved_copy_rule_on_the_scanned_file_id() -> Result<(
         .find(|file| file.path == UNIFIED_SECONDARY)
         .context("current copy")?;
     assert_ne!(copy.id, file_id);
+    assert_eq!(
+        fs::read(fixture.root.join(UNIFIED_SECONDARY).with_extension("lrc"))?,
+        LYRICS
+    );
     Ok(())
 }

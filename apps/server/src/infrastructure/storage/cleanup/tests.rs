@@ -39,17 +39,6 @@ async fn library_delete_confirmation_storage_contract() -> Result<()> {
     existing.status = JobStatus::Queued;
     existing.directory = album.into();
     store.create_scoped(&existing, &root).await?;
-    with_pool!(&store.pool, pool, {
-        let mut tx = pool.begin().await?;
-        sqlx::query(
-            "INSERT INTO source_runs (job_id, source_id, action, mode, settings, grace_seconds)
-             VALUES ($1, 'source', 'scan', 'scheduled', '{}', 0)",
-        )
-        .bind(&existing.id)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-    });
 
     assert!(
         store
@@ -150,16 +139,6 @@ async fn library_delete_confirmation_storage_contract() -> Result<()> {
             .conflict(&Scope::deletion(&["Links/Track.lrc".into()]))
             .is_none()
     );
-    with_pool!(&store.pool, pool, {
-        let mut tx = pool.begin().await?;
-        let closed: bool =
-            sqlx::query_scalar("SELECT merge_closed FROM queue_entries WHERE job_id = $1")
-                .bind(&existing.id)
-                .fetch_one(&mut *tx)
-                .await?;
-        assert!(closed);
-        tx.commit().await?;
-    });
 
     assert!(store.request_cancel(id).await?);
     assert_eq!(
@@ -365,8 +344,6 @@ fn job(id: &str, kind: JobKind) -> Job {
         cleanup_scan: None,
         origin: None,
         trigger: JobTrigger::Manual,
-        trigger_count: 1,
-        watch_batch: None,
         can_resume: false,
         progress: None,
         recovery: None,

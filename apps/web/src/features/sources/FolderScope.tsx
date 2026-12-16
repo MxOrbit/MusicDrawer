@@ -1,5 +1,4 @@
 import { Anchor, Stack, Text } from '@mantine/core';
-import { Link } from 'react-router';
 import { useTranslation } from 'react-i18next';
 import type { Source } from '../../api/types';
 import { sourceFolderLabel } from './labels';
@@ -23,7 +22,7 @@ export function FolderScope({
 
   function folder(source: Source) {
     const name = sourceFolderLabel(t, source.config.directory);
-    return folderHref === undefined ? name : <Anchor component={Link} to={folderHref(source)}>{name}</Anchor>;
+    return folderHref === undefined ? name : <Anchor href={folderHref(source)}>{name}</Anchor>;
   }
 
   return (

@@ -11,12 +11,12 @@ use tokio::task::spawn_blocking;
 
 use super::{
     AlbumDestination, AssemblyReplacement, Deferred, FolderPlan, MovedFile, error_message,
-    planning::annotate_secondary,
+    has_automation_exclusions, planning::annotate_secondary,
 };
 use crate::{
     application::{Application, queue, root_key},
     domain::{
-        diagnostics::{AttachmentAction, AttachmentResult, FileErrorStage},
+        diagnostics::{AttachmentAction, AttachmentResult, FileError, FileErrorStage},
         jobs::{ItemStatus, Job, JobItem, JobKind},
     },
     infrastructure::{
@@ -24,6 +24,7 @@ use crate::{
             self, FileIdentity,
             activity::{MoveBusy, entry_stamp},
             links::{self, Intent, Preparation, Receipt, Step, Target},
+            merge_audio,
         },
         storage::ManagedLink,
     },
@@ -36,11 +37,15 @@ struct LyricLink {
     identity: FileIdentity,
 }
 
+pub(super) type AlternateLinks = BTreeMap<String, Vec<ManagedLink>>;
+
 #[derive(Clone, Serialize, Deserialize)]
 struct LinkTask {
     path: String,
     anchor: Option<String>,
     previous: Option<ManagedLink>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    verified_source_spelling: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     replaced: Option<Target>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,10 +57,16 @@ struct LinkTask {
 }
 
 impl LinkTask {
-    fn existing(row: ManagedLink, lyric: Option<LyricLink>, replaced: Option<Target>) -> Self {
+    fn existing(
+        source: &str,
+        row: ManagedLink,
+        lyric: Option<LyricLink>,
+        replaced: Option<Target>,
+    ) -> Self {
         Self {
             path: row.link_path.clone(),
             anchor: None,
+            verified_source_spelling: row.target_path != source,
             previous: Some(row),
             replaced,
             destination: None,
@@ -152,7 +163,8 @@ fn prepare(
             )?
         }
         Some(row) => {
-            if row.target_path != source && row.target_path != target {
+            let registered_source = row.target_path == source || task.verified_source_spelling;
+            if !registered_source && row.target_path != target {
                 return Ok(Progress::Conflict(anyhow::anyhow!(
                     "Link {:?} is registered for a different track {:?}",
                     task.path,
@@ -169,7 +181,7 @@ fn prepare(
                 )));
             };
             let owns_target = if let Some(before) = &task.replaced
-                && row.target_path == source
+                && registered_source
             {
                 links::owns_replaced_target(&receipt, before)?
             } else if row.target_path == target {
@@ -208,6 +220,136 @@ fn prepare(
 }
 
 impl Application {
+    /// Alternate spellings must be proved while both names still resolve.
+    /// The move checkpoint carries these registrations through publication.
+    pub(super) async fn capture_alternate_move_links(
+        &self,
+        job: &Job,
+        intent: &merge_audio::Intent,
+    ) -> Result<AlternateLinks> {
+        let key = self.inventory_root_key()?;
+        let ignored = job.automation_ignore();
+        let lyrics = intent.lyric_moves();
+        let sources = std::iter::once((intent.source_path(), intent.output_identity()))
+            .chain(
+                lyrics
+                    .iter()
+                    .map(|(source, _, identity)| (source.as_str(), identity)),
+            )
+            .collect::<Vec<_>>();
+        let mut candidates = Vec::new();
+        for (source, identity) in sources {
+            for row in self.store.managed_links_at_spelling(key, source).await? {
+                if row.target_path != source
+                    && !ignored(&row.link_path)
+                    && let Some(receipt) = row.proven_receipt()
+                    && receipt.target_identity().same_file(identity)
+                {
+                    candidates.push((source.to_owned(), row, receipt));
+                }
+            }
+        }
+        if candidates.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let root = self.root.clone();
+        spawn_blocking(move || {
+            let mut aliases = AlternateLinks::new();
+            for (source, row, receipt) in candidates {
+                if links::owns_target_at_spelling(&root, &receipt, &source)?
+                    && links::owns_alias(&root, &receipt)?
+                {
+                    aliases.entry(source).or_default().push(row);
+                }
+            }
+            Ok(aliases)
+        })
+        .await?
+    }
+
+    /// A frozen automation scope cannot retarget aliases in excluded paths.
+    /// Check their receipts while the original targets still exist.
+    pub(in crate::application) async fn protected_link_dependency(
+        &self,
+        job: &Job,
+        targets: Vec<&str>,
+    ) -> Result<Option<String>> {
+        if !has_automation_exclusions(job) {
+            return Ok(None);
+        }
+        let ignored = job.automation_ignore();
+        let key = self.inventory_root_key()?;
+        let mut candidates = Vec::new();
+        for target in targets {
+            candidates.extend(
+                self.store
+                    .managed_links_at_spelling(key, target)
+                    .await?
+                    .into_iter()
+                    .filter(|row| ignored(&row.link_path))
+                    .filter_map(|row| row.proven_receipt())
+                    .map(|receipt| (target.to_owned(), receipt)),
+            );
+        }
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        let root = self.root.clone();
+        spawn_blocking(move || {
+            for (target, receipt) in candidates {
+                if links::owns_target_at_spelling(&root, &receipt, &target)?
+                    && links::owns_alias(&root, &receipt)?
+                {
+                    return Ok(Some(protected_link_detail(&target, receipt.link_path())));
+                }
+            }
+            Ok(None)
+        })
+        .await?
+    }
+
+    pub(super) async fn protected_move_dependency(
+        &self,
+        job: &Job,
+        intent: &merge_audio::Intent,
+        album: Option<&str>,
+    ) -> Result<Option<FileError>> {
+        if !has_automation_exclusions(job) {
+            return Ok(None);
+        }
+        let lyrics = intent.lyric_moves();
+        self.protected_audio_dependency(
+            job,
+            intent.source_path(),
+            lyrics
+                .iter()
+                .map(|(source, _, _)| source.as_str())
+                .collect(),
+            Some((&intent.target_path(), album)),
+        )
+        .await
+    }
+
+    pub(super) async fn protected_audio_dependency<'a>(
+        &self,
+        job: &Job,
+        source: &'a str,
+        lyrics: Vec<&'a str>,
+        destination: Option<(&str, Option<&str>)>,
+    ) -> Result<Option<FileError>> {
+        if let Some(message) = self
+            .protected_link_dependency(job, std::iter::once(source).chain(lyrics).collect())
+            .await?
+        {
+            return Ok(Some(FileError {
+                stage: FileErrorStage::Link,
+                message,
+            }));
+        }
+        self.protected_cue_dependency(job, source, destination)
+            .await
+    }
+
     pub(in crate::application) async fn check_pending_retargets(
         &self,
         paths: &[&str],
@@ -316,6 +458,7 @@ impl Application {
         source_path: String,
         version: Option<String>,
         primary: Option<&FolderPlan>,
+        mut alternate_links: AlternateLinks,
     ) -> Result<()> {
         let MovedFile {
             item,
@@ -338,18 +481,27 @@ impl Application {
             .root_key(&job.id)
             .await?
             .unwrap_or(root_key(&self.root)?);
+        let ignored = job.automation_ignore();
         let replaced_audio = replaced_targets.remove(&item.actual_path);
         if !item.actual_path.is_empty()
             && (source_path != item.actual_path || replaced_audio.is_some())
         {
-            for row in self.store.managed_links(&root, &source_path).await? {
+            let exact = self.store.managed_links(&root, &source_path).await?;
+            let verified = alternate_links.remove(&source_path).into_iter().flatten();
+            for row in exact.into_iter().chain(verified) {
+                if source_path != item.actual_path && ignored(&row.link_path) {
+                    continue;
+                }
                 tasks.insert(
                     row.link_path.clone(),
-                    LinkTask::existing(row, None, replaced_audio.clone()),
+                    LinkTask::existing(&source_path, row, None, replaced_audio.clone()),
                 );
             }
         }
         for (source, target, identity) in lyric_moves {
+            if ignored(&source) || ignored(&target) {
+                continue;
+            }
             let replaced = replaced_targets.remove(&target);
             if source == target && replaced.is_none() {
                 continue;
@@ -359,10 +511,15 @@ impl Application {
                 target,
                 identity,
             };
-            for row in self.store.managed_links(&root, &lyric.source).await? {
+            let exact = self.store.managed_links(&root, &lyric.source).await?;
+            let verified = alternate_links.remove(&lyric.source).into_iter().flatten();
+            for row in exact.into_iter().chain(verified) {
+                if lyric.source != lyric.target && ignored(&row.link_path) {
+                    continue;
+                }
                 tasks.insert(
                     row.link_path.clone(),
-                    LinkTask::existing(row, Some(lyric.clone()), replaced.clone()),
+                    LinkTask::existing(&lyric.source, row, Some(lyric.clone()), replaced.clone()),
                 );
             }
         }
@@ -376,17 +533,21 @@ impl Application {
                 Vec::new()
             };
             for request in others {
+                if ignored(&request.path) {
+                    continue;
+                }
                 if let std::collections::btree_map::Entry::Vacant(entry) =
                     tasks.entry(request.path.clone())
                 {
                     let previous = self.store.managed_link(&root, &request.path).await?;
                     let companions = self
-                        .lyric_link_tasks(&root, &request, &item.actual_path, &lyrics)
+                        .lyric_link_tasks(&root, &request, &item.actual_path, &lyrics, &ignored)
                         .await?;
                     entry.insert(LinkTask {
                         path: request.path.clone(),
                         anchor: Some(request.anchor.clone()),
                         previous,
+                        verified_source_spelling: false,
                         replaced: None,
                         destination: Some(request),
                         lyric: None,
@@ -487,6 +648,7 @@ impl Application {
 
     async fn continue_links(&self, job: &Job, mut work: LinkWork) -> Result<()> {
         let published_only = job.status.is_terminal();
+        let ignored = job.automation_ignore();
         while let Some(task) = work.remaining.last().cloned() {
             if !published_only {
                 queue::check_cancelled()?;
@@ -498,6 +660,21 @@ impl Application {
             let source = source.to_owned();
             let target = target.to_owned();
             let link = &task.path;
+            // An in-place replacement only refreshes the target evidence in
+            // SQL. It can keep the receipt without writing the symlink.
+            let refresh_only = task.anchor.is_none()
+                && source == target
+                && work.current.is_none()
+                && task
+                    .previous
+                    .as_ref()
+                    .is_some_and(|row| row.target_path == target);
+            if (ignored(link) && !refresh_only) || ignored(&source) || ignored(&target) {
+                work.remaining.pop();
+                work.current = None;
+                self.checkpoint_links(&job.id, &work).await?;
+                continue;
+            }
             // Preserve the original move receipt for the inventory. Only
             // refresh the destination used by this alias, after proving it
             // is the same physical file across the in-place edit.
@@ -882,21 +1059,29 @@ impl Application {
         request: &AlbumDestination,
         audio: &str,
         lyrics: &[LyricLink],
+        ignored: impl Fn(&str) -> bool,
     ) -> Result<Vec<LinkTask>> {
         let (_, name) = parts(audio);
         let (target, target_name) = parts(&request.path);
         let mut tasks = Vec::new();
         for lyric in lyrics {
+            if ignored(&lyric.source) {
+                continue;
+            }
             let (_, lyric_name) = parts(&lyric.source);
             let Some(name) = links::lyric_target(lyric_name, name, target_name) else {
                 continue;
             };
             let path = joined(target, &name);
+            if ignored(&path) {
+                continue;
+            }
             let previous = self.store.managed_link(root, &path).await?;
             tasks.push(LinkTask {
                 path,
                 anchor: Some(request.anchor.clone()),
                 previous,
+                verified_source_spelling: false,
                 replaced: None,
                 destination: None,
                 lyric: Some(lyric.clone()),
@@ -905,6 +1090,12 @@ impl Application {
         }
         Ok(tasks)
     }
+}
+
+fn protected_link_detail(target: &str, link: &str) -> String {
+    format!(
+        "Kept {target:?} in place because managed link {link:?} is excluded from this folder automation"
+    )
 }
 
 fn report_lyric(

@@ -4,29 +4,24 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { RuleConfig, TaskRule } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
-import { AutomaticCleanupNotice, CleanupFields } from '../cleanup/CleanupFields';
-import { cleanupOptions, newCleanupForm } from '../cleanup/options';
-import { MusicArchiveFields } from '../musicArchive/MusicArchiveFields';
-import {
-  archiveDecisionRisks, defaultMusicArchiveForm, isMusicArchiveFormValid, needsCatalogs,
-  toMusicArchiveForm, toMusicArchiveOptions,
-} from '../musicArchive/options';
+import { AutomaticCleanupNotice } from '../cleanup/CleanupFields';
+import { archiveDecisionRisks, needsCatalogs } from '../musicArchive/options';
 import { AutomaticDecisionNotice } from '../organization/AutomaticDecisionNotice';
 import { useCatalogs } from '../refinement/queries';
-import { TaggingFields } from '../tagging/TaggingFields';
-import { defaultTaggingOptions, isTaggingValid, normalizeTagging } from '../tagging/options';
+import { isTaggingValid } from '../tagging/options';
+import { isRuleNameValid, newRuleForm, ruleConfig, ruleKinds, taggingValues, type RuleForm } from './form';
 import { useRuleReferences, useSaveRule } from './queries';
 import { isStaleRuleError, RuleEditorError, type RuleReload } from './RuleEditorError';
 import { RuleReferences } from './RulesPanelReferences';
+import { RuleFields } from './RuleFields';
 import classes from './RulesPanel.module.css';
 
-const ruleKinds = ['tag', 'archive_music', 'cleanup_scan'] as const satisfies readonly RuleConfig['kind'][];
-
-export function RuleEditor({ original, reload, onClose, onSaved }: {
+export function RuleEditor({ original, reload, onClose, onSaved, onReferenceNavigate = onClose }: {
   original?: TaskRule;
   reload: RuleReload;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (affectedRuns: string[]) => void;
+  onReferenceNavigate?: () => void;
 }) {
   const { t } = useTranslation();
   const format = useFormatters();
@@ -34,45 +29,32 @@ export function RuleEditor({ original, reload, onClose, onSaved }: {
   const initial = original?.config;
   const [name, setName] = useState(original?.name ?? '');
   const [kind, setKind] = useState<RuleConfig['kind']>(initial?.kind ?? 'tag');
-  const [taggingDraft, setTagging] = useState(() => initial?.kind === 'tag' ? normalizeTagging(initial.tagging) : null);
-  const [archive, setArchive] = useState(() => initial?.kind === 'archive_music'
-    ? toMusicArchiveForm(initial.archive_music) : defaultMusicArchiveForm());
-  const [cleanup, setCleanup] = useState(() => newCleanupForm(initial?.kind === 'cleanup_scan' ? initial.cleanup_scan : undefined));
+  const [drafts, setDrafts] = useState<Partial<Record<RuleConfig['kind'], RuleForm>>>(() =>
+    initial ? { [initial.kind]: newRuleForm(initial.kind, initial) } : {});
   const [showErrors, setShowErrors] = useState(false);
   const save = useSaveRule();
   const references = useRuleReferences(original?.id);
   const catalogs = useCatalogs();
-  const tagging = taggingDraft ?? defaultTaggingOptions(catalogs.data);
-  const archiving = kind === 'archive_music';
+  const form = drafts[kind] ?? newRuleForm(kind);
+  const tagging = form.kind === 'tag' ? taggingValues(form.value, catalogs.data) : undefined;
+  const archive = form.kind === 'archive_music' ? form.value : undefined;
+  const cleanup = form.kind === 'cleanup_scan' ? form.value : undefined;
   const cleanedName = name.trim();
-  const nameValid = cleanedName.length > 0 && Array.from(cleanedName).length <= 128 && !/\p{Cc}/u.test(cleanedName);
-  const waitingForCatalogs = (kind === 'tag' || (archiving && needsCatalogs(archive))) && !catalogs.isSuccess;
-  const noArchiveBranches = !archive.albums.enabled && !archive.tracks.enabled;
-  const archiveValid = isMusicArchiveFormValid(archive, catalogs.data);
+  const nameValid = isRuleNameValid(cleanedName);
+  const waitingForCatalogs = (tagging || (archive && needsCatalogs(archive))) && !catalogs.isSuccess;
+  const noArchiveBranches = archive && !archive.albums.enabled && !archive.tracks.enabled;
+  const config = ruleConfig(form, catalogs.data);
   const canSubmit = nameValid && !waitingForCatalogs && !isStaleRuleError(save.error)
-    && (kind !== 'tag' || isTaggingValid(tagging, catalogs.data))
-    && (kind !== 'cleanup_scan' || cleanup.categories.length > 0)
-    && (!archiving || !noArchiveBranches);
+    && (!tagging || isTaggingValid(tagging, catalogs.data))
+    && (!cleanup || cleanup.categories.length > 0)
+    && !noArchiveBranches;
   const busy = save.isPending || reload.isPending;
 
   function submit() {
     if (busy || !canSubmit) return;
     setShowErrors(true);
 
-    let config: RuleConfig;
-    switch (kind) {
-      case 'tag':
-        config = { kind, tagging };
-        break;
-      case 'archive_music':
-        if (!archiveValid) return;
-        config = { kind, archive_music: toMusicArchiveOptions(archive, catalogs.data) };
-        break;
-      case 'cleanup_scan':
-        config = { kind, cleanup_scan: cleanupOptions(cleanup) };
-        break;
-    }
-    save.mutate({ name: cleanedName, config, original }, { onSuccess: onSaved });
+    if (config) save.mutate({ name: cleanedName, config, original }, { onSuccess: ({ affected_runs }) => onSaved(affected_runs) });
   }
 
   return (
@@ -115,19 +97,18 @@ export function RuleEditor({ original, reload, onClose, onSaved }: {
             {original ? (
               <>
                 <Text size="xs" c="var(--md-ink-muted)">{t('rules.version', { version: format.number(original.version) })}</Text>
-                <RuleReferences query={references} />
+                <RuleReferences query={references} onNavigate={onReferenceNavigate} />
               </>
             ) : null}
-            {kind === 'tag' ? <TaggingFields value={tagging} onChange={setTagging} showDecisionNotice={false} /> : null}
-            {archiving ? <MusicArchiveFields value={archive} onChange={setArchive} showErrors={showErrors} /> : null}
-            {kind === 'cleanup_scan' ? <CleanupFields value={cleanup} onChange={setCleanup} /> : null}
+            <RuleFields form={form} catalogs={catalogs.data} showErrors={showErrors}
+              onChange={(next) => setDrafts((current) => ({ ...current, [next.kind]: next }))} />
           </Stack>
         </fieldset>
       </Stack>
       <Stack className={classes.editorFooter} gap="xs">
-        <AutomaticDecisionNotice {...(archiving ? archiveDecisionRisks(archive) : undefined)} tags={kind === 'tag' && tagging.overwrite} />
-        {kind === 'cleanup_scan' && cleanup.autoClean.length > 0 ? <AutomaticCleanupNotice categories={cleanup.autoClean} /> : null}
-        {archiving && showErrors && !archiveValid && !noArchiveBranches ? (
+        <AutomaticDecisionNotice {...(archive ? archiveDecisionRisks(archive) : undefined)} tags={tagging?.overwrite} />
+        {cleanup && cleanup.autoClean.length > 0 ? <AutomaticCleanupNotice categories={cleanup.autoClean} /> : null}
+        {archive && showErrors && !config && !noArchiveBranches ? (
           <Alert color="red" role="alert">{t('musicArchive.invalidOptions')}</Alert>
         ) : null}
         {save.error ? <RuleEditorError error={save.error} reload={reload} original={original} replacesEdits /> : null}

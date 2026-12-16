@@ -1,7 +1,6 @@
 use anyhow::Result;
 
 use super::{Pool, Store};
-use crate::domain::admission::Scope;
 
 impl Store {
     /// A quick scan must wait for the receipt if a removal or replacement
@@ -79,7 +78,6 @@ impl Store {
                 tx.rollback().await?;
                 return Ok(false);
             }
-            close_merge_barriers!(&mut *tx, root, &Scope::deletion(paths));
             tx.commit().await?;
             Ok(true)
         })

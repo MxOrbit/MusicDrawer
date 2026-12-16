@@ -7,6 +7,7 @@ import { useApi } from '../../api/ApiProvider';
 import { ApiError } from '../../api/errors';
 import type { TaskRule } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
+import { AffectedRunsNotice, type AutomationNotice } from '../sources/AffectedRunsNotice';
 import { useDeleteRule, useRuleReferences, useRules } from './queries';
 import { RuleEditor } from './RuleEditor';
 import { isStaleRuleError, RuleEditorError, type RuleReload } from './RuleEditorError';
@@ -22,7 +23,7 @@ export function RulesPanel() {
   const api = useApi();
   const rules = useRules();
   const [dialog, setDialog] = useState<Dialog | null>(null);
-  const [notice, setNotice] = useState<'saved' | 'deleted' | null>(null);
+  const [notice, setNotice] = useState<AutomationNotice | null>(null);
   const createButton = useRef<HTMLButtonElement>(null);
   const dialogTrigger = useRef<HTMLButtonElement>(null);
   const reload = useMutation({
@@ -47,9 +48,9 @@ export function RulesPanel() {
     setDialog(next);
   }
 
-  function finish(result: 'saved' | 'deleted') {
+  function finish(result: 'saved' | 'deleted', affectedRuns: string[]) {
     if (result === 'deleted') dialogTrigger.current = createButton.current;
-    setNotice(result);
+    setNotice({ message: `rules.${result}`, affectedRuns });
     setDialog(null);
   }
 
@@ -63,11 +64,7 @@ export function RulesPanel() {
           {t('rules.create')}
         </Button>
       </Group>
-      {notice ? (
-        <Alert color="teal" role="status" withCloseButton closeButtonLabel={t('rules.dismiss')} onClose={() => setNotice(null)}>
-          {t(`rules.${notice}`)}
-        </Alert>
-      ) : null}
+      {notice ? <AffectedRunsNotice notice={notice} onClose={() => setNotice(null)} /> : null}
       {rules.isPending ? <Group justify="center"><Loader size="sm" role="status" aria-label={t('rules.title')} /></Group> : null}
       {rules.isError ? (
         <Alert color="red" role="alert">
@@ -104,9 +101,9 @@ export function RulesPanel() {
         </ul>
       ) : null}
       {dialog?.action === 'delete' ? (
-        <DeleteRuleDialog key={versionKey} rule={dialog.rule} reload={reload} onClose={() => setDialog(null)} onDeleted={() => finish('deleted')} />
+        <DeleteRuleDialog key={versionKey} rule={dialog.rule} reload={reload} onClose={() => setDialog(null)} onDeleted={(runs) => finish('deleted', runs)} />
       ) : dialog ? (
-        <RuleEditor key={versionKey} original={original} reload={reload} onClose={() => setDialog(null)} onSaved={() => finish('saved')} />
+        <RuleEditor key={versionKey} original={original} reload={reload} onClose={() => setDialog(null)} onSaved={(runs) => finish('saved', runs)} />
       ) : null}
     </Stack>
   );
@@ -116,7 +113,7 @@ function DeleteRuleDialog({ rule, reload, onClose, onDeleted }: {
   rule: TaskRule;
   reload: RuleReload;
   onClose: () => void;
-  onDeleted: () => void;
+  onDeleted: (affectedRuns: string[]) => void;
 }) {
   const { t } = useTranslation();
   const format = useFormatters();
@@ -131,7 +128,7 @@ function DeleteRuleDialog({ rule, reload, onClose, onDeleted }: {
   function confirm() {
     if (blocked) return;
     remove.mutate(rule, {
-      onSuccess: onDeleted,
+      onSuccess: ({ affected_runs }) => onDeleted(affected_runs),
       onError: (error) => {
         if (error instanceof ApiError && error.code === 'rule_in_use') void references.refetch({ cancelRefetch: false });
       },
@@ -148,7 +145,7 @@ function DeleteRuleDialog({ rule, reload, onClose, onDeleted }: {
           <Text size="xs" c="var(--md-ink-muted)">{t(`jobKind.${rule.config.kind}`)} · {t('rules.version', { version: format.number(rule.version) })}</Text>
         </div>
         {inUse && !wasInUse ? <Alert color="yellow" role="alert">{t('rules.inUse')}</Alert> : null}
-        <RuleReferences query={references} />
+        <RuleReferences query={references} onNavigate={onClose} />
         {remove.error ? <RuleEditorError error={remove.error} reload={reload} original={rule} /> : null}
         <Group justify="flex-end" gap="xs">
           <Button variant="default" data-autofocus disabled={busy} onClick={onClose}>{t('controls.cancel')}</Button>

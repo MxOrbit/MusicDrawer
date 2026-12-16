@@ -1,0 +1,468 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use anyhow::{Context, Result, ensure};
+
+use super::super::{
+    Pool, Store, enum_value,
+    task_rules::{RuleConflict, check_rule_directories, lock_task_rule, task_rule_kind_name},
+    workflows::write_workflow,
+};
+use crate::domain::{
+    jobs::{Job, JobKind, WorkflowStep},
+    sources::{
+        AutomationPlan, JobOrigin, PlanResult, PlanTrigger, Source, SourceConfig, StepTask, Trigger,
+    },
+};
+
+// Root, source, then rule rows in ID order. Rule writers never take a root
+// or source lock. The queue lock is only needed to publish jobs.
+macro_rules! source_for_update {
+    ($conn:expr, $pg:expr, $source:expr) => {{
+        let query = if $pg {
+            "SELECT config FROM sources WHERE id = $1 AND root_key = $2 AND revision = $3 FOR UPDATE"
+        } else {
+            "SELECT config FROM sources WHERE id = $1 AND root_key = $2 AND revision = $3"
+        };
+        let config: Option<String> = sqlx::query_scalar(query)
+            .bind(&$source.id)
+            .bind(&$source.root_key)
+            .bind($source.revision)
+            .fetch_optional($conn)
+            .await?;
+        config.as_deref().map(serde_json::from_str::<SourceConfig>).transpose()?
+    }};
+}
+
+#[derive(Clone, Copy)]
+struct Reference<'a> {
+    plan: &'a str,
+    step: &'a str,
+    rule: &'a str,
+    kind: JobKind,
+}
+
+fn references(config: &SourceConfig) -> Vec<Reference<'_>> {
+    config
+        .plans
+        .iter()
+        .flat_map(|plan| {
+            plan.steps.iter().filter_map(|step| match &step.task {
+                StepTask::Rule { rule_id, task_kind } => Some(Reference {
+                    plan: &plan.id,
+                    step: &step.id,
+                    rule: rule_id,
+                    kind: *task_kind,
+                }),
+                _ => None,
+            })
+        })
+        .collect()
+}
+
+macro_rules! sync_rule_references {
+    ($conn:expr, $pg:expr, $source:expr, $old:expr) => {{
+        let source = $source;
+        let before = $old.map(references).unwrap_or_default();
+        let after = references(&source.config);
+        let referenced_ids: BTreeSet<_> = before.iter().chain(&after).map(|reference| reference.rule).collect();
+        let mut rules = BTreeMap::new();
+        for id in referenced_ids {
+            if let Some(rule) = lock_task_rule!($conn, $pg, id) {
+                rules.insert(id, rule);
+            }
+        }
+        for reference in &after {
+            let (_, kind, config) = rules.get(reference.rule).ok_or(RuleConflict)?;
+            if kind != task_rule_kind_name(reference.kind) {
+                return Err(RuleConflict.into());
+            }
+            if reference.kind == JobKind::ArchiveMusic {
+                check_rule_directories(
+                    &serde_json::from_str(config)?,
+                    [source.config.directory.as_str()],
+                )?;
+            }
+        }
+        if !before.is_empty() {
+            sqlx::query("DELETE FROM task_rule_references WHERE source_id = $1")
+                .bind(&source.id)
+                .execute($conn)
+                .await?;
+        }
+        for reference in after {
+            sqlx::query(
+                "INSERT INTO task_rule_references (source_id, directory, plan_id, step_id, rule_id, kind)
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+            )
+            .bind(&source.id)
+            .bind(&source.config.directory)
+            .bind(reference.plan)
+            .bind(reference.step)
+            .bind(reference.rule)
+            .bind(task_rule_kind_name(reference.kind))
+            .execute($conn)
+            .await?;
+        }
+    }};
+}
+
+macro_rules! active_source_runs {
+    ($conn:expr, $source:expr) => {
+        sqlx::query_as::<_, (String, String, String)>(
+            "SELECT r.job_id, r.plan_id, r.trigger_id FROM source_runs r JOIN jobs j ON j.id = r.job_id
+             WHERE r.source_id = $1 AND r.job_id = r.run_id
+               AND j.status IN ('queued', 'running')
+             ORDER BY r.job_id",
+        )
+        .bind($source)
+        .fetch_all($conn)
+        .await?
+    };
+}
+
+// Trigger edits affect just their own runs. Changes to the common ordered
+// steps or to the plan or folder settings affect all underlying triggers.
+fn affects_run(old: &SourceConfig, new: &SourceConfig, plan_id: &str, trigger_id: &str) -> bool {
+    let Some(before) = old.plans.iter().find(|plan| plan.id == plan_id) else {
+        return false;
+    };
+    let Some(trigger) = before
+        .triggers
+        .iter()
+        .find(|trigger| trigger.id == trigger_id)
+    else {
+        return false;
+    };
+    if old.enabled != new.enabled
+        || old.grace_seconds != new.grace_seconds
+        || old.ignore != new.ignore
+    {
+        return true;
+    }
+    let Some(after) = new.plans.iter().find(|plan| plan.id == plan_id) else {
+        return true;
+    };
+    before.name != after.name
+        || before.enabled != after.enabled
+        || before.steps != after.steps
+        || Some(trigger)
+            != after
+                .triggers
+                .iter()
+                .find(|trigger| trigger.id == trigger_id)
+}
+
+macro_rules! remove_retired_progress {
+    ($conn:expr, $source:expr, $old:expr) => {{
+        let source = $source;
+        for plan in &$old.plans {
+            let next = source.config.plans.iter().find(|next| next.id == plan.id);
+            for step in &plan.steps {
+                if next.is_none_or(|next| !next.steps.iter().any(|next| next.id == step.id)) {
+                    sqlx::query("DELETE FROM source_step_seen WHERE source_id = $1 AND plan_id = $2 AND step_id = $3")
+                        .bind(&source.id)
+                        .bind(&plan.id)
+                        .bind(&step.id)
+                        .execute($conn)
+                        .await?;
+                }
+            }
+            for trigger in &plan.triggers {
+                if next.is_none_or(|next| !next.triggers.iter().any(|next| next.id == trigger.id)) {
+                    sqlx::query(
+                        "DELETE FROM source_trigger_ticks WHERE source_id = $1 AND plan_id = $2 AND trigger_id = $3",
+                    )
+                    .bind(&source.id)
+                    .bind(&plan.id)
+                    .bind(&trigger.id)
+                    .execute($conn)
+                    .await?;
+                }
+            }
+        }
+    }};
+}
+
+macro_rules! record_run {
+    ($conn:expr, $run:expr, $job:expr) => {{
+        let job = $job;
+        let origin = job
+            .origin
+            .as_ref()
+            .context("missing automation job origin")?;
+        sqlx::query(
+            "INSERT INTO source_runs (job_id, run_id, source_id, plan_id, trigger_id, step_id,
+                rule_id, rule_version, mode) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+        )
+        .bind(&job.id)
+        .bind(&$run.id)
+        .bind(&origin.source_id)
+        .bind(&origin.plan_id)
+        .bind(&origin.trigger_id)
+        .bind(origin.step_id.as_deref())
+        .bind(origin.rule_id.as_deref())
+        .bind(origin.rule_version)
+        .bind(origin.mode.as_str())
+        .execute($conn)
+        .await?;
+    }};
+}
+
+fn resolved_rules<'a>(
+    plan: &AutomationPlan,
+    trigger: &PlanTrigger,
+    origin: &JobOrigin,
+    steps: &'a [WorkflowStep],
+) -> Result<BTreeMap<&'a str, (i64, JobKind)>> {
+    ensure!(plan.steps.len() == steps.len(), "incomplete automation run");
+    let mut rules = BTreeMap::new();
+    for (config, step) in plan.steps.iter().zip(steps) {
+        let job = &step.job;
+        let step_origin = job
+            .origin
+            .as_ref()
+            .context("missing automation step origin")?;
+        ensure!(
+            step.key == config.id
+                && step_origin.step_id.as_deref() == Some(config.id.as_str())
+                && step_origin.source_id == origin.source_id
+                && step_origin.plan_id == origin.plan_id
+                && step_origin.trigger_id == origin.trigger_id
+                && step_origin.trigger == origin.trigger
+                && step_origin.mode == trigger.mode(config)
+                && step_origin.mode.applicable(config.task.kind()),
+            "automation step does not match its plan"
+        );
+        let kind = match &config.task {
+            StepTask::Scan {} => JobKind::Scan,
+            StepTask::Inline { config } => config.kind(),
+            StepTask::Rule { rule_id, task_kind } => {
+                let (Some(id), Some(version)) =
+                    (step_origin.rule_id.as_deref(), step_origin.rule_version)
+                else {
+                    return Err(RuleConflict.into());
+                };
+                if id != rule_id || *task_kind != job.kind {
+                    return Err(RuleConflict.into());
+                }
+                if let Some(previous) = rules.insert(id, (version, *task_kind))
+                    && previous != (version, *task_kind)
+                {
+                    return Err(RuleConflict.into());
+                }
+                continue;
+            }
+        };
+        ensure!(
+            job.kind == kind && step_origin.rule_id.is_none() && step_origin.rule_version.is_none(),
+            "automation step does not match its task"
+        );
+    }
+    Ok(rules)
+}
+
+impl Store {
+    pub async fn create_folder_automation(&self, source: &Source) -> Result<bool> {
+        with_inventory_write!(&self.pool, tx, pg, &source.root_key, {
+            let inserted = sqlx::query(
+                "INSERT INTO sources (id, config, root_key, directory, revision)
+                 VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
+            )
+            .bind(&source.id)
+            .bind(serde_json::to_string(&source.config)?)
+            .bind(&source.root_key)
+            .bind(&source.config.directory)
+            .bind(source.revision)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+                == 1;
+            if inserted {
+                sync_rule_references!(&mut *tx, pg, source, None::<&SourceConfig>);
+            }
+            tx.commit().await?;
+            Ok(inserted)
+        })
+    }
+
+    /// Compare against the caller's old revision and return affected active run IDs.
+    pub async fn update_source(&self, source: &Source) -> Result<Option<Vec<String>>> {
+        let next = source
+            .revision
+            .checked_add(1)
+            .context("source revision overflow")?;
+        with_inventory_write!(&self.pool, tx, pg, &source.root_key, {
+            let Some(old) = source_for_update!(&mut *tx, pg, source) else {
+                tx.commit().await?;
+                return Ok(None);
+            };
+            if old.directory != source.config.directory {
+                tx.commit().await?;
+                return Ok(None);
+            }
+            sync_rule_references!(&mut *tx, pg, source, Some(&old));
+            remove_retired_progress!(&mut *tx, source, old);
+            sqlx::query("UPDATE sources SET config = $2, revision = $3 WHERE id = $1")
+                .bind(&source.id)
+                .bind(serde_json::to_string(&source.config)?)
+                .bind(next)
+                .execute(&mut *tx)
+                .await?;
+            let affected = active_source_runs!(&mut *tx, &source.id)
+                .into_iter()
+                .filter(|(_, plan, trigger)| affects_run(&old, &source.config, plan, trigger))
+                .map(|(id, _, _)| id)
+                .collect();
+            tx.commit().await?;
+            Ok(Some(affected))
+        })
+    }
+
+    pub async fn delete_source(&self, source: &Source) -> Result<Option<Vec<String>>> {
+        with_inventory_write!(&self.pool, tx, pg, &source.root_key, {
+            let Some(old) = source_for_update!(&mut *tx, pg, source) else {
+                tx.commit().await?;
+                return Ok(None);
+            };
+            for id in references(&old)
+                .into_iter()
+                .map(|reference| reference.rule)
+                .collect::<BTreeSet<_>>()
+            {
+                lock_task_rule!(&mut *tx, pg, id);
+            }
+            let affected = active_source_runs!(&mut *tx, &source.id)
+                .into_iter()
+                .map(|(id, _, _)| id)
+                .collect();
+            sqlx::query("DELETE FROM sources WHERE id = $1")
+                .bind(&source.id)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            Ok(Some(affected))
+        })
+    }
+
+    /// A false result means a stale or disabled source, or a tick already submitted.
+    pub async fn enqueue_plan(
+        &self,
+        source: &Source,
+        run: &Job,
+        steps: &[WorkflowStep],
+        tick: Option<i64>,
+    ) -> Result<bool> {
+        let origin = run
+            .origin
+            .as_ref()
+            .context("missing automation run origin")?;
+        ensure!(
+            origin.source_id == source.id
+                && (origin.trigger == Trigger::Schedule) == tick.is_some(),
+            "automation run origin does not match its submission"
+        );
+        match steps {
+            [] => anyhow::bail!("an automation run must have steps"),
+            [step] => ensure!(
+                run == &step.job,
+                "single-step automation must use its step as the run"
+            ),
+            _ => ensure!(
+                run.kind == JobKind::Workflow
+                    && origin.step_id.is_none()
+                    && origin.rule_id.is_none()
+                    && origin.rule_version.is_none(),
+                "multi-step automation requires a workflow run"
+            ),
+        }
+        with_inventory_write!(&self.pool, tx, pg, &source.root_key, {
+            let Some(config) = source_for_update!(&mut *tx, pg, source) else {
+                tx.commit().await?;
+                return Ok(false);
+            };
+            let plan = config
+                .plans
+                .iter()
+                .find(|plan| config.enabled && plan.enabled && plan.id == origin.plan_id);
+            let Some((plan, trigger)) = plan.and_then(|plan| {
+                plan.triggers
+                    .iter()
+                    .find(|trigger| trigger.enabled && trigger.id == origin.trigger_id)
+                    .map(|trigger| (plan, trigger))
+            }) else {
+                tx.commit().await?;
+                return Ok(false);
+            };
+            ensure!(
+                run.directory == config.directory
+                    && steps
+                        .iter()
+                        .all(|step| step.job.directory == config.directory),
+                "automation job directory does not match its source"
+            );
+            if let Some(due) = tick {
+                let tick = sqlx::query(
+                    "INSERT INTO source_trigger_ticks (source_id, plan_id, trigger_id, due)
+                     VALUES ($1, $2, $3, $4)
+                     ON CONFLICT (source_id, plan_id, trigger_id) DO UPDATE SET due = excluded.due
+                     WHERE source_trigger_ticks.due < excluded.due",
+                )
+                .bind(&source.id)
+                .bind(&origin.plan_id)
+                .bind(&origin.trigger_id)
+                .bind(due)
+                .execute(&mut *tx)
+                .await?;
+                if tick.rows_affected() == 0 {
+                    tx.commit().await?;
+                    return Ok(false);
+                }
+            }
+            for (id, (version, kind)) in resolved_rules(plan, trigger, origin, steps)? {
+                let current = lock_task_rule!(&mut *tx, pg, id);
+                if !current.is_some_and(|(saved_version, saved_kind, _)| {
+                    saved_version == version && saved_kind == task_rule_kind_name(kind)
+                }) {
+                    return Err(RuleConflict.into());
+                }
+            }
+            lock_queue!(&mut *tx);
+            write_workflow!(&mut *tx, pg, source.root_key.as_str(), run, steps);
+            if steps.len() > 1 {
+                record_run!(&mut *tx, run, run);
+            }
+            for step in steps {
+                record_run!(&mut *tx, run, &step.job);
+            }
+            tx.commit().await?;
+            Ok(true)
+        })
+    }
+
+    pub async fn latest_plan_runs(&self, source_id: &str) -> Result<Vec<PlanResult>> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let rows: Vec<(String, String, String)> = sqlx::query_as(
+                "SELECT plan_id, job_id, status FROM (
+                     SELECT r.plan_id, r.job_id, j.status,
+                            ROW_NUMBER() OVER (PARTITION BY r.plan_id ORDER BY j.created_at DESC, j.id DESC) AS rank
+                     FROM source_runs r JOIN jobs j ON j.id = r.job_id
+                     WHERE r.source_id = $1 AND r.job_id = r.run_id
+                 ) ranked WHERE rank = 1 ORDER BY plan_id",
+            )
+            .bind(source_id)
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            rows.into_iter()
+                .map(|(plan_id, job_id, status)| {
+                    Ok(PlanResult {
+                        plan_id,
+                        job_id,
+                        status: enum_value(&status)?,
+                    })
+                })
+                .collect()
+        })
+    }
+}

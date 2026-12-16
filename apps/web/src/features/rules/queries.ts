@@ -2,15 +2,15 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { TFunction } from 'i18next';
 import { useApi } from '../../api/ApiProvider';
 import { ApiError } from '../../api/errors';
-import type { RuleConfig, TaskRule } from '../../api/types';
+import type { AffectedRuns, RuleConfig, TaskRule } from '../../api/types';
 import { errorLabel } from '../jobs/labels';
 
-const key = ['rules'] as const;
+export const ruleKey = ['rules'] as const;
 
 export function useRules() {
   const api = useApi();
   return useQuery({
-    queryKey: key,
+    queryKey: ruleKey,
     queryFn: ({ signal }) => api.listRules(signal),
   });
 }
@@ -18,7 +18,7 @@ export function useRules() {
 export function useRuleReferences(id?: string) {
   const api = useApi();
   return useQuery({
-    queryKey: [...key, id, 'references'],
+    queryKey: [...ruleKey, id, 'references'],
     enabled: id !== undefined,
     queryFn: ({ signal }) => api.getRuleReferences(id!, signal),
   });
@@ -34,10 +34,15 @@ export function useSaveRule() {
   const api = useApi();
   const client = useQueryClient();
   return useMutation({
-    mutationFn: ({ name, config, original }: RuleDraft) => original
+    mutationFn: async ({ name, config, original }: RuleDraft): Promise<TaskRule & AffectedRuns> => original
       ? api.updateRule(original.id, { version: original.version, name, config })
-      : api.createRule({ name, config }),
-    onSettled: () => { void client.invalidateQueries({ queryKey: key }); },
+      : { ...await api.createRule({ name, config }), affected_runs: [] },
+    onSuccess: ({ affected_runs: _, ...rule }) => {
+      client.setQueryData<TaskRule[]>(ruleKey, (current) => current && (current.some(({ id }) => id === rule.id)
+        ? current.map((entry) => entry.id === rule.id && entry.version <= rule.version ? rule : entry)
+        : [...current, rule]));
+    },
+    onSettled: () => { void client.invalidateQueries({ queryKey: ruleKey }); },
   });
 }
 
@@ -46,7 +51,7 @@ export function useDeleteRule() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: (rule: TaskRule) => api.deleteRule(rule.id, rule.version),
-    onSettled: () => { void client.invalidateQueries({ queryKey: key }); },
+    onSettled: () => { void client.invalidateQueries({ queryKey: ruleKey }); },
   });
 }
 

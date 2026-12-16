@@ -275,10 +275,6 @@
   background: var(--mantine-color-blue-6);
 }
 
-.dot[data-status='waiting_for_writes'] {
-  background: var(--mantine-color-violet-6);
-}
-
 .dot[data-status='completed'] {
   background: var(--mantine-color-green-6);
 }
@@ -291,17 +287,6 @@
   background: var(--mantine-color-orange-6);
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .dot[data-status='waiting_for_writes'] {
-    animation: pulse 1.4s ease-in-out infinite;
-  }
-}
-
-@keyframes pulse {
-  50% {
-    opacity: 0.35;
-  }
-}
 
 .name {
   flex: 1;

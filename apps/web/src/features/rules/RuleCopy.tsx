@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../../api/ApiProvider';
 import type { RuleConfig, TaskRule } from '../../api/types';
+import { isRuleNameValid } from './form';
 import { ruleError, useRules, useSaveRule } from './queries';
 
 interface RuleCopyProps {
@@ -98,7 +99,7 @@ export function RuleCopy({ config, dirty, valid, disabled, onLoad, onLoading }: 
         {copy && <Button size="compact-xs" variant="subtle" color="gray" disabled={disabled || load.isPending}
           onClick={() => choose(null)}>{t('rules.reset')}</Button>}
       </Group>
-      {saving && <SaveCopy config={config} onClose={() => setSaving(false)} onSaved={(rule) => {
+      {saving && <SaveRuleCopy config={config} onClose={() => setSaving(false)} onSaved={(rule) => {
         setSaving(false);
         setSaved(rule.name);
       }} />}
@@ -112,31 +113,33 @@ export function RuleCopy({ config, dirty, valid, disabled, onLoad, onLoading }: 
   );
 }
 
-function SaveCopy({ config, onClose, onSaved }: {
+export function SaveRuleCopy({ config, onClose, onSaved, returnFocus = true }: {
   config: RuleConfig;
   onClose: () => void;
   onSaved: (rule: TaskRule) => void;
+  returnFocus?: boolean;
 }) {
   const { t } = useTranslation();
   const [name, setName] = useState('');
   const save = useSaveRule();
   const trimmed = name.trim();
+  const valid = isRuleNameValid(trimmed);
   return (
-    <Modal opened onClose={() => { if (!save.isPending) onClose(); }} title={t('rules.saveAs')} centered
+    <Modal opened onClose={() => { if (!save.isPending) onClose(); }} title={t('rules.saveAs')} centered returnFocus={returnFocus}
       closeButtonProps={{ 'aria-label': t('controls.closeDialog'), disabled: save.isPending }}>
       <form onSubmit={(event) => {
         event.stopPropagation();
         event.preventDefault();
-        if (trimmed && !save.isPending) save.mutate({ name: trimmed, config }, { onSuccess: onSaved });
+        if (valid && !save.isPending) save.mutate({ name: trimmed, config }, { onSuccess: onSaved });
       }}>
         <Stack gap="sm">
           <Text size="sm">{t('rules.saveHint')}</Text>
           <TextInput data-autofocus label={t('rules.name')} value={name} disabled={save.isPending}
-            onChange={(event) => setName(event.currentTarget.value)} maxLength={128} required />
+            onChange={(event) => setName(event.currentTarget.value)} error={trimmed && !valid ? t('rules.nameInvalid') : undefined} required />
           {save.isError && <Alert color="red" role="alert">{ruleError(t, save.error)}</Alert>}
           <Group justify="flex-end">
             <Button variant="default" disabled={save.isPending} onClick={onClose}>{t('controls.cancel')}</Button>
-            <Button type="submit" disabled={!trimmed} loading={save.isPending}>{t('rules.save')}</Button>
+            <Button type="submit" disabled={!valid} loading={save.isPending}>{t('rules.save')}</Button>
           </Group>
         </Stack>
       </form>

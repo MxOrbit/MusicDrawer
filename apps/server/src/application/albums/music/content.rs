@@ -55,13 +55,19 @@ impl Observed {
         path: &str,
         identity: &FileIdentity,
         stamp: &FileObservation,
+        ignored: impl Fn(&str) -> bool,
     ) -> Result<Self> {
         ensure!(
             discovery::observe_file(root, path, identity)? == *stamp,
             ReadChanged
         );
         let mut native = native::read(root, path, identity)?;
-        let (sidecars, protected) = lyric_files::observe(root, path)?;
+        let (mut sidecars, mut protected) = lyric_files::observe(root, path)?;
+        sidecars.retain(|lyric| {
+            let excluded = ignored(&lyric.path);
+            protected |= excluded;
+            !excluded
+        });
         let proof = FrozenInput::capture(root, path, identity, stamp, &sidecars)?;
         let mut evidence = Vec::new();
         let mut lyrics = Vec::new();
@@ -400,9 +406,10 @@ impl Plan {
         path: &str,
         identity: &FileIdentity,
         relocated: BTreeMap<String, String>,
+        ignored: &impl Fn(&str) -> bool,
     ) -> Result<Work> {
         self.verify_inputs_at(root, &relocated)?;
-        self.begin_output(root, path, identity, None, relocated)
+        self.begin_output(root, path, identity, None, relocated, ignored)
     }
 
     pub(in crate::application::albums) fn begin_copy(
@@ -411,9 +418,10 @@ impl Plan {
         path: &str,
         identity: &FileIdentity,
         copy: &CopyProof,
+        ignored: &impl Fn(&str) -> bool,
     ) -> Result<Work> {
         self.verify_inputs(root)?;
-        self.begin_output(root, path, identity, Some(copy), BTreeMap::new())
+        self.begin_output(root, path, identity, Some(copy), BTreeMap::new(), ignored)
     }
 
     fn begin_output(
@@ -423,6 +431,7 @@ impl Plan {
         identity: &FileIdentity,
         copied: Option<&CopyProof>,
         relocated: BTreeMap<String, String>,
+        ignored: &impl Fn(&str) -> bool,
     ) -> Result<Work> {
         let copy = self.output == ArchiveOutput::Copy;
         ensure!(
@@ -445,10 +454,21 @@ impl Plan {
                 ReadChanged
             );
         }
-        let (directory, _) = open_parent(root, path)?;
+        let (directory, audio) = open_parent(root, path)?;
+        let parent = Path::new(path)
+            .parent()
+            .context("Missing archive output directory")?;
         let mut sidecars = Vec::with_capacity(self.sidecars.len());
         let mut targets = BTreeSet::new();
         for sidecar in &self.sidecars {
+            let name = format!(
+                "{}{}",
+                crate::domain::music_unit::stem(audio),
+                sidecar.suffix
+            );
+            if ignored(&parent.join(name).to_string_lossy()) {
+                continue;
+            }
             ensure!(
                 targets.insert(sidecar.suffix.to_lowercase()),
                 "selected lyrics share an archive filename"

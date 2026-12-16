@@ -1,171 +1,110 @@
 import { describe, expect, it } from 'vitest';
-import type { Catalog } from '../../api/refinement';
-import type { AlbumRule, SourceAction } from '../../api/types';
+import type { AutomationPlan, Schedule } from '../../api/types';
 import { makeSource } from '../../test/fakeApi';
 import { defaultTaggingOptions } from '../tagging/options';
-import {
-  createSourceForm,
-  getSourceFormErrors,
-  needsSourceList,
-  sourceToForm,
-  toSourceConfig,
-} from './form';
+import { clearUnusedTargetExtras, hasPlanDraftChanges, moveStep, newStep, newTrigger, pauseReason, planConfig, planDraft, withoutStep } from './form';
+import { changeScheduleKind, newSchedule, scheduleDraft, toSchedule } from './scheduleForm';
 import { folderScope } from './scope';
 
-const tagging = defaultTaggingOptions(['musicbrainz', 'discogs']);
-const schedules = [{ time: '04:30', timezone: 'Asia/Shanghai' }, { time: '14:00', timezone: 'UTC' }];
+const timezone = 'Europe/Berlin';
+const schedules: Schedule[] = [
+  { kind: 'interval', timezone, minutes: 60, anchor_ms: 0 },
+  { kind: 'hourly', timezone, minute: 0 },
+  { kind: 'daily', timezone, time: '03:00' },
+  { kind: 'weekly', timezone, weekdays: [1, 3, 5], time: '02:00' },
+  { kind: 'monthly', timezone, day: 0, time: '21:15' },
+  { kind: 'cron', timezone, expression: '0 3 * * 1-5' },
+];
 
-describe('source form', () => {
-  it('starts at the music root without triggers and with a five-minute write grace period', () => {
-    const form = createSourceForm();
-    expect(Object.values(form.rules).every((rule) => rule.enabled)).toBe(true);
-    expect(toSourceConfig(form)).toEqual({
-      directory: '',
-      watch: false,
-      watch_quiet_seconds: 10,
-      grace_seconds: 300,
-      actions: [],
-    });
+describe('schedule form', () => {
+  it.each(schedules)('round-trips $kind scheduling in the saved time zone', (schedule) => {
+    expect(toSchedule(scheduleDraft(schedule))).toEqual(schedule);
   });
 
-  it('remembers disabled actions without requiring unused destinations or tag providers', () => {
-    const form = createSourceForm();
-    form.rules.archive_music = { ...form.rules.archive_music, enabled: false };
-    form.rules.tag = { ...form.rules.tag, enabled: false };
-    expect(getSourceFormErrors(form, tagging, [])).toEqual({ grace: false, quiet: false, actions: [] });
-    const config = toSourceConfig({ ...form, directory: 'Inbox' });
-    expect(config.actions).toEqual([]);
-    expect(config.disabled_unconfigured_actions).toEqual(['tag', 'archive_music']);
-    const reopened = sourceToForm(makeSource(config));
-    expect(reopened.rules.archive_music.enabled).toBe(false);
-    expect(reopened.rules.scan.enabled).toBe(true);
-    reopened.rules.tag = { ...reopened.rules.tag, enabled: true };
-    expect(toSourceConfig({ ...reopened, directory: 'Inbox' }).disabled_unconfigured_actions).toEqual(['archive_music']);
-  });
-
-  it('round-trips action options and separate schedules, including retained disabled rules', () => {
-    const actions: SourceAction[] = [
-      { kind: 'scan' },
-      { kind: 'tag', tagging: { ...tagging, catalogs: ['discogs', 'musicbrainz'], fields: ['lyrics', 'artwork'] } },
-      { kind: 'archive_music', archive_music: { mode: 'full', albums: null, tracks: { destination: 'Shelf', filename_template: '{title}', include_album_tracks: true } } },
-      { kind: 'find_duplicates', duplicates: { include_weak: true } },
-    ];
-    const source = makeSource({
-      directory: '',
-      watch: true,
-      watch_quiet_seconds: 25,
-      grace_seconds: 0,
-      actions: actions.map((action) => ({
-        action,
-        enabled: action.kind !== 'archive_music',
-        on_discovery: action.kind === 'tag' || action.kind === 'archive_music',
-        ...(action.kind === 'archive_music' ? {} : { scope: action.kind === 'tag' ? 'whole_directory' as const : 'incremental' as const }),
-        schedules: action.kind === 'tag' || action.kind === 'archive_music' ? schedules : [],
-      })),
-    });
-    const form = sourceToForm(source);
-    const config = toSourceConfig(form);
-    expect(config).toEqual(source.config);
-    expect(form.includeExisting).toBe(false);
-  });
-
-  it('uses the saved archive mode for schedules and manual runs independently of discovery and generic scope', () => {
-    const source = makeSource({ directory: 'Inbox', actions: [{
-      action: { kind: 'archive_music', archive_music: {
-        mode: 'scan', include_target_extras: true, albums: null, tracks: { destination: 'Inbox/Singles' },
-      } },
-      enabled: true, schedules, on_discovery: true, scope: 'whole_directory',
-    }] });
-    const form = sourceToForm(source);
-    expect(form.musicArchive).toMatchObject({ mode: 'scan', includeTargetExtras: true });
-    const rule = toSourceConfig(form).actions?.[0];
-    expect(rule).toMatchObject({
-      action: { archive_music: { mode: 'scan', include_target_extras: true } },
-      schedules, on_discovery: true,
-    });
-    expect(rule).not.toHaveProperty('scope');
-  });
-
-  it('keeps lookup, mode and source order of an album rule through saving and reopening, and checks them', () => {
-    const available: Catalog[] = ['musicbrainz', 'discogs'];
-    for (const albums of [
-      { destination: 'Shelf', directory_template: '{album_artist}/{album}', lookup_release_date: true, prefer_cache: false, catalogs: ['discogs', 'musicbrainz'], match_mode: 'relaxed' },
-      { destination: 'Shelf', directory_template: '{album} ({date}) - {album_artist}', lookup_release_date: false },
-    ] satisfies AlbumRule[]) {
-      const rule = {
-        action: { kind: 'archive_music' as const, archive_music: { mode: 'full' as const, albums } },
-        enabled: true, schedules: [], on_discovery: false,
-      };
-      const source = makeSource({ directory: 'Inbox', actions: [rule] });
-      expect(toSourceConfig(sourceToForm(source), tagging, available)).toEqual(source.config);
-    }
-
-    const form = createSourceForm();
-    form.rules.archive_music = { ...form.rules.archive_music, editedOptions: true };
-    expect(toSourceConfig({ ...form, directory: 'Inbox' }, tagging, available).actions?.[0]?.action).toMatchObject({
-      archive_music: { albums: { lookup_release_date: true, catalogs: ['musicbrainz', 'discogs'] } },
-    });
-    expect(needsSourceList(form)).toBe(true);
-    const errors = (albums: Partial<typeof form.musicArchive.albums>) =>
-      getSourceFormErrors({ ...form, musicArchive: { ...form.musicArchive, albums: { ...form.musicArchive.albums, ...albums } } }, tagging, ['musicbrainz']).actions;
-    expect([errors({}), errors({ catalogs: [] }), errors({ catalogs: ['kugou'] }), errors({ lookup: false, catalogs: [] })])
-      .toEqual([[], ['archive_music'], ['archive_music'], []]);
-  });
-
-  it('persists a rule and its independent defaults for a one-time tagging request without enabling automation', () => {
-    const form = { ...createSourceForm(), directory: 'Inbox', includeExisting: true };
-    expect(toSourceConfig(form, tagging)).toEqual({
-      directory: 'Inbox',
-      watch: false,
-      watch_quiet_seconds: 10,
-      grace_seconds: 300,
-      actions: [{ action: { kind: 'tag', tagging }, enabled: true, on_discovery: false, scope: 'incremental', schedules: [] }],
-    });
-  });
-
-  it('checks the watch quiet period only while watching and saves it with the folder', () => {
-    const form = { ...createSourceForm(), directory: 'Inbox' };
-    form.watchQuietSeconds = '';
-    expect(getSourceFormErrors(form, tagging, []).quiet).toBe(false);
-
-    form.watch = true;
-    expect(getSourceFormErrors(form, tagging, []).quiet).toBe(true);
-    expect(() => toSourceConfig(form)).toThrow('Invalid watch quiet period');
-    form.watchQuietSeconds = 0;
-    expect(getSourceFormErrors(form, tagging, []).quiet).toBe(true);
-
-    form.watchQuietSeconds = 25;
-    expect(getSourceFormErrors(form, tagging, []).quiet).toBe(false);
-    expect(toSourceConfig(form)).toMatchObject({ watch: true, watch_quiet_seconds: 25 });
-  });
-
-  it('flags repeated schedule slots, invalid grace, incomplete actions and unavailable sources', () => {
-    const form = createSourceForm();
-    form.graceSeconds = '';
-    form.rules.scan = { ...form.rules.scan, schedules: schedules.map(({ time }, id) => ({ id, time, timezone: '' })) };
-    form.rules.tag = { ...form.rules.tag, onDiscovery: true };
-    form.rules.archive_music = { ...form.rules.archive_music, onDiscovery: true };
-    form.musicArchive.tracks = { ...form.musicArchive.tracks, layout: 'custom', customFolder: '' };
-
-    expect(getSourceFormErrors(form, tagging, ['musicbrainz'])).toEqual({
-      grace: true,
-      quiet: false,
-      actions: ['scan', 'tag', 'archive_music'],
-    });
+  it('retains the time zone across period changes and rejects incomplete fields', () => {
+    const daily = newSchedule('daily', timezone);
+    expect(toSchedule(changeScheduleKind(daily, 'hourly'))).toEqual({ kind: 'hourly', timezone, minute: 0 });
+    expect(toSchedule({ ...daily, time: '24:00' })).toBeNull();
+    expect(toSchedule({ ...daily, kind: 'weekly', weekdays: [] })).toBeNull();
+    expect(toSchedule({ ...daily, kind: 'interval', numericValue: 0 })).toBeNull();
+    expect(toSchedule({ ...daily, kind: 'cron', expression: '0 0 3 * * *' })).toBeNull();
   });
 });
 
-describe('folder scope', () => {
-  const root = makeSource({ directory: '' }, 'root');
-  const parent = makeSource({ directory: 'Music' }, 'parent');
-  const child = makeSource({ directory: 'Music/Jazz' }, 'child');
-  const grandchild = makeSource({ directory: 'Music/Jazz/Live' }, 'grandchild');
-  const unrelated = makeSource({ directory: 'Music Boxes' }, 'unrelated');
-  const sources = [grandchild, unrelated, root, child, parent];
+describe('plan form', () => {
+  const initial: AutomationPlan = {
+    id: 'nightly', name: 'Nightly', enabled: true,
+    steps: [
+      { id: 'strict', task: { kind: 'inline', config: { kind: 'tag', tagging: defaultTaggingOptions() } }, mode: 'incremental' },
+      { id: 'relaxed', task: { kind: 'rule', rule_id: 'loose', task_kind: 'tag' }, mode: 'whole_directory' },
+    ],
+    triggers: [{ id: 'weekly', enabled: true, schedule: schedules[3]!, overrides: [{ step_id: 'relaxed', mode: 'imported' }] }],
+  };
 
-  it('uses the closest fixed configuration and does not match similar string prefixes', () => {
-    expect(folderScope('Music/Jazz/Live', sources)).toEqual({ parent: child, children: [] });
-    expect(folderScope('Music', sources)).toEqual({ parent: root, children: [child, grandchild] });
-    expect(folderScope('Music Boxes', sources)).toEqual({ parent: root, children: [] });
+  it('allows steps of the same kind and keys overrides by step ID through reordering and removal', () => {
+    const draft = planDraft(initial);
+    const reversed = { ...draft, steps: moveStep(draft.steps, 1, 0) };
+    const config = planConfig(reversed, undefined, 'Inbox');
+    expect(config?.steps.map(({ id }) => id)).toEqual(['relaxed', 'strict']);
+    expect(config?.triggers?.[0]?.overrides).toEqual(initial.triggers?.[0]?.overrides);
+    expect(planConfig(withoutStep(reversed, 'relaxed'), undefined, 'Inbox')?.triggers?.[0]?.overrides).toEqual([]);
   });
+
+  it('sets valid task-specific modes and stable IDs for a new single-step plan', () => {
+    const draft = planDraft();
+    const plan = planConfig({ ...draft, name: '  Scan overnight  ', triggers: [newTrigger()] }, undefined, '');
+    expect(plan).toMatchObject({ name: 'Scan overnight', enabled: true, steps: [{ task: { kind: 'scan' }, mode: 'whole_directory' }] });
+    for (const id of [plan?.id, plan?.steps[0]?.id, plan?.triggers?.[0]?.id]) expect(id).toMatch(/^[a-zA-Z0-9_-]+$/);
+    expect(newStep('tag').mode).toBe('incremental');
+    expect(newStep('archive_music').mode).toBe('database');
+    expect(newStep('cleanup_scan').mode).toBe('whole_directory');
+  });
+
+  it('detects edits to the whole plan, including incomplete schedule drafts', () => {
+    const saved = planDraft(initial);
+    const trigger = saved.triggers[0]!;
+    expect(hasPlanDraftChanges(planDraft(initial), saved)).toBe(false);
+    expect(hasPlanDraftChanges({ ...saved, name: 'Another plan' }, saved)).toBe(true);
+    expect(hasPlanDraftChanges({ ...saved, enabled: false }, saved)).toBe(true);
+    expect(hasPlanDraftChanges({ ...saved, steps: moveStep(saved.steps, 0, 1) }, saved)).toBe(true);
+    expect(hasPlanDraftChanges({ ...saved, triggers: [...saved.triggers, newTrigger()] }, saved)).toBe(true);
+    expect(hasPlanDraftChanges({ ...saved, triggers: [] }, saved)).toBe(true);
+    expect(hasPlanDraftChanges({ ...saved, triggers: [{ ...trigger, overrides: [] }] }, saved)).toBe(true);
+    expect(hasPlanDraftChanges({ ...saved, triggers: [{ ...trigger, schedule: { ...trigger.schedule, weekdays: [] } }] }, saved)).toBe(true);
+    const [step, ...remaining] = saved.steps;
+    if (step?.task.kind !== 'inline') throw new Error('Expected an independent tagging step');
+    expect(hasPlanDraftChanges({ ...saved, steps: [{ ...step, task: { kind: 'inline', form: step.task.form } }, ...remaining] }, saved)).toBe(false);
+  });
+
+  it('preserves independently paused settings and reports the outermost pause', () => {
+    expect(pauseReason(false, false, false)).toBe('directory');
+    expect(pauseReason(true, false, false)).toBe('plan');
+    expect(pauseReason(true, true, false)).toBe('trigger');
+  });
+
+  it('serializes extras for a database step with a scan override and clears them when no scan remains', () => {
+    const archive = {
+      id: 'archive', mode: 'database', include_target_extras: true,
+      task: { kind: 'inline', config: { kind: 'archive_music', archive_music: { tracks: { destination: 'Library' } } } },
+    } as const;
+    const saved = planDraft({ ...initial, steps: [archive], triggers: [{
+      id: 'scan', enabled: false, schedule: schedules[2]!, overrides: [{ step_id: archive.id, mode: 'scan' }],
+    }] });
+    expect(saved.steps[0]?.include_target_extras).toBe(true);
+    expect(planConfig(saved, undefined, 'Inbox')?.steps[0]).toMatchObject({ mode: 'database', include_target_extras: true });
+
+    const noScan = { ...saved, triggers: [] };
+    expect(clearUnusedTargetExtras(noScan).steps[0]?.include_target_extras).toBe(false);
+    expect(planConfig(noScan, undefined, 'Inbox')?.steps[0]?.include_target_extras).toBe(false);
+    const defaultScan = clearUnusedTargetExtras({ ...noScan, steps: saved.steps.map((step) => ({ ...step, mode: 'scan' })) });
+    expect(planConfig(defaultScan, undefined, 'Inbox')?.steps[0]?.include_target_extras).toBe(true);
+  });
+});
+
+it('shows the closest managed parent and separates descendant folders by path component', () => {
+  const root = makeSource({ directory: '' }, 'root');
+  const parent = makeSource({ directory: 'Inbox' }, 'inbox');
+  const child = makeSource({ directory: 'Inbox/Jazz/Night' }, 'night');
+  const sibling = makeSource({ directory: 'Inbox/Jazz Live' }, 'sibling');
+  expect(folderScope('Inbox/Jazz', [root, parent, child, sibling])).toEqual({ parent, children: [child] });
 });

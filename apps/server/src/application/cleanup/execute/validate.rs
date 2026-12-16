@@ -14,7 +14,7 @@ use crate::{
     application::{
         cleanup::{
             recovery::{RecoveryEvidence, is_private_staging_path},
-            scan::{self, CleanupDependency, LibraryMount, ScanProof},
+            scan::{self, CleanupDependency, IgnorePath, LibraryMount, ScanProof},
         },
         queue::check_cancelled,
     },
@@ -72,6 +72,7 @@ pub(super) struct Validation<'a> {
     pub root: &'a Path,
     pub evidence: &'a RecoveryEvidence,
     pub protected_dirs: &'a [PathBuf],
+    pub ignores: &'a IgnorePath,
     pub effects: &'a [Effect],
     pub workspace: Option<&'a str>,
     pub staged: Option<&'a str>,
@@ -291,12 +292,16 @@ impl Plan {
             root,
             evidence,
             protected_dirs,
+            ignores,
             effects,
             workspace,
             staged,
             check_locks,
             now,
         } = validation;
+        if let Some(path) = self.paths.iter().find(|path| ignores(path)) {
+            return Err(Rejected::new(Protected, path).into());
+        }
         let performed: BTreeSet<_> = effects.iter().map(|effect| effect.path.as_str()).collect();
         let present = |path: &str| {
             self.present_at_start.contains(path)
@@ -455,7 +460,7 @@ impl Plan {
                     .iter()
                     .all(|category| *category == OrphanLyrics))
         {
-            self.check_orphan(root, &self.paths[0], None, evidence)?;
+            self.check_orphan(root, &self.paths[0], None, evidence, ignores)?;
         }
         if self.direct
             && !self.library_delete
@@ -465,6 +470,7 @@ impl Plan {
                 root,
                 &self.paths[0],
                 evidence,
+                ignores.clone(),
                 workspace,
                 check_cancelled,
             )?
@@ -583,6 +589,7 @@ impl Plan {
         path: &str,
         staged: Option<&str>,
         evidence: &RecoveryEvidence,
+        ignores: &IgnorePath,
     ) -> Result<()> {
         if self.group.is_some()
             || !self.categories.contains(&OrphanLyrics)
@@ -626,7 +633,9 @@ impl Plan {
             }
             let owns = match FileType::from_raw_mode(stat.st_mode) {
                 FileType::RegularFile => true,
-                FileType::Symlink if !evidence.protects(rel) && valid_segment(candidate) => {
+                FileType::Symlink
+                    if !ignores(rel) && !evidence.protects(rel) && valid_segment(candidate) =>
+                {
                     scan::link_may_own_lyrics(root, rel, evidence.managed(root, rel))
                 }
                 FileType::Symlink => true,

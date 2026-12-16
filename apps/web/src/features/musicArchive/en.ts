@@ -14,8 +14,6 @@ export const musicArchive = {
   scopeTargets: 'Target folders: {{directories}}.',
   scopeExtras: 'Also organize other music in the target folders',
   automationRun: 'Run {{action}} now',
-  automationDiscoveryScope: 'Newly discovered files always use the Database scope.',
-  automationRunScope: 'Manual and scheduled runs use the {{mode}} scope.',
   albums: 'By album',
   tracks: 'By track',
   albumScope: 'Tracks with an album tag',

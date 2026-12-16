@@ -818,6 +818,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sources/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["preview_schedule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sources/{id}": {
         parameters: {
             query?: never;
@@ -834,23 +850,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/sources/{id}/backfill": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["backfill"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/sources/{id}/run/{kind}": {
+    "/api/sources/{id}/plans/{plan_id}/triggers/{trigger_id}/run": {
         parameters: {
             query?: never;
             header?: never;
@@ -860,22 +860,6 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["run"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/sources/{id}/scan": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["scan"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1063,6 +1047,13 @@ export interface components {
         };
         /** @enum {string} */
         AudioQualityReason: "decodable" | "lossless" | "bit_depth" | "sample_rate" | "bitrate" | "modified_time" | "valid_lyrics" | "stable_order";
+        AutomationPlan: {
+            enabled?: boolean;
+            id: string;
+            name: string;
+            steps: components["schemas"]["PlanStep"][];
+            triggers?: components["schemas"]["PlanTrigger"][];
+        };
         BrowseQuery: {
             album?: string | null;
             album_artist?: string | null;
@@ -1320,12 +1311,6 @@ export interface components {
             config: components["schemas"]["RuleConfig"];
             name: string;
         };
-        DailySchedule: {
-            /** @description Local wall time, in HH:MM. */
-            time: string;
-            /** @description IANA time zone. Defaults to UTC. */
-            timezone?: string;
-        };
         DeleteSelection: {
             paths: string[];
             token: string;
@@ -1496,16 +1481,10 @@ export interface components {
             status: components["schemas"]["JobStatus"];
             tagging?: components["schemas"]["TaggingOptions"];
             trigger: components["schemas"]["JobTrigger"];
-            /**
-             * Format: int64
-             * @description Number of automatic triggers represented by this run. Omitted for a single trigger.
-             */
-            trigger_count?: number;
             /** Format: int64 */
             unchanged: number;
             /** Format: int64 */
             updated: number;
-            watch_batch?: null | components["schemas"]["WatchBatch"];
         };
         JobAttempt: {
             /** Format: int64 */
@@ -1539,9 +1518,24 @@ export interface components {
         /** @enum {string} */
         JobKind: "scan" | "cleanup_scan" | "library_delete" | "find_duplicates" | "tag" | "refine" | "archive_music" | "workflow";
         JobOrigin: {
-            batch_id?: string | null;
+            excluded_directories: string[];
+            /** Format: int32 */
+            grace_seconds: number;
+            ignore: string[];
+            mode: components["schemas"]["StepMode"];
+            plan_id: string;
+            plan_name: string;
+            rule_id?: string | null;
+            rule_name?: string | null;
+            /** Format: int64 */
+            rule_version?: number | null;
+            schedule?: null | components["schemas"]["Schedule"];
             source_id: string;
+            step_id?: string | null;
+            /** Format: int64 */
+            tick?: number | null;
             trigger: components["schemas"]["Trigger"];
+            trigger_id: string;
         };
         /** @enum {string} */
         JobOutcome: "discovered" | "updated" | "moved" | "removed" | "replaced" | "unchanged" | "unreadable" | "skipped" | "failed" | "no_data" | "missing_tags";
@@ -1627,9 +1621,9 @@ export interface components {
             work_waiting: components["schemas"]["WorkWaiting"][];
         };
         /** @enum {string} */
-        JobStatus: "waiting_for_writes" | "queued" | "running" | "completed" | "partially_completed" | "partially_failed" | "failed" | "cancelled" | "interrupted";
+        JobStatus: "queued" | "running" | "completed" | "partially_completed" | "partially_failed" | "failed" | "cancelled" | "interrupted";
         /** @enum {string} */
-        JobTrigger: "manual" | "automatic" | "watch";
+        JobTrigger: "manual" | "automatic";
         LibraryAlbum: {
             artist?: string | null;
             /** @description Album directory relative to the music root. */
@@ -1707,6 +1701,10 @@ export interface components {
         };
         /** @enum {string} */
         MetadataPreference: "target" | "source" | "online";
+        ModeOverride: {
+            mode: components["schemas"]["StepMode"];
+            step_id: string;
+        };
         MusicArchiveOptions: {
             albums?: null | components["schemas"]["AlbumRule"];
             include_target_extras?: boolean;
@@ -1716,6 +1714,23 @@ export interface components {
         };
         /** @enum {string} */
         OutputConflict: "skip" | "keep_both";
+        PlanResult: {
+            job_id: string;
+            plan_id: string;
+            status: components["schemas"]["JobStatus"];
+        };
+        PlanStep: {
+            id: string;
+            include_target_extras?: boolean;
+            mode: components["schemas"]["StepMode"];
+            task: components["schemas"]["StepTask"];
+        };
+        PlanTrigger: {
+            enabled?: boolean;
+            id: string;
+            overrides?: components["schemas"]["ModeOverride"][];
+            schedule: components["schemas"]["Schedule"];
+        };
         PreviewSelection: {
             paths: string[];
         };
@@ -1919,9 +1934,72 @@ export interface components {
             plan_id: string;
             step_id: string;
         };
+        RunImpact: {
+            affected_runs: string[];
+        };
+        SavedRule: components["schemas"]["TaskRule"] & {
+            affected_runs: string[];
+        };
+        SavedSource: components["schemas"]["Source"] & {
+            affected_runs: string[];
+        };
         ScanFileRequest: {
             /** @description Path of the music file relative to the configured music root. */
             path: string;
+        };
+        /** @description A recurring trigger with a saved IANA time zone. */
+        Schedule: {
+            /**
+             * Format: int64
+             * @description First tick in UTC epoch milliseconds.
+             */
+            anchor_ms: number;
+            /** @enum {string} */
+            kind: "interval";
+            /** Format: int32 */
+            minutes: number;
+            timezone: string;
+        } | {
+            /** @enum {string} */
+            kind: "hourly";
+            /** Format: int32 */
+            minute: number;
+            timezone: string;
+        } | {
+            /** @enum {string} */
+            kind: "daily";
+            /** @description Local time in HH:MM. */
+            time: string;
+            timezone: string;
+        } | {
+            /** @enum {string} */
+            kind: "weekly";
+            /** @description Local time in HH:MM. */
+            time: string;
+            timezone: string;
+            /** @description ISO weekdays from 1 (Monday) to 7 (Sunday). */
+            weekdays: number[];
+        } | {
+            /**
+             * Format: int32
+             * @description A day of the month, with 0 selecting the last day. Missing dates are skipped.
+             */
+            day: number;
+            /** @enum {string} */
+            kind: "monthly";
+            /** @description Local time in HH:MM. */
+            time: string;
+            timezone: string;
+        } | {
+            /** @description Minute, hour, day of month, month and weekday. */
+            expression: string;
+            /** @enum {string} */
+            kind: "cron";
+            timezone: string;
+        };
+        SchedulePreview: {
+            /** Format: int64 */
+            next_at: number;
         };
         /** @enum {string} */
         SearchKind: "album" | "track";
@@ -1952,39 +2030,13 @@ export interface components {
             /** Format: int64 */
             revision: number;
         };
-        SourceAction: {
-            /** @enum {string} */
-            kind: "scan";
-        } | {
-            /** @enum {string} */
-            kind: "tag";
-            tagging: components["schemas"]["TaggingOptions"];
-        } | {
-            archive_music: components["schemas"]["MusicArchiveOptions"];
-            /** @enum {string} */
-            kind: "archive_music";
-        } | {
-            duplicates: components["schemas"]["DuplicateOptions"];
-            /** @enum {string} */
-            kind: "find_duplicates";
-        };
         SourceConfig: {
-            actions?: components["schemas"]["SourceRule"][];
-            /** @description Directory relative to the library root. Empty selects the root. */
             directory: string;
-            /** @description Actions explicitly turned off before any options have been saved. Omitted when empty. */
-            disabled_unconfigured_actions?: components["schemas"]["JobKind"][];
-            /**
-             * Format: int32
-             * @default 300
-             */
-            grace_seconds: number;
-            watch?: boolean;
-            /**
-             * Format: int32
-             * @default 10
-             */
-            watch_quiet_seconds: number;
+            enabled?: boolean;
+            /** Format: int32 */
+            grace_seconds?: number;
+            ignore?: string[];
+            plans?: components["schemas"]["AutomationPlan"][];
         };
         SourceLookup: {
             catalog: components["schemas"]["Catalog"];
@@ -1999,16 +2051,6 @@ export interface components {
             reason?: string | null;
             usage?: components["schemas"]["SourceUsage"];
         };
-        SourceRule: {
-            action: components["schemas"]["SourceAction"];
-            /** @default true */
-            enabled: boolean;
-            on_discovery?: boolean;
-            schedules?: components["schemas"]["DailySchedule"][];
-            scope?: components["schemas"]["SourceScope"];
-        };
-        /** @enum {string} */
-        SourceScope: "incremental" | "whole_directory";
         /**
          * @description Activity attributed to a lookup, including attempts that fail. Using a
          *     known ID can lead to a hit, a joined request, or an independent refresh.
@@ -2023,6 +2065,9 @@ export interface components {
             /** Format: int32 */
             shared_requests: number;
         };
+        SourceView: components["schemas"]["Source"] & {
+            latest_runs: components["schemas"]["PlanResult"][];
+        };
         /** @description Cumulative across files. Several files may be in a stage simultaneously. */
         StageTimings: {
             /** Format: int64 */
@@ -2031,6 +2076,21 @@ export interface components {
             read_ms: number;
             /** Format: int64 */
             write_ms: number;
+        };
+        /** @enum {string} */
+        StepMode: "incremental" | "whole_directory" | "imported" | "full" | "database" | "scan";
+        StepTask: {
+            /** @enum {string} */
+            kind: "scan";
+        } | {
+            config: components["schemas"]["RuleConfig"];
+            /** @enum {string} */
+            kind: "inline";
+        } | {
+            /** @enum {string} */
+            kind: "rule";
+            rule_id: string;
+            task_kind: components["schemas"]["JobKind"];
         };
         /** @enum {string} */
         TagField: "title" | "artist" | "album" | "album_artist" | "date" | "track" | "disc" | "recording_id" | "release_id" | "lyrics" | "artwork";
@@ -2113,7 +2173,7 @@ export interface components {
             unit_selection?: components["schemas"]["UnitSelection"];
         };
         /** @enum {string} */
-        Trigger: "manual" | "watch" | "schedule" | "discovery";
+        Trigger: "manual" | "schedule";
         UnitSelection: {
             directory?: string | null;
             disposition?: components["schemas"]["LoserDisposition"];
@@ -2126,6 +2186,11 @@ export interface components {
             name: string;
             /** Format: int64 */
             version: number;
+        };
+        UpdateSource: {
+            config: components["schemas"]["SourceConfig"];
+            /** Format: int64 */
+            revision: number;
         };
         VersionedRelease: {
             release: components["schemas"]["ReleaseSummary"];
@@ -2153,20 +2218,6 @@ export interface components {
             sample_rate?: number | null;
             /** Format: int64 */
             size: number;
-        };
-        WatchBatch: {
-            /** Format: int64 */
-            file_count: number;
-            /**
-             * Format: int64
-             * @description Wall-clock time of the first observed change, in UTC epoch milliseconds.
-             */
-            first_event_at: number;
-            /**
-             * Format: int64
-             * @description Wall-clock time of the latest observed change, in UTC epoch milliseconds.
-             */
-            last_event_at: number;
         };
         /** @enum {string} */
         WorkWaitReason: "waiting_for_tags" | "write_grace" | "waiting_for_task" | "reconciling";
@@ -4229,7 +4280,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TaskRule"];
+                    "application/json": components["schemas"]["SavedRule"];
                 };
             };
             400: {
@@ -4279,6 +4330,14 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunImpact"];
+                };
+            };
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -4346,7 +4405,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Source"][];
+                    "application/json": components["schemas"]["SourceView"][];
                 };
             };
         };
@@ -4398,6 +4457,37 @@ export interface operations {
             };
         };
     };
+    preview_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Schedule"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SchedulePreview"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     update: {
         parameters: {
             query?: never;
@@ -4409,7 +4499,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SourceConfig"];
+                "application/json": components["schemas"]["UpdateSource"];
             };
         };
         responses: {
@@ -4418,7 +4508,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Source"];
+                    "application/json": components["schemas"]["SavedSource"];
                 };
             };
             400: {
@@ -4457,7 +4547,9 @@ export interface operations {
     };
     delete: {
         parameters: {
-            query?: never;
+            query: {
+                revision: number;
+            };
             header?: never;
             path: {
                 id: string;
@@ -4466,48 +4558,12 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Source deleted */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            404: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    backfill: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Job"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
+                    "application/json": components["schemas"]["RunImpact"];
                 };
             };
             404: {
@@ -4519,14 +4575,6 @@ export interface operations {
                 };
             };
             409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4538,64 +4586,14 @@ export interface operations {
     };
     run: {
         parameters: {
-            query?: never;
+            query: {
+                revision: number;
+            };
             header?: never;
             path: {
                 id: string;
-                kind: components["schemas"]["JobKind"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Job"];
-                };
-            };
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    scan: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
+                plan_id: string;
+                trigger_id: string;
             };
             cookie?: never;
         };

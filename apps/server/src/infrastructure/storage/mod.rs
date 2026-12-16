@@ -9,9 +9,7 @@ use std::collections::BTreeMap;
 
 use crate::domain::{
     diagnostics::{FileError, JobFileDetails},
-    jobs::{
-        ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, PreferenceUpdate, WatchBatch,
-    },
+    jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, PreferenceUpdate},
 };
 
 pub use admission::AdmissionEntry;
@@ -24,7 +22,7 @@ pub use source_cache::{SourceCacheEntry, SourceCacheKind};
 pub use source_links::SourceAlbumCandidate;
 pub(crate) use statistics::RequestOutcome;
 pub use statistics::Stage;
-pub use task_rules::{RuleConflict, RuleInUse};
+pub use task_rules::{RuleConflict, RuleDirectoryConflict, RuleInUse};
 
 #[derive(Clone)]
 pub struct Store {
@@ -203,25 +201,6 @@ macro_rules! next_queue_position {
     }};
 }
 
-macro_rules! close_merge_barriers {
-    ($conn:expr, $root:expr, $scope:expr) => {{
-        Box::pin($crate::infrastructure::storage::admission::close_merges(
-            $conn,
-            $root,
-            $crate::infrastructure::storage::admission::Barrier::Known($scope),
-        ))
-        .await?;
-    }};
-    ($conn:expr, $root:expr, $job:expr, $paths:expr, $relocated:expr) => {{
-        Box::pin($crate::infrastructure::storage::admission::close_merges(
-            $conn,
-            $root,
-            $crate::infrastructure::storage::admission::Barrier::Job($job, $paths, $relocated),
-        ))
-        .await?;
-    }};
-}
-
 macro_rules! insert_job {
     ($conn:expr, $job:expr, $root_key:expr) => {{
         let job = $job;
@@ -230,29 +209,20 @@ macro_rules! insert_job {
             "library deletion requires a confirmed cleanup plan"
         );
         let root: Option<&str> = $root_key;
-        insert_job_unchecked_barrier!($conn, job, root);
-        if let Some(root) = root {
-            let paths = job.selection.as_ref().map(|selection| match selection {
-                $crate::domain::jobs::TagSelection::Paths { paths } => paths.as_slice(),
-            });
-            close_merge_barriers!($conn, root, job, paths, Vec::new());
-        }
+        insert_queued_job!($conn, job, root);
     }};
 }
 
-macro_rules! insert_job_unchecked_barrier {
+macro_rules! insert_queued_job {
     ($conn:expr, $job:expr, $root_key:expr) => {{
         let job = $job;
         let position = next_queue_position!($conn);
         insert_job_record!($conn, job, $root_key);
-        sqlx::query(
-            "INSERT INTO queue_entries (job_id, position, trigger_count) VALUES ($1, $2, $3)",
-        )
-        .bind(&job.id)
-        .bind(position)
-        .bind(job.trigger_count)
-        .execute($conn)
-        .await?;
+        sqlx::query("INSERT INTO queue_entries (job_id, position) VALUES ($1, $2)")
+            .bind(&job.id)
+            .bind(position)
+            .execute($conn)
+            .await?;
     }};
 }
 
@@ -263,10 +233,8 @@ macro_rules! insert_job_record {
             "INSERT INTO jobs (
                 id, kind, directory, archive_music, created_at, status, reason, root_key,
                 tagging, selection, origin, duplicates,
-                trigger, watch_batch_id, watch_first_event_at, watch_last_event_at, watch_file_count,
-                selected_count, cleanup_scan
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-                       $16, $17, $18, $19)",
+                trigger, selected_count, cleanup_scan
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
         )
         .bind(&job.id)
         .bind($crate::infrastructure::storage::kind_name(job.kind))
@@ -292,20 +260,14 @@ macro_rules! insert_job_record {
         )
         .bind($crate::infrastructure::storage::trigger_name(job.trigger))
         .bind(
-            job.origin
-                .as_ref()
-                .and_then(|origin| origin.batch_id.as_deref()),
+            if job.kind == $crate::domain::jobs::JobKind::LibraryDelete {
+                job.selected_count
+            } else {
+                job.selection.as_ref().map(|selection| match selection {
+                    $crate::domain::jobs::TagSelection::Paths { paths } => paths.len() as i64,
+                })
+            },
         )
-        .bind(job.watch_batch.map(|batch| batch.first_event_at))
-        .bind(job.watch_batch.map(|batch| batch.last_event_at))
-        .bind(job.watch_batch.map_or(0, |batch| batch.file_count))
-        .bind(if job.kind == $crate::domain::jobs::JobKind::LibraryDelete {
-            job.selected_count
-        } else {
-            job.selection.as_ref().map(|selection| match selection {
-                $crate::domain::jobs::TagSelection::Paths { paths } => paths.len() as i64,
-            })
-        })
         .bind($crate::infrastructure::storage::encode_cleanup_scan(job)?)
         .execute($conn)
         .await?;
@@ -410,12 +372,10 @@ impl Store {
             let rows = sqlx::query(
                 "SELECT id, kind, directory, archive_music, cleanup_scan, tagging, origin,
                         duplicates, CAST(NULL AS TEXT) AS selection, selected_count, created_at, status, reason,
-                        updated, unchanged, skipped, failed, missing_tags, trigger, watch_first_event_at,
-                        watch_last_event_at, watch_file_count, revision, inputs_sealed,
-                        (SELECT trigger_count FROM queue_entries WHERE job_id = jobs.id) AS trigger_count,
+                        updated, unchanged, skipped, failed, missing_tags, trigger, revision, inputs_sealed,
                         (SELECT failure FROM job_failures WHERE job_id = jobs.id) AS failure
                  FROM jobs WHERE NOT EXISTS (SELECT 1 FROM workflow_steps s WHERE s.step_id = jobs.id)
-                 ORDER BY CASE WHEN status IN ('waiting_for_writes', 'queued', 'running') THEN 0 ELSE 1 END,
+                 ORDER BY CASE WHEN status IN ('queued', 'running') THEN 0 ELSE 1 END,
                                     created_at DESC, id DESC
                  LIMIT $1 OFFSET $2",
             ).bind(i64::from(limit)).bind(i64::from(offset)).fetch_all(&mut *tx).await?;
@@ -426,8 +386,7 @@ impl Store {
 
     pub async fn get(&self, id: &str) -> Result<Option<Job>> {
         self.read_job(
-            "SELECT *, (SELECT trigger_count FROM queue_entries WHERE job_id = jobs.id) AS trigger_count,
-                    (SELECT failure FROM job_failures WHERE job_id = jobs.id) AS failure
+            "SELECT *, (SELECT failure FROM job_failures WHERE job_id = jobs.id) AS failure
              FROM jobs WHERE id = $1",
             id,
         )
@@ -440,9 +399,7 @@ impl Store {
             "SELECT id, kind, directory, archive_music, cleanup_scan, tagging, origin, duplicates,
                     CAST(NULL AS TEXT) AS selection, selected_count,
                     created_at, status, reason, updated, unchanged, skipped, failed, missing_tags,
-                    trigger, watch_first_event_at, watch_last_event_at, watch_file_count,
-                    revision, inputs_sealed,
-                    (SELECT trigger_count FROM queue_entries WHERE job_id = jobs.id) AS trigger_count,
+                    trigger, revision, inputs_sealed,
                     (SELECT failure FROM job_failures WHERE job_id = jobs.id) AS failure
              FROM jobs WHERE id = $1",
             id,
@@ -872,7 +829,6 @@ fn kind_name(kind: JobKind) -> &'static str {
 
 fn status_name(status: JobStatus) -> &'static str {
     match status {
-        JobStatus::WaitingForWrites => "waiting_for_writes",
         JobStatus::Queued => "queued",
         JobStatus::Running => "running",
         JobStatus::Completed => "completed",
@@ -888,7 +844,6 @@ fn trigger_name(trigger: JobTrigger) -> &'static str {
     match trigger {
         JobTrigger::Manual => "manual",
         JobTrigger::Automatic => "automatic",
-        JobTrigger::Watch => "watch",
     }
 }
 
@@ -933,16 +888,6 @@ where
         kind
     };
     let status: JobStatus = enum_value(row.try_get("status")?)?;
-    let first: Option<i64> = row.try_get("watch_first_event_at")?;
-    let last: Option<i64> = row.try_get("watch_last_event_at")?;
-    let watch_batch = match (first, last) {
-        (Some(first_event_at), Some(last_event_at)) => Some(WatchBatch {
-            first_event_at,
-            last_event_at,
-            file_count: row.try_get("watch_file_count")?,
-        }),
-        _ => None,
-    };
     let sealed: bool = row.try_get("inputs_sealed")?;
     let tagging: Option<&str> = row.try_get("tagging")?;
     let selection: Option<&str> = row.try_get("selection")?;
@@ -964,8 +909,6 @@ where
         origin: origin.map(serde_json::from_str).transpose()?,
         duplicates: duplicates.map(serde_json::from_str).transpose()?,
         trigger: enum_value(row.try_get("trigger")?)?,
-        trigger_count: row.try_get::<Option<i64>, _>("trigger_count")?.unwrap_or(1),
-        watch_batch,
         progress: None,
         recovery: None,
         can_resume: sealed

@@ -374,7 +374,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
           || stale
           || (review.current && matching === 0),
       };
-  const active = job !== undefined && (job.status === 'queued' || job.status === 'running' || job.status === 'waiting_for_writes');
+  const active = job !== undefined && (job.status === 'queued' || job.status === 'running');
 
   return (
     <section className={classes.panel} aria-label={t('fileList.label')}>

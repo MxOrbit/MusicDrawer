@@ -32,8 +32,6 @@ import {
   type RefinementRequest,
   type SelectionReview,
   type Source,
-  type SourceAction,
-  type SourceActionKind,
   type SourceConfig,
   type TaggingPreferences,
   type TaskRule,
@@ -65,7 +63,6 @@ export function makeJob(overrides: Partial<Job> = {}): Job {
     duplicates: null,
     origin: null,
     trigger: 'manual',
-    watch_batch: null,
     can_resume: false,
     revision: 1,
     created_at: Date.UTC(2026, 11, 10, 8, 0, 0),
@@ -166,19 +163,10 @@ export function makeSource(config: Partial<SourceConfig> = {}, id = 'source-1'):
     revision: 1,
     config: {
       directory: config.directory ?? 'Inbox',
-      watch: config.watch ?? false,
-      watch_quiet_seconds: config.watch_quiet_seconds ?? 10,
+      enabled: config.enabled ?? true,
       grace_seconds: config.grace_seconds ?? 300,
-      ...(config.disabled_unconfigured_actions?.length && { disabled_unconfigured_actions: config.disabled_unconfigured_actions }),
-      actions: (config.actions ?? []).map((rule) => ({
-        action: rule.action.kind === 'tag'
-          ? { kind: 'tag', tagging: normalizeTagging(rule.action.tagging) }
-          : rule.action,
-        enabled: rule.enabled ?? true,
-        schedules: (rule.schedules ?? []).map(({ time, timezone }) => ({ time, timezone: timezone ?? 'UTC' })),
-        on_discovery: rule.on_discovery ?? false,
-        ...(rule.action.kind === 'archive_music' && rule.scope === undefined ? {} : { scope: rule.scope ?? 'incremental' }),
-      })),
+      ignore: config.ignore ?? [],
+      plans: config.plans ?? [],
     },
   };
 }
@@ -242,7 +230,6 @@ export interface FakeApiState {
   /** Files for the viewer, keyed by file ID or by path. */
   viewerFiles?: Record<string, ViewerFile>;
   sources?: Source[];
-  backfillFailure?: Error;
   /** Fails the next resume once with this error. */
   resumeFailure?: Error;
   /** Duplicate groups per job id. */
@@ -336,10 +323,11 @@ export function createFakeApi(state: FakeApiState) {
   const outcomeRequests: string[] = [];
   const detailRequests: DetailRequest[] = [];
   const sourceRequests: {
-    method: 'create' | 'update' | 'delete' | 'scan' | 'backfill' | 'run';
+    method: 'create' | 'update' | 'delete' | 'run';
     id?: string;
     config?: SourceConfig;
-    kind?: SourceActionKind;
+    planId?: string;
+    triggerId?: string;
   }[] = [];
   const duplicateRequests: { jobId: string; match_level: string; timed_out?: boolean; offset: number; limit: number }[] = [];
   const previews: { groupId: string; paths: string[] }[] = [];
@@ -473,17 +461,6 @@ export function createFakeApi(state: FakeApiState) {
     const source = sources.find((candidate) => candidate.id === id);
     if (source === undefined) throw new ApiError(404, 'source_not_found', 'Source not found');
     return source;
-  }
-
-  function startSourceJob(source: Source, action: SourceAction): Job {
-    return queueJob({ ...action, directory: source.config.directory, origin: { source_id: source.id, trigger: 'manual' } });
-  }
-
-  function startSavedRule(id: string, kind: SourceActionKind): Job {
-    const source = getSource(id);
-    const action = source.config.actions?.map((rule) => rule.action).find((action): action is SourceAction => action.kind === kind);
-    if (!action) throw new ApiError(400, 'source_action_unavailable', 'Save settings for this task first');
-    return startSourceJob(source, action);
   }
 
   function getJob(id: string): Job {
@@ -761,12 +738,13 @@ export function createFakeApi(state: FakeApiState) {
       if (index < 0) throw new ApiError(409, 'rule_changed', 'Rule changed');
       const rule = { ...body, id, version: body.version + 1 };
       rules[index] = rule;
-      return rule;
+      return { ...rule, affected_runs: [] };
     },
     async deleteRule(id, version) {
       const index = rules.findIndex((rule) => rule.id === id && rule.version === version);
       if (index < 0) throw new ApiError(409, 'rule_changed', 'Rule changed');
       rules.splice(index, 1);
+      return { affected_runs: [] };
     },
     async createJob(body) {
       created.push(body);
@@ -907,7 +885,7 @@ export function createFakeApi(state: FakeApiState) {
       return replaceGroup(id, groupId, { state: 'kept' });
     },
     async listSources() {
-      return sources;
+      return sources.map((source) => ({ ...source, latest_runs: [] }));
     },
     async createSource(config) {
       sourceRequests.push({ method: 'create', config });
@@ -919,33 +897,37 @@ export function createFakeApi(state: FakeApiState) {
       sources = [...sources, source];
       return source;
     },
-    async updateSource(id, config) {
+    async updateSource(id, { config, revision }) {
       sourceRequests.push({ method: 'update', id, config });
       const current = getSource(id);
+      if (current.revision !== revision) throw new ApiError(409, 'source_conflict', 'Folder changed');
       if (config.directory !== current.config.directory) {
         throw new ApiError(409, 'source_directory_locked', 'Folder cannot be changed');
       }
       const updated = { ...makeSource(config, id), revision: current.revision + 1 };
       sources = sources.map((candidate) => (candidate.id === id ? updated : candidate));
-      return updated;
+      return { ...updated, affected_runs: [] };
     },
     async deleteSource(id) {
       sourceRequests.push({ method: 'delete', id });
       getSource(id);
       sources = sources.filter((candidate) => candidate.id !== id);
+      return { affected_runs: [] };
     },
-    async scanSource(id) {
-      sourceRequests.push({ method: 'scan', id });
-      return startSourceJob(getSource(id), { kind: 'scan' });
+    async runPlanTrigger(id, planId, triggerId, revision) {
+      sourceRequests.push({ method: 'run', id, planId, triggerId });
+      const source = getSource(id);
+      const plan = source.config.plans?.find((item) => item.id === planId);
+      const timer = plan?.triggers?.find((item) => item.id === triggerId);
+      if (source.revision !== revision || !plan || !timer || [source.config, plan, timer].some((item) => item.enabled === false)) {
+        throw new ApiError(409, 'source_conflict', 'Folder changed');
+      }
+      const task = plan.steps[0]!.task;
+      const kind = task.kind === 'scan' ? 'scan' : task.kind === 'rule' ? task.task_kind : task.config.kind;
+      return queueJob({ directory: source.config.directory, kind: plan.steps.length > 1 ? 'workflow' : kind });
     },
-    async runSource(id, kind) {
-      sourceRequests.push({ method: 'run', id, kind });
-      return startSavedRule(id, kind);
-    },
-    async backfillSource(id) {
-      sourceRequests.push({ method: 'backfill', id });
-      if (state.backfillFailure !== undefined) throw state.backfillFailure;
-      return startSavedRule(id, 'tag');
+    async previewSchedule() {
+      return { next_at: Date.UTC(2027, 0, 1, 3) };
     },
     async getRefinementFile(fileId) {
       return normalizeFile(editorFile(fileId));

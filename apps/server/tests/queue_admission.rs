@@ -376,9 +376,13 @@ async fn earlier_source_rename_never_waits_for_a_tag_job_queued_behind_it() -> R
             "/api/sources",
             json!({
                 "directory":"Inbox","grace_seconds":0,
-                "actions":[
-                    {"action":{"kind":"archive_music","archive_music":in_place_archive("{track} - {title}")}},
-                    {"action":{"kind":"tag","tagging":fixture::tagging(&["track"])}}
+                "plans":[
+                    {"id":"archive","name":"Archive","steps":[{"id":"rename","mode":"scan",
+                        "task":{"kind":"inline","config":{"kind":"archive_music","archive_music":in_place_archive("{track} - {title}")}}}],
+                        "triggers":[{"id":"daily","schedule":{"kind":"daily","time":"03:00","timezone":"UTC"}}]},
+                    {"id":"tag","name":"Tag","steps":[{"id":"track","mode":"whole_directory",
+                        "task":{"kind":"inline","config":{"kind":"tag","tagging":fixture::tagging(&["track"])}}}],
+                        "triggers":[{"id":"daily","schedule":{"kind":"daily","time":"03:00","timezone":"UTC"}}]}
                 ]
             }),
             StatusCode::CREATED,
@@ -388,7 +392,7 @@ async fn earlier_source_rename_never_waits_for_a_tag_job_queued_behind_it() -> R
     let lock = lock_audio(&f.root.join(path))?;
     let rename: Job = f
         .post(
-            &format!("/api/sources/{id}/run/archive_music"),
+            &format!("/api/sources/{id}/plans/archive/triggers/daily/run?revision=1"),
             Value::Null,
             StatusCode::ACCEPTED,
         )
@@ -396,7 +400,7 @@ async fn earlier_source_rename_never_waits_for_a_tag_job_queued_behind_it() -> R
     f.wait_reason(&rename, path, "file_busy").await?;
     let tag: Job = f
         .post(
-            &format!("/api/sources/{id}/run/tag"),
+            &format!("/api/sources/{id}/plans/tag/triggers/daily/run?revision=1"),
             Value::Null,
             StatusCode::ACCEPTED,
         )

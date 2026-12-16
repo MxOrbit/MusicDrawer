@@ -141,7 +141,7 @@ impl Fixture {
     async fn grace(&self, seconds: u64) -> Result<()> {
         self.post(
             "/api/sources",
-            json!({"directory":"Inbox","watch":false,"grace_seconds":seconds,"actions":[]}),
+            json!({"directory":"Inbox","grace_seconds":seconds}),
             StatusCode::CREATED,
         )
         .await?;

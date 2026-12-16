@@ -112,13 +112,15 @@ fn mount_id(parent: &PinnedDirectory, name: &str, flags: AtFlags) -> Result<u64>
     Ok(stat.stx_mnt_id)
 }
 
+pub(super) type IgnorePath = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 pub(super) struct ScanInput {
     pub(super) root: PathBuf,
     /// The selected directory is relative to the music root. The empty string selects the root.
     pub(super) directory: String,
     pub(super) options: CleanupOptions,
     pub(super) protected_dirs: Vec<String>,
-    pub(super) ignored_paths: Vec<String>,
+    pub(super) ignores: IgnorePath,
     pub(super) busy_timeout: Duration,
     pub(super) active_files: Option<Arc<Semaphore>>,
     pub(super) live_activity: Option<(Activity, String)>,
@@ -136,15 +138,14 @@ pub(super) fn scan(
         !input.options.categories.is_empty(),
         "select at least one cleanup category"
     );
-    for scope in [&input.directory]
-        .into_iter()
-        .chain(&input.protected_dirs)
-        .chain(&input.ignored_paths)
-    {
+    for scope in std::iter::once(&input.directory).chain(&input.protected_dirs) {
         ensure!(
             scope.is_empty() || scope.split('/').all(valid_segment),
             "invalid root-relative cleanup scope {scope:?}"
         );
+    }
+    if (input.ignores)(&input.directory) {
+        return Ok(());
     }
     let selected = open_directory(&input.root, &input.directory)
         .with_context(|| format!("open selected cleanup directory {:?}", input.directory))?;
@@ -258,13 +259,7 @@ where
     }
 
     fn entry_access(&self, path: &str) -> Option<bool> {
-        if self
-            .input
-            .ignored_paths
-            .iter()
-            .any(|dir| in_scope(dir, path))
-            || self.input.recovery.protects(path)
-        {
+        if (self.input.ignores)(path) || self.input.recovery.protects(path) {
             return None;
         }
         let artifact = !path.is_empty() && self.input.recovery.artifact(&self.input.root, path);
@@ -369,7 +364,7 @@ where
                     audio_links.insert(entry.path.as_str(), probe);
                     may_own
                 }
-                // A path still in use by recovery is outside the observation.
+                // An excluded link may still own lyrics.
                 CleanupEntryKind::Symlink => true,
                 _ => false,
             };

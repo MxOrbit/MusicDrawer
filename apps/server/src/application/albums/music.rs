@@ -417,6 +417,11 @@ impl MusicRun {
         path: String,
         identity: FileIdentity,
     ) -> Result<Option<Arc<Input>>> {
+        if !app.source_path_owned(job, &path).await? {
+            let item = super::excluded_archive_path(original, &path);
+            app.put_input_item(&job.id, original, item).await?;
+            return Ok(None);
+        }
         let saved = self.state.lock().unwrap().inputs.get(original).cloned();
         if let Some(saved) = saved
             && saved.member.path == path

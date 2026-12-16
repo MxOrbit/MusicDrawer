@@ -14,8 +14,10 @@ export function AutomationPage() {
   function selectTab(value: string | null) {
     if (value === null || value === tab) return;
     const next = new URLSearchParams(params);
-    if (value === 'rules') next.set('tab', 'rules');
-    else next.delete('tab');
+    if (value === 'rules') {
+      next.set('tab', 'rules');
+      for (const key of ['directory', 'plan', 'step']) next.delete(key);
+    } else next.delete('tab');
     setParams(next, { preventScrollReset: true });
   }
 

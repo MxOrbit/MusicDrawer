@@ -46,7 +46,8 @@
     "references": "Planverweise",
     "noReferences": "Keine Pläne verweisen auf diese Regel.",
     "referencesLoadFailed": "Planverweise konnten nicht geladen werden.",
-    "referenceLocation": "Plan {{plan}} · Schritt {{step}}",
+    "referenceLocation": "{{plan}} · Schritt {{step}}",
+    "referenceLink": "{{plan}} · {{step}}",
     "inUse": "Entferne diese Regel vor dem Löschen aus allen Schritten der Pläne.",
     "scanOnly": "Nur scannen",
     "rememberMode": "Diesen Abgleichmodus merken",
@@ -81,8 +82,20 @@
     "folderScope": "Ganzer Ordner einschließlich Unterordner",
     "selectedScope": "Nur ausgewählte Dateien",
     "selectedHint": "Andere Titel desselben Albums bleiben am bisherigen Ort.",
+    "scopeLabel": "Archivierungsumfang",
+    "scopeMode": {
+      "full": "Vollständig",
+      "database": "Datenbank",
+      "scan": "Scan"
+    },
+    "scopeHelp": {
+      "full": "Plant die gesamte Musik im Quellordner und in den Zielordnern neu.",
+      "database": "Verarbeitet bekannte Änderungen anhand der Bibliotheksdatenbank.",
+      "scan": "Scan"
+    },
+    "scopeTargets": "Zielordner: {{directories}}.",
+    "scopeExtras": "Auch andere Musik in den Zielordnern organisieren",
     "automationRun": "Jetzt ausführen · {{action}}",
-    "automationDiscoveryScope": "Beim Entdecken neuer Dateien gilt immer der Umfang Datenbank.",
     "albums": "Nach Album",
     "tracks": "Nach Titel",
     "albumScope": "Titel mit Album-Tag",
@@ -144,31 +157,6 @@
     "merge": "Alben derselben Veröffentlichung zusammenführen",
     "separate": "Bestehende Alben getrennt lassen",
     "separateHint": "Kann ein Titel mehreren Alben zugeordnet werden, bleibt er zur Prüfung am bisherigen Ort.",
-    "move": "Dateien verschieben",
-    "link": "Andere Alben erhalten relative symbolische Links. Dein Player muss symbolische Links unterstützen.",
-    "copy": "Andere Alben erhalten unabhängige Kopien. Sie benötigen zusätzlichen Speicherplatz. Spätere Änderungen gelten nur für die jeweils bearbeitete Kopie.",
-    "first": "Nur das erste Album erhält die Datei.",
-    "attachments": "Beim Verschieben eines ganzen Albums werden gemeinsame Begleitdateien mitverschoben. Werden nur einzelne Titel verschoben, werden sie kopiert. Dateien mit unklarer Zuordnung bleiben am bisherigen Ort.",
-    "invalid": "Prüfe vor dem Start die markierten Archiveinstellungen.",
-    "ambiguous": "Das Album lässt sich nicht eindeutig zuordnen. Weise den Titel manuell zu oder führe Alben derselben Veröffentlichung zusammen.",
-    "keptName": "Ursprünglicher Dateiname wegen fehlender Tags beibehalten",
-    "onlyUnchanged": "Alle Dateien sind unverändert geblieben. Der Standardfilter blendet unveränderte Ergebnisse aus.",
-    "albumExcluded": "Titel ohne Album-Tag ausgeschlossen",
-    "invalidOptions": "Prüfe die Archivregeln, Vorlagen und Zielordner.",
-    "scopeLabel": "Archivierungsumfang",
-    "scopeMode": {
-      "full": "Vollständig",
-      "database": "Datenbank",
-      "scan": "Scan"
-    },
-    "scopeHelp": {
-      "full": "Plant die gesamte Musik im Quellordner und in den Zielordnern neu.",
-      "database": "Verarbeitet bekannte Änderungen anhand der Bibliotheksdatenbank.",
-      "scan": "Scan"
-    },
-    "scopeTargets": "Zielordner: {{directories}}.",
-    "scopeExtras": "Auch andere Musik in den Zielordnern organisieren",
-    "automationRunScope": "Umfang für manuelle und geplante Läufe: {{mode}}.",
     "selection": {
       "strategyLabel": "Doppelte Titel behandeln",
       "strategy": {
@@ -199,6 +187,8 @@
         "online": "Online-Kataloge bevorzugen (strenger Abgleich)"
       },
       "useOnline": "Online-Quellen für Album-Metadaten verwenden",
+      "lookupForNamingAndMetadata": "Ermittelt fehlende Angaben zum Albuminterpreten oder Erscheinungsdatum für die Ordnernamen. Wenn du Online-Kataloge bevorzugst, kann eine eindeutig bestätigte Veröffentlichung auch Album-Tags für die Ausgabe liefern.",
+      "lookupForMetadata": "Wenn du Online-Kataloge bevorzugst, kann eine eindeutig bestätigte Veröffentlichung Album-Tags für die Ausgabe liefern.",
       "strictOnline": "Für Online-Metadaten muss die Veröffentlichung in der gewählten Katalogreihenfolge eindeutig bestätigt werden.",
       "risk": {
         "choose": "Die Qualitätsbewertung kann besonders nach einer Umwandlung die falsche Kopie bevorzugen.",
@@ -206,19 +196,13 @@
         "link": "Links können auf eine andere Aufnahme verweisen.",
         "unify": "Beim Vereinheitlichen können vorhandene Album-Tags und Cover überschrieben werden.",
         "delete": "Sobald die beste Kopie veröffentlicht und geprüft wurde, löscht MusicDrawer die weiteren geprüften Kopien, die ausschließlich von ihnen verwendeten Liedtextdateien und ihre geprüften verwalteten Links dauerhaft."
-      },
-      "lookupForNamingAndMetadata": "Ermittelt fehlende Angaben zum Albuminterpreten oder Erscheinungsdatum für die Ordnernamen. Wenn du Online-Kataloge bevorzugst, kann eine eindeutig bestätigte Veröffentlichung auch Album-Tags für die Ausgabe liefern.",
-      "lookupForMetadata": "Wenn du Online-Kataloge bevorzugst, kann eine eindeutig bestätigte Veröffentlichung Album-Tags für die Ausgabe liefern."
+      }
     },
     "comparison": {
       "title": "Titelvergleich",
       "winner": "Ausgewählte Audioquelle",
       "quality": "Grund für die Auswahl",
       "candidates": "Weitere geprüfte Kopien",
-      "contributions": "Verwendete Tags und Anhänge",
-      "albumLookup": "Jede Suche gilt für das gesamte Album. Der Vergleich zeigt, was in die Ausgabe übernommen wurde.",
-      "fingerprintFallback": "Für einige Kopien waren keine Audiofingerabdrücke verfügbar. Bei diesen Kopien wurden Dateiinhalte oder dekodierte Audiodaten auf Identität geprüft.",
-      "review": "Weitere Kopien ansehen",
       "rejected": "Ausgeschlossene Kandidaten",
       "rejectedReason": {
         "unverified_release": "Veröffentlichung konnte nicht bestätigt werden",
@@ -234,8 +218,23 @@
         "lyrics": "Unterschiedliche Liedtexte",
         "cover": "Unterschiedliche Cover"
       },
-      "detailsUnavailable": "Details nicht verfügbar"
-    }
+      "detailsUnavailable": "Details nicht verfügbar",
+      "contributions": "Verwendete Tags und Anhänge",
+      "albumLookup": "Jede Suche gilt für das gesamte Album. Der Vergleich zeigt, was in die Ausgabe übernommen wurde.",
+      "fingerprintFallback": "Für einige Kopien waren keine Audiofingerabdrücke verfügbar. Bei diesen Kopien wurden Dateiinhalte oder dekodierte Audiodaten auf Identität geprüft.",
+      "review": "Weitere Kopien ansehen"
+    },
+    "move": "Dateien verschieben",
+    "link": "Andere Alben erhalten relative symbolische Links. Dein Player muss symbolische Links unterstützen.",
+    "copy": "Andere Alben erhalten unabhängige Kopien. Sie benötigen zusätzlichen Speicherplatz. Spätere Änderungen gelten nur für die jeweils bearbeitete Kopie.",
+    "first": "Nur das erste Album erhält die Datei.",
+    "attachments": "Beim Verschieben eines ganzen Albums werden gemeinsame Begleitdateien mitverschoben. Werden nur einzelne Titel verschoben, werden sie kopiert. Dateien mit unklarer Zuordnung bleiben am bisherigen Ort.",
+    "invalid": "Prüfe vor dem Start die markierten Archiveinstellungen.",
+    "ambiguous": "Das Album lässt sich nicht eindeutig zuordnen. Weise den Titel manuell zu oder führe Alben derselben Veröffentlichung zusammen.",
+    "keptName": "Ursprünglicher Dateiname wegen fehlender Tags beibehalten",
+    "onlyUnchanged": "Alle Dateien sind unverändert geblieben. Der Standardfilter blendet unveränderte Ergebnisse aus.",
+    "albumExcluded": "Titel ohne Album-Tag ausgeschlossen",
+    "invalidOptions": "Prüfe die Archivregeln, Vorlagen und Zielordner."
   },
   "cleanup": {
     "scanCategories": "Suchkategorien",
@@ -389,12 +388,12 @@
     }
   },
   "jobKind": {
-    "library_delete": "Löschen aus der Mediathek",
-    "cleanup_scan": "Bibliothek bereinigen",
     "scan": "Musiksammlung durchsuchen",
     "find_duplicates": "Duplikate suchen",
     "tag": "Tags schreiben",
     "archive_music": "Musikarchivierung",
+    "cleanup_scan": "Bibliothek bereinigen",
+    "library_delete": "Löschen aus der Mediathek",
     "refine": "Tags manuell bearbeiten",
     "workflow": "Workflow"
   },
@@ -406,7 +405,6 @@
     "partially_failed": "Teilweise fehlgeschlagen",
     "failed": "Fehlgeschlagen",
     "cancelled": "Abgebrochen",
-    "waiting_for_writes": "Änderungen werden gesammelt",
     "interrupted": "Unterbrochen"
   },
   "itemStatus": {
@@ -421,10 +419,26 @@
     "cleanup_scan_failed": "Der Bereinigungsscan konnte nicht abgeschlossen werden",
     "workflow_step_interrupted": "Ein Schritt wurde unterbrochen.",
     "recovery_unavailable": "Dieser Auftrag konnte nicht sicher wiederhergestellt werden.",
+    "archive_mapping_ambiguous": "Mehrere Archivzuordnungen sind möglich",
+    "archive_mapping_unverified": "Archivzuordnung konnte nicht bestätigt werden",
+    "archive_mapping_different": "Der Inhalt des Archivkandidaten weicht ab",
+    "archive_already_mapped": "Bereits archivierter Musik zugeordnet",
+    "archive_unknown_target": "Das Ziel enthält Musik ohne bestätigte Archivzuordnung",
+    "automation_ignored": "Eine Ausschlussregel schützt eine zugehörige Datei oder einen Pfad",
     "archive_peer_changed": "Die Angaben, die den Titel derselben Veröffentlichung zugeordnet haben, haben sich geändert. Die Datei bleibt am bisherigen Ort.",
     "album_assignment_ambiguous": "Das Album lässt sich nicht eindeutig zuordnen. Weise den Titel manuell zu oder führe Alben derselben Veröffentlichung zusammen.",
     "filename_preserved": "Ursprünglicher Dateiname wegen fehlender Tags beibehalten",
+    "archive_other_copy": "Weitere Kopie am bisherigen Ort behalten",
+    "archive_copy_moved": "Weitere Kopie verschoben",
+    "archive_copy_deleted": "Weitere Kopie dauerhaft gelöscht",
+    "archive_selection_changed": "Eine Kopie wurde nach dem Vergleich geändert",
+    "archive_fingerprint_unavailable": "Audiofingerabdrücke nicht verfügbar",
+    "archive_disposition_directory": "Ordner für weitere Kopien steht im Konflikt mit diesem Archivierungslauf",
+    "archive_units_combined": "Titelinhalte zusammengeführt",
     "non_album_track_excluded": "Titel ohne Album-Tag ausgeschlossen",
+    "tags_already_complete": "Die ausgewählten Tags sind bereits vollständig",
+    "fields_filled_by_previous_sources": "Frühere Quellen haben die ausgewählten Felder ergänzt",
+    "musicbrainz_fields_only": "Die übrigen Felder gibt es nur bei MusicBrainz",
     "missing_tags": "Fehlende Tags",
     "destination_exists": "Am Ziel gibt es bereits einen Eintrag",
     "cross_device": "Das Ziel liegt auf einem anderen Dateisystem",
@@ -434,8 +448,8 @@
     "lyrics_unverified": "Liedtexte oder Untertitel konnten nicht geprüft werden. Die vorhandenen Inhalte wurden beibehalten.",
     "source_changed": "Dateiprüfung nicht bestanden",
     "source_file_changed": "Originaldatei konnte nicht bestätigt werden",
-    "file_busy_timeout": "Übersprungen, weil die Datei nicht rechtzeitig verfügbar wurde",
     "file_busy": "Datei ist belegt",
+    "file_busy_timeout": "Übersprungen, weil die Datei nicht rechtzeitig verfügbar wurde",
     "source_missing": "Datei ist während des Auftrags verschwunden",
     "invalid_filename": "Die Vorlage ergibt einen ungültigen Dateinamen",
     "invalid_path": "Ungültiger Pfad",
@@ -462,6 +476,7 @@
     "archive_conflict": "Konflikt beim Archivieren",
     "archive_incomplete": "Archivieren nicht abgeschlossen",
     "album_metadata_ambiguous": "Album-Tags sind mehrdeutig",
+    "directory_unavailable": "Der Ordner ist nicht verfügbar.",
     "album_link_conflict": "Der Pfad für die Albumverknüpfung ist bereits belegt",
     "album_link_failed": "Albumverknüpfung konnte nicht erstellt werden",
     "album_link_pending": "Aktualisierung der Verknüpfung unterbrochen. Ein neuer Versuch folgt",
@@ -470,6 +485,11 @@
     "album_copy_failed": "Albumkopie konnte nicht erstellt werden",
     "album_disambiguated": "Name des Albumordners angepasst",
     "album_joined": "Zum vorhandenen Album hinzugefügt",
+    "album_merged": "Mit einem vorhandenen Album zusammengeführt",
+    "album_collision_kept": "Gleichnamige Titel behalten",
+    "album_partial": "Album teilweise archiviert",
+    "album_attachments_recovered": "Übrige Albumdateien nachträglich verarbeitet",
+    "album_attachment_failed": "Albumdatei konnte nicht verarbeitet werden",
     "album_dependency_cycle": "Übersprungen, weil die Albumverschiebungen voneinander abhängen",
     "album_archive_conflict": "Konflikt beim Archivieren des Albums",
     "refinement_changed": "Datei wurde nach dem Öffnen im Editor geändert",
@@ -478,39 +498,18 @@
     "fingerprint_unavailable_for_file": "Kein Audiofingerabdruck für diese Datei",
     "duplicate_link_skipped": "Verknüpfung übersprungen",
     "unknown": "Anderer Grund ({{code}})",
-    "tags_already_complete": "Die ausgewählten Tags sind bereits vollständig",
-    "fields_filled_by_previous_sources": "Frühere Quellen haben die ausgewählten Felder ergänzt",
-    "musicbrainz_fields_only": "Die übrigen Felder gibt es nur bei MusicBrainz",
-    "directory_unavailable": "Der Ordner ist nicht verfügbar.",
-    "album_merged": "Mit einem vorhandenen Album zusammengeführt",
-    "album_collision_kept": "Gleichnamige Titel behalten",
-    "album_partial": "Album teilweise archiviert",
-    "album_attachments_recovered": "Übrige Albumdateien nachträglich verarbeitet",
-    "album_attachment_failed": "Albumdatei konnte nicht verarbeitet werden",
     "album_info_complete": "Die lokalen Albumdaten reichen für die Ordnervorlage aus",
-    "album_lookup_disabled": "Die Online-Albumsuche war deaktiviert",
-    "archive_mapping_ambiguous": "Mehrere Archivzuordnungen sind möglich",
-    "archive_mapping_unverified": "Archivzuordnung konnte nicht bestätigt werden",
-    "archive_mapping_different": "Der Inhalt des Archivkandidaten weicht ab",
-    "archive_already_mapped": "Bereits archivierter Musik zugeordnet",
-    "archive_unknown_target": "Das Ziel enthält Musik ohne bestätigte Archivzuordnung",
-    "archive_other_copy": "Weitere Kopie am bisherigen Ort behalten",
-    "archive_copy_moved": "Weitere Kopie verschoben",
-    "archive_copy_deleted": "Weitere Kopie dauerhaft gelöscht",
-    "archive_selection_changed": "Eine Kopie wurde nach dem Vergleich geändert",
-    "archive_fingerprint_unavailable": "Audiofingerabdrücke nicht verfügbar",
-    "archive_disposition_directory": "Ordner für weitere Kopien steht im Konflikt mit diesem Archivierungslauf",
-    "archive_units_combined": "Titelinhalte zusammengeführt"
+    "album_lookup_disabled": "Die Online-Albumsuche war deaktiviert"
   },
   "errors": {
     "library_delete_changed": "Die Dateien wurden während der Vorschau geändert. Versuche es erneut.",
     "library_delete_unavailable": "Diese Auswahl kann nicht mehr gelöscht werden.",
+    "cleanup_candidate_changed": "Der Eintrag wurde nach dem Scan geändert oder ist nicht mehr vorhanden. Scanne erneut, um aktuelle Ergebnisse zu sehen.",
+    "cleanup_candidate_not_found": "Der Eintrag ist nicht mehr in den Scanergebnissen.",
+    "cleanup_preview_unavailable": "Für diesen Eintrag ist keine Vorschau verfügbar.",
     "invalid_cleanup_query": "Die Bereinigungsanfrage ist ungültig.",
     "cleanup_selection_unavailable": "Einige ausgewählte Einträge sind nicht verfügbar oder werden bereits bereinigt. Prüfe die Ergebnisse oder starte einen vollständigen Scan.",
     "cleanup_operation_not_found": "Diese Bereinigung ist nicht verfügbar.",
-    "cleanup_preview_unavailable": "Für diesen Eintrag ist keine Vorschau verfügbar.",
-    "cleanup_candidate_not_found": "Der Eintrag ist nicht mehr in den Scanergebnissen.",
-    "cleanup_candidate_changed": "Der Eintrag wurde nach dem Scan geändert oder ist nicht mehr vorhanden. Scanne erneut, um aktuelle Ergebnisse zu sehen.",
     "directory_unavailable": "Der Ordner ist nicht verfügbar.",
     "invalid_template": "Eine Ordner- oder Dateinamenvorlage ist ungültig.",
     "invalid_page_size": "Die angeforderte Seitengröße ist ungültig.",
@@ -523,6 +522,7 @@
     "invalid_job": "Diese Auftragseinstellungen sind ungültig.",
     "invalid_rule": "Prüfe den Regelnamen und die Aufgabeneinstellungen.",
     "rule_changed": "Diese Regel wurde geändert oder gelöscht. Lade sie neu, um die neueste Version zu sehen.",
+    "rule_directory_conflict": "Der Ordner für weitere Kopien enthält einen Quellordner, der diese Regel verwendet. Wähle einen anderen Ordner.",
     "rule_not_found": "Diese Regel existiert nicht mehr.",
     "rule_in_use": "Entferne alle Planverweise, bevor du diese Regel löschst.",
     "invalid_source": "Diese Quelleinstellungen sind ungültig.",
@@ -546,7 +546,6 @@
     "unknown": "Die Anfrage wurde abgelehnt ({{code}}).",
     "invalid_tagging_options": "Wähle mindestens eine Metadatenquelle und ein Feld aus. Entferne doppelte Einträge.",
     "source_directory_in_use": "Für diesen Ordner gibt es bereits Automatisierungseinstellungen.",
-    "source_action_unavailable": "Speichere zuerst die Einstellungen für diese Aufgabe.",
     "job_already_finished": "Dieser Auftrag ist bereits beendet.",
     "cancel_preview_changed": "Die Folgen des Abbruchs haben sich geändert."
   },
@@ -561,17 +560,17 @@
   },
   "newJob": {
     "kindDescription": {
-      "cleanup_scan": "Sucht in diesem Ordner und seinen Unterordnern nach Einträgen zur Prüfung. Der Scan erfolgt schreibgeschützt.",
       "find_duplicates": "Sucht im Ordner und seinen Unterordnern nach Kopien derselben Aufnahme. Prüfe anschließend jede Gruppe und entscheide, welche Dateien du löschen möchtest. Die Suche löscht keine Dateien.",
       "scan": "Liest vorhandene Tags, Cover und Liedtexte aus den Audiodateien im Ordner und seinen Unterordnern. Die Dateien bleiben unverändert.",
+      "cleanup_scan": "Sucht in diesem Ordner und seinen Unterordnern nach Einträgen zur Prüfung. Der Scan erfolgt schreibgeschützt.",
       "tag": "Sucht online nach Metadaten für die Audiodateien im Ordner und seinen Unterordnern und schreibt die gefundenen Tags. Standardmäßig werden nur fehlende Tags ergänzt."
     },
     "directory": "Ordner",
     "sourceDirectory": "Quellordner",
     "browse": "Durchsuchen…",
     "submit": {
-      "cleanup_scan": "Scannen",
       "scan": "Scan starten",
+      "cleanup_scan": "Scannen",
       "find_duplicates": "Duplikatsuche starten",
       "tag": "Tags schreiben"
     },
@@ -598,42 +597,131 @@
     "openFolder": "{{name}} öffnen"
   },
   "origin": {
-    "detail": "{{trigger}} für Quelle {{source}}",
+    "detail": "{{plan}} · {{trigger}} · {{source}}",
     "trigger": {
-      "manual": "Manuell gestartet",
-      "watch": "Ordnerüberwachung",
-      "schedule": "Täglicher Zeitplan",
-      "discovery": "Beim Scan erkannt"
+      "manual": "Manueller Lauf",
+      "schedule": "Geplanter Lauf"
     }
   },
   "sources": {
-    "loadFailed": "Die Quellordner konnten nicht geladen werden.",
+    "loadFailed": "Automatisierungsordner konnten nicht geladen werden.",
     "retry": "Erneut versuchen",
-    "fact": {
-      "action": "Aktion"
-    },
-    "watchOn": "Überwachung aktiv",
-    "watchOff": "Überwachung aus",
-    "scheduleNone": "Kein Zeitplan",
-    "scheduleDaily": "Täglich um {{time}} ({{timezone}})",
-    "schedulePaused": "Täglich um {{time}} ({{timezone}}), pausiert",
-    "runNow": {
-      "scan": "Jetzt scannen"
-    },
-    "runFailed": "Die Aktion für diese Quelle konnte nicht gestartet werden.",
-    "runFailedWithDetail": "Die Aktion für diese Quelle konnte nicht gestartet werden ({{detail}}).",
-    "edit": "Bearbeiten",
-    "deleteFailed": "Die Quelle konnte nicht gelöscht werden.",
-    "deleteFailedWithDetail": "Die Quelle konnte nicht gelöscht werden ({{detail}}).",
+    "runNow": "Jetzt ausführen",
+    "runFailed": "Der Lauf konnte nicht in die Warteschlange gestellt werden.",
+    "savedTriggerOnly": "Speichere alle Änderungen am Plan, bevor du einen Zeitplan ausführst.",
+    "deleteFailed": "Automatisierung für diesen Ordner konnte nicht entfernt werden.",
     "form": {
-      "folderLocked": "Nach dem Anlegen der Quelle lässt sich der Ordner nicht mehr ändern.",
-      "time": "Uhrzeit",
-      "timeInvalid": "Gib eine Uhrzeit ein, etwa 03:30.",
-      "timezone": "Zeitzone",
-      "timezoneInvalid": "Wähle eine Zeitzone.",
-      "cancel": "Abbrechen",
-      "saveFailed": "Die Quelle konnte nicht gespeichert werden.",
-      "saveFailedWithDetail": "Die Quelle konnte nicht gespeichert werden ({{detail}})."
+      "folderLocked": "Der Ordner ist nach dem Hinzufügen festgelegt.",
+      "saveFailed": "Deine Automatisierungsänderungen konnten nicht gespeichert werden.",
+      "conflict": "Für diesen Ordner gibt es neuere Einstellungen. Dein Entwurf bleibt hier erhalten. Öffne den Editor erneut, um mit den zuletzt gespeicherten Einstellungen zu beginnen."
+    },
+    "status": {
+      "enabled": "Aktiviert",
+      "directory": "Ordner pausiert",
+      "plan": "Plan pausiert",
+      "trigger": "Auslöser pausiert"
+    },
+    "notice": {
+      "affected_one": "{{count, number}} betroffener Lauf wird mit seinen übermittelten Einstellungen fortgesetzt. Änderungen gelten für künftige Läufe.",
+      "affected_other": "{{count, number}} betroffene Läufe werden mit ihren übermittelten Einstellungen fortgesetzt. Änderungen gelten für künftige Läufe.",
+      "view": "Betroffenen Lauf anzeigen",
+      "viewIndexed": "Betroffenen Lauf {{index, number}} anzeigen"
+    }
+  },
+  "plans": {
+    "risks": {
+      "remove": "Kann dauerhaft entfernen",
+      "overwrite": "Kann überschreiben",
+      "attachments": "gleichnamige Anhänge",
+      "verifiedCopies": "andere geprüfte Kopien samt den nur von ihnen genutzten Liedtexten und verwalteten Links",
+      "trackMetadata": "Titel-Tags, Cover und Liedtexte",
+      "albumMetadata": "Album-Tags und Cover",
+      "details": "Risikodetails"
+    },
+    "add": "Plan hinzufügen",
+    "edit": "Plan bearbeiten",
+    "save": "Plan speichern",
+    "saved": "Plan gespeichert.",
+    "deleted": "Plan gelöscht.",
+    "delete": "Plan löschen",
+    "deleteConfirm": "„{{name}}“ und seine Zeitpläne löschen?",
+    "empty": "Noch keine Pläne in diesem Ordner.",
+    "name": "Planname",
+    "nameRequired": "Gib einen Plannamen mit 1 bis 128 Zeichen ohne Steuerzeichen ein.",
+    "enabled": "Plan aktivieren",
+    "latest": "Letzter Lauf · {{status}}",
+    "noRuns": "Noch keine Läufe",
+    "missingReference": "Der referenzierte Ordner, Plan oder Schritt ist nicht mehr verfügbar.",
+    "steps": "Schritte",
+    "stepsHint": "Schritte werden in dieser Reihenfolge ausgeführt. Wenn ein Schritt fehlschlägt, wird der Lauf mit dem nächsten fortgesetzt.",
+    "addStep": "Schritt hinzufügen",
+    "stepPosition": "{{position, number}}. {{task}}",
+    "dragStep": "Schritt {{position, number}} ziehen, um ihn umzusortieren",
+    "moveStepUp": "Schritt {{position, number}} nach oben verschieben",
+    "moveStepDown": "Schritt {{position, number}} nach unten verschieben",
+    "removeStep": "Schritt {{position, number}} entfernen",
+    "stepRequired": "Füge mindestens einen Schritt hinzu.",
+    "independent": "Eigenständige Konfiguration",
+    "rule": "Verweis auf globale Regel",
+    "ruleFollowing": "Dieser Schritt verwendet bei jeder Einreihung eines Laufs die aktuelle globale Regel.",
+    "ruleMissing": "Diese Regel ist nicht verfügbar. Wähle eine andere Regel oder verwende eigenständige Einstellungen.",
+    "chooseRule": "Globale Regel auswählen",
+    "convert": "In eigenständige Konfiguration umwandeln",
+    "editOriginal": "Globale Regel bearbeiten",
+    "invalidStep": "Vervollständige die Aufgabeneinstellungen für diesen Schritt.",
+    "mode": "Ausführungsmodus",
+    "modes": {
+      "whole_directory": "Ganzer Ordner",
+      "incremental": "Neue oder geänderte Dateien",
+      "imported": "Zuvor importierte Dateien",
+      "full": "Vollständiges Archiv",
+      "database": "Datenbankinkrement",
+      "scan": "Scaninkrement"
+    },
+    "targetExtras": "Nur bei Scaninkrementen auch andere Musik in den Zielordnern organisieren",
+    "schedules": "Zeitpläne",
+    "noSchedules": "Noch keine Zeitpläne.",
+    "addSchedule": "Zeitplan hinzufügen",
+    "removeSchedule": "Zeitplan {{position, number}} entfernen",
+    "schedulePosition": "Zeitplan {{position, number}}",
+    "enableSchedule": "Zeitplan aktivieren",
+    "overrides": "Modusüberschreibungen für Schritte",
+    "overrideLabel": "Modus für Schritt {{position, number}} · {{task}}",
+    "inheritMode": "Schrittmodus verwenden · {{mode}}"
+  },
+  "schedules": {
+    "frequency": "Wiederholung",
+    "kinds": {
+      "interval": "Fester Abstand",
+      "hourly": "Stündlich",
+      "daily": "Täglich",
+      "weekly": "Wöchentlich",
+      "monthly": "Monatlich",
+      "cron": "Benutzerdefiniertes Cron"
+    },
+    "timezone": "Zeitzone",
+    "timezoneHint": "Verwende eine Zeitzone wie Europe/Berlin oder UTC.",
+    "time": "Uhrzeit",
+    "minutes": "Abstand in Minuten",
+    "minute": "Minute der Stunde",
+    "weekdays": "Wochentage",
+    "monthDay": "Tag des Monats",
+    "lastDay": "Letzter Tag des Monats",
+    "expression": "Cron-Ausdruck",
+    "expressionHint": "Verwende fünf Felder, zum Beispiel 0 3 * * 1-5.",
+    "invalid": "Prüfe die Zeitplanwerte und die Zeitzone.",
+    "previewing": "Nächster Lauf wird geprüft…",
+    "previewFailed": "Die Zeit des nächsten Laufs konnte nicht geladen werden.",
+    "next": "Nächster Lauf {{time}} ({{timezone}})",
+    "summary": {
+      "interval_one": "Alle {{count, number}} Minute",
+      "interval_other": "Alle {{count, number}} Minuten",
+      "hourly": "Stündlich bei Minute {{minute}}",
+      "daily": "Täglich um {{time}}",
+      "weekly": "{{weekdays}} um {{time}}",
+      "monthly": "Tag {{day, number}} jedes Monats um {{time}}",
+      "lastDay": "Letzter Tag jedes Monats um {{time}}",
+      "cron": "Cron {{expression}}"
     }
   },
   "recent": {
@@ -651,6 +739,9 @@
     "archiveFoldersNone": "Keine, Dateien kommen direkt in den Zielordner",
     "additionalFolder": "Ordner für Verknüpfungen",
     "failureReason": "Auftrag fehlgeschlagen",
+    "noCause": "Für diesen Auftrag wurde keine Ursache erfasst.",
+    "retrying": "Letzter Fehler",
+    "retryingNote": "Der Auftrag wiederholt unfertige Arbeit automatisch.",
     "matching": "Abgleich",
     "matchingStrict": "Nur exakte Treffer",
     "matchingWeak": "Exakte und ähnliche Treffer",
@@ -662,10 +753,7 @@
     "processedSoFar_one": "{{count, number}} Datei verarbeitet",
     "processedSoFar_other": "{{count, number}} Dateien verarbeitet",
     "resultCount_one": "{{count, number}} Ergebnis",
-    "resultCount_other": "{{count, number}} Ergebnisse",
-    "noCause": "Für diesen Auftrag wurde keine Ursache erfasst.",
-    "retrying": "Letzter Fehler",
-    "retryingNote": "Der Auftrag wiederholt unfertige Arbeit automatisch."
+    "resultCount_other": "{{count, number}} Ergebnisse"
   },
   "files": {
     "loadMore": "Mehr laden",
@@ -799,6 +887,39 @@
       "dependency_cycle": "Jeder Ordner im Kreis wartet darauf, dass ein anderer Ordner im selben Auftrag zuerst verschoben wird."
     }
   },
+  "fileOrganization": {
+    "updateCue": "CUE-Verweise aktualisieren",
+    "updateCueHint": "Passt CUE-Verweise an verschobene oder umbenannte Titel an. Bei ausgeschalteter Option bleibt der Inhalt der CUE-Dateien unverändert. Verweise können dadurch ungültig werden.",
+    "cueOn": "Ein",
+    "cueOff": "Aus",
+    "attachmentPolicy": "Gleichnamige Begleitdateien",
+    "attachmentScope": "Gilt für erkannte Begleitdateien wie Cover und Booklets. Unbekannte Dateien bleiben am ursprünglichen Ort. Gleichnamige CUE-Dateien werden immer alle behalten.",
+    "policy": {
+      "best": "Beste Datei behalten",
+      "keep_all": "Alle behalten"
+    },
+    "policyHint": {
+      "best": "Bei Bildern zählen Öffnbarkeit, Pixelzahl und Dateigröße in dieser Reihenfolge. Bei anderen Begleitdateien gewinnt die größere Datei. Bei Gleichstand bleibt die vorhandene Zieldatei erhalten.",
+      "keep_all": "Nummeriert Dateien mit unterschiedlichen Inhalten. Von nachweislich inhaltsgleichen Begleitdateien bleibt eine Kopie erhalten."
+    },
+    "reasonCount": "{{reason}} ({{value}})",
+    "collisionHint": "Beide Titel wurden behalten. Die Duplikatsuche kann prüfen, ob es sich um dieselbe Aufnahme handelt.",
+    "findDuplicatesHere": "Duplikate in diesem Zielordner suchen…",
+    "partialHint": "Fertige Titel bleiben im Zielordner. Die Pfade und Details unten zeigen, welche Arbeiten offen sind.",
+    "attachments": "Begleitdateien",
+    "attachmentSource": "Quellpfad",
+    "attachmentTarget": "Zielpfad",
+    "attachmentAction": {
+      "moved": "Verschoben",
+      "renamed": "Unter neuem Namen behalten",
+      "kept_target": "Zieldatei behalten und Quellkopie gelöscht",
+      "replaced_target": "Ersetzt und vorherige Zieldatei gelöscht",
+      "deduplicated": "Identische Kopie gelöscht",
+      "updated": "Aktualisiert",
+      "retained": "Am ursprünglichen Ort behalten",
+      "failed": "Fehlgeschlagen"
+    }
+  },
   "archiveAlbums": {
     "layoutDescriptions": {
       "artist_album": "Ein Ordner pro Albuminterpret mit einem Unterordner pro Album. Kann der Albuminterpret nicht bestätigt werden, wird Various Artists verwendet.",
@@ -828,7 +949,6 @@
     "directStrictMatches": "Es werden nur direkte Treffer angezeigt. Exakte Treffer haben identische Dateiinhalte oder identisches dekodiertes Audio.",
     "directMatches": "Es werden nur direkte Treffer angezeigt. Exakte Treffer haben identische Dateiinhalte oder identisches dekodiertes Audio. Ähnliche Treffer basieren auf Audiofingerabdrücken und sind nicht vorausgewählt.",
     "fingerprintFallback": "Dateien, die mangels Audiofingerabdruck nur auf exakte Treffer geprüft wurden · {{count, number}}",
-    "scanIncomplete": "Die Suche wurde vorzeitig beendet. Es sind keine Duplikatgruppen verfügbar.",
     "recommendationReason": {
       "decodable": "dekodierbares Audio",
       "lossless": "verlustfreies Audio",
@@ -840,6 +960,7 @@
       "stable_order": "gleiche Qualität, feste Dateireihenfolge"
     },
     "scanRunning": "Die Ergebnisse erscheinen nach Abschluss der Suche.",
+    "scanIncomplete": "Die Suche wurde vorzeitig beendet. Es sind keine Duplikatgruppen verfügbar.",
     "scanFailed": "Die Suche ist fehlgeschlagen. Es liegen keine Ergebnisse vor.",
     "loadFailed": "Die Duplikatgruppen konnten nicht geladen werden.",
     "retry": "Erneut versuchen",
@@ -983,56 +1104,31 @@
   },
   "folderAutomation": {
     "addTitle": "Ordner hinzufügen",
-    "editTitle": "Ordnerautomatisierung bearbeiten",
+    "editTitle": "Ordnereinstellungen",
     "folder": "Ordner",
     "save": "Einstellungen speichern",
     "empty": "Noch keine Ordner für die Automatisierung eingerichtet.",
     "allFolders": "Alle Ordner",
-    "scheduleCount": "Aktive Zeitpläne: {{count, number}}",
     "disabled": "Deaktiviert",
-    "enable": "„{{action}}“ aktivieren",
-    "automaticTriggers": "Wenn du dies ausschaltest, pausieren automatische Läufe. Deine Einstellungen für die Auslöser bleiben erhalten.",
-    "watch": "Dateiänderungen überwachen",
-    "watchDescription": "Dateiänderungen starten nach dem Schreiben einen Scan, aber nur, wenn die automatische Suche in der Musiksammlung aktiviert ist.",
+    "enable": "Ordnerautomatisierung aktivieren",
+    "pauseHint": "Beim Pausieren werden neue Auslöser übersprungen. Eingereihte Läufe werden fortgesetzt.",
     "grace": "Wartezeit nach dem Schreiben (Sekunden)",
     "graceDescription": "Wartet nach externen Schreibvorgängen vor dem Umbenennen oder Ersetzen von Dateien. Die Vorgabe beträgt 5 Minuten.",
     "graceInvalid": "Gib eine ganze Anzahl Sekunden zwischen 0 und {{max, number}} ein.",
     "graceSummary": "Wartezeit nach dem Schreiben {{seconds, number}} s",
-    "schedule": {
-      "heading": "Tägliche Ausführungszeiten",
-      "add": "Uhrzeit hinzufügen",
-      "remove": "Uhrzeit entfernen",
-      "duplicate": "Diese Uhrzeit ist bereits eingeplant.",
-      "missed": "Der Server überspringt geplante Läufe, die während seiner Ausfallzeit fällig waren."
-    },
-    "tagScope": {
-      "label": "Dateien für geplantes Tagging",
-      "incremental": "Nur neue oder geänderte Dateien",
-      "whole_directory": "Jedes Mal den ganzen Ordner prüfen"
-    },
-    "tagOnDiscovery": "Beim Scan neu erkannte Dateien mit Tags versehen",
-    "tagOnDiscoveryDescription": "Versieht Dateien mit Tags, wenn sie bei einem manuellen, geplanten oder durch Dateiänderungen ausgelösten Scan erstmals gefunden werden. Bereits importierte Dateien werden übersprungen.",
-    "organizeOnDiscovery": "Ausführen, wenn ein Scan neue Dateien findet",
-    "includeExisting": "Auch bereits importierte Musik mit Tags versehen",
-    "includeExistingDescription": "Beim Speichern wird ein einmaliger, separater Tagging-Auftrag mit diesen Einstellungen eingereiht.",
-    "duplicatesManualOnly": "Die automatische Duplikatsuche wurde eingestellt. Gespeicherte Einstellungen bleiben erhalten. Starte die Suche manuell.",
+    "ignore": "Ignorierte Pfade",
+    "ignoreHint": "Ein Muster pro Zeile, relativ zu diesem Ordner. Alle Läufe aus diesem Ordner überspringen passende Pfade.",
     "scope": {
       "parentPreview": "Nach dem Speichern verwendet {{folder}} diese Regeln. Die Automatisierung von {{parent}} überspringt diesen Ordner.",
       "parent": "Unabhängig vom übergeordneten Ordner",
       "childrenPreview": "Diese Ordner behalten nach dem Speichern ihre eigenen Regeln.",
       "children": "Separat verwaltete Unterordner",
-      "standalonePreview": "Diese Regeln gelten hier und in Unterordnern ohne eigene Einstellungen."
+      "standalonePreview": "Diese Einstellungen gelten hier und in Unterordnern ohne eigene Automatisierung."
     },
-    "backfillPending": "Einstellungen gespeichert. Einmaliger Tagging-Auftrag wird eingereiht…",
-    "backfillFailed": "Einstellungen gespeichert. Der einmalige Tagging-Auftrag konnte nicht eingereiht werden.",
-    "backfillFailedWithDetail": "Einstellungen gespeichert. Der einmalige Tagging-Auftrag konnte nicht eingereiht werden ({{detail}}).",
-    "remove": "Entfernen",
     "removeTitle": "Ordnerautomatisierung entfernen",
-    "removeConfirm": "Automatisierung für {{folder}} entfernen? Eingereihte Aufträge laufen mit ihren ursprünglichen Einstellungen weiter.",
-    "watchQuiet": "Ruhezeit nach Änderungen (Sekunden)",
-    "watchQuietDescription": "Ein überwachter Ordner startet seine Aufträge erst, wenn so lange keine neuen Änderungen eintreffen. Standard sind 10 Sekunden.",
-    "watchQuietInvalid": "Ganze Sekundenzahl zwischen 1 und {{max, number}} eingeben.",
-    "watchQuietSummary": "Startet nach {{seconds, number}} s ohne Änderungen"
+    "removeConfirm": "Alle Pläne und Zeitpläne für {{folder}} entfernen?",
+    "saved": "Ordnereinstellungen gespeichert.",
+    "deleted": "Ordnerautomatisierung entfernt."
   },
   "jobControl": {
     "queue": "Auftragswarteschlange",
@@ -1110,8 +1206,7 @@
   },
   "trigger": {
     "manual": "Manuell",
-    "automatic": "Geplant",
-    "watch": "Überwachung"
+    "automatic": "Geplant"
   },
   "folders": {
     "heading": "Ordner",
@@ -1130,13 +1225,11 @@
     "blockedBy_one": "Wartet auf {{count, number}} anderen Auftrag",
     "blockedBy_other": "Wartet auf {{count, number}} andere Aufträge",
     "conflictingPaths": "Konfliktpfade",
-    "watchWindow": "Dateien: {{count, number}} · Erste Änderung: {{first}} · Letzte Änderung: {{last}}",
     "waitingForJob": "Wartet auf <job/>",
     "rateLimited": "{{provider}} begrenzt Anfragen",
     "busyFiles": "Dateien belegt ({{count, number}})",
     "sharedBlocker": "Weiter oben in der Wartekette aufgeführt",
     "waitChain": "Wartekette",
-    "combinedTriggers": "{{count, number}} Auslösungen zusammengefasst",
     "showBusySkipped": "Wegen Belegung übersprungene Dateien anzeigen ({{count, number}})",
     "heading": "Warteschlange",
     "summaryIdle": "Es läuft nichts.",
@@ -1149,9 +1242,6 @@
     "originOn": "{{trigger}} · {{folder}}"
   },
   "jobState": {
-    "collecting_one": "Änderungen werden gesammelt · {{count, number}} Datei · letzte Änderung {{when}}",
-    "collecting_other": "Änderungen werden gesammelt · {{count, number}} Dateien · letzte Änderung {{when}}",
-    "collectingNoFiles": "Änderungen werden gesammelt · warte auf die erste Datei",
     "cancelledResumable": "Abgebrochen. Bisherige Ergebnisse bleiben erhalten.",
     "cancelledKept": "Abgebrochen. Bisherige Ergebnisse bleiben erhalten. Dieser Auftrag lässt sich nicht fortsetzen.",
     "interrupted": "Der Dienst wurde während dieses Auftrags neu gestartet. Bisherige Ergebnisse bleiben erhalten.",
@@ -1279,21 +1369,21 @@
     "skippedUnavailable_other": "{{count, number}} Dateien sind nicht mehr verfügbar und werden übersprungen."
   },
   "actionTitle": {
-    "cleanup_scan": "Bibliothek bereinigen",
     "scan": "Dateien scannen",
     "find_duplicates": "Duplikate suchen",
     "tag": "Aus Quellen taggen",
     "archive_music": "Musik archivieren",
+    "cleanup_scan": "Bibliothek bereinigen",
     "refine": "Tags bearbeiten"
   },
   "outcome": {
     "all": "Alle Ergebnisse {{formatted}}",
     "byReason": "Nach Grund filtern",
-    "wholeJob": "Die Zahlen gelten für den ganzen Auftrag, nicht für die aktuelle Suche oder die Tag-Filter.",
     "noData": "Keine Daten",
     "noneSelectedHint": "Es ist kein Ergebnistyp ausgewählt, deshalb werden keine Ergebnisse angezeigt.",
     "showAll": "Alle Ergebnisse anzeigen",
-    "reset": "Auf Standard zurücksetzen"
+    "reset": "Auf Standard zurücksetzen",
+    "wholeJob": "Die Zahlen gelten für den ganzen Auftrag, nicht für die aktuelle Suche oder die Tag-Filter."
   },
   "observation": {
     "discovered": "Neu",
@@ -1308,6 +1398,8 @@
     "title": "Warum dieses Ergebnis",
     "loading": "Details werden geladen",
     "loadFailed": "Die Details dieses Ergebnisses konnten nicht geladen werden.",
+    "noCause": "Für dieses fehlgeschlagene Ergebnis wurde keine Ursache erfasst.",
+    "copies": "Kopien",
     "fileErrors": "Dateifehler",
     "sources": "Quellen",
     "stage": {
@@ -1335,8 +1427,6 @@
       "strict": "Strenger Treffer",
       "relaxed": "Toleranter Treffer"
     },
-    "noCause": "Für dieses fehlgeschlagene Ergebnis wurde keine Ursache erfasst.",
-    "copies": "Kopien",
     "albumSources": "Quellen für die Albumsuche",
     "lookupUsageHint": "Die Zählung umfasst auch die Aktivität der Dienste, die bei der Katalogabfrage im Hintergrund genutzt wurden.",
     "albumLookupHint": "Die Abfrage gilt für das gesamte Album. Sie kann Angaben für Ordnernamen und bei bevorzugten Online-Katalogen Album-Tags aus einer eindeutig bestätigten Veröffentlichung liefern.",
@@ -1460,38 +1550,5 @@
     "seek": "Wiedergabeposition",
     "show": "Anzeigen",
     "close": "Wiedergabe beenden"
-  },
-  "fileOrganization": {
-    "updateCue": "CUE-Verweise aktualisieren",
-    "updateCueHint": "Passt CUE-Verweise an verschobene oder umbenannte Titel an. Bei ausgeschalteter Option bleibt der Inhalt der CUE-Dateien unverändert. Verweise können dadurch ungültig werden.",
-    "cueOn": "Ein",
-    "cueOff": "Aus",
-    "attachmentPolicy": "Gleichnamige Begleitdateien",
-    "attachmentScope": "Gilt für erkannte Begleitdateien wie Cover und Booklets. Unbekannte Dateien bleiben am ursprünglichen Ort. Gleichnamige CUE-Dateien werden immer alle behalten.",
-    "policy": {
-      "best": "Beste Datei behalten",
-      "keep_all": "Alle behalten"
-    },
-    "policyHint": {
-      "best": "Bei Bildern zählen Öffnbarkeit, Pixelzahl und Dateigröße in dieser Reihenfolge. Bei anderen Begleitdateien gewinnt die größere Datei. Bei Gleichstand bleibt die vorhandene Zieldatei erhalten.",
-      "keep_all": "Nummeriert Dateien mit unterschiedlichen Inhalten. Von nachweislich inhaltsgleichen Begleitdateien bleibt eine Kopie erhalten."
-    },
-    "reasonCount": "{{reason}} ({{value}})",
-    "collisionHint": "Beide Titel wurden behalten. Die Duplikatsuche kann prüfen, ob es sich um dieselbe Aufnahme handelt.",
-    "findDuplicatesHere": "Duplikate in diesem Zielordner suchen…",
-    "partialHint": "Fertige Titel bleiben im Zielordner. Die Pfade und Details unten zeigen, welche Arbeiten offen sind.",
-    "attachments": "Begleitdateien",
-    "attachmentSource": "Quellpfad",
-    "attachmentTarget": "Zielpfad",
-    "attachmentAction": {
-      "moved": "Verschoben",
-      "renamed": "Unter neuem Namen behalten",
-      "kept_target": "Zieldatei behalten und Quellkopie gelöscht",
-      "replaced_target": "Ersetzt und vorherige Zieldatei gelöscht",
-      "deduplicated": "Identische Kopie gelöscht",
-      "updated": "Aktualisiert",
-      "retained": "Am ursprünglichen Ort behalten",
-      "failed": "Fehlgeschlagen"
-    }
   }
 }

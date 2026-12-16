@@ -36,9 +36,6 @@ macro_rules! history_fenced {
                 OR EXISTS (SELECT 1 FROM duplicate_queue d WHERE d.job_id = m.id)
                 OR EXISTS (SELECT 1 FROM cleanup_operations o WHERE o.job_id = m.id AND o.status IN ('queued', 'running'))
                 OR EXISTS (SELECT 1 FROM cleanup_targets t WHERE t.job_id = m.id AND t.checkpoint IS NOT NULL)
-                OR EXISTS (SELECT 1 FROM source_runs r JOIN jobs child ON child.id = r.job_id
-                           WHERE r.wait_for = m.id AND child.status IN ('queued', 'running', 'waiting_for_writes'))
-                OR EXISTS (SELECT 1 FROM jobs child WHERE child.watch_batch_id = m.id AND child.id <> m.id)
                 OR (m.id <> j.id AND EXISTS (SELECT 1 FROM workflow_steps WHERE run_id = m.id)))
         )"
     };
@@ -526,8 +523,8 @@ impl Store {
                     // Keep outcomes in the incremental baseline, but release
                     // claims that never produced a durable result.
                     sqlx::query(
-                        "DELETE FROM source_action_seen WHERE job_id = $1 AND NOT EXISTS (
-                            SELECT 1 FROM job_items i WHERE i.job_id = $1 AND i.path = source_action_seen.path
+                        "DELETE FROM source_step_seen WHERE job_id = $1 AND NOT EXISTS (
+                            SELECT 1 FROM job_items i WHERE i.job_id = $1 AND i.path = source_step_seen.path
                          )",
                     )
                     .bind(job)
@@ -781,10 +778,7 @@ mod tests {
     use super::*;
     use crate::{
         application::queued,
-        domain::{
-            jobs::{JobItem, JobKind, JobStatus},
-            sources::{JobOrigin, Source, SourceRunMode, Trigger},
-        },
+        domain::jobs::{JobItem, JobKind, JobStatus},
     };
 
     fn archive_writer(directory: String) -> Result<crate::domain::jobs::Job> {
@@ -905,9 +899,8 @@ mod tests {
             .await?;
 
         let original_position = store.admission_queue().await?[0].position;
-        let mut watching = queued(JobKind::Scan, String::new())?;
-        watching.status = JobStatus::WaitingForWrites;
-        store.create_scoped(&watching, root).await?;
+        let later = queued(JobKind::Scan, String::new())?;
+        store.create_scoped(&later, root).await?;
         let restart_at = jiff::Timestamp::now().as_millisecond();
         store.recover_queue(root, restart_at).await?;
         assert!(
@@ -917,27 +910,15 @@ mod tests {
                 .unwrap()
                 .usage_complete
         );
-        assert!(
-            store
-                .job_statistics(&watching.id, 100_000)
-                .await?
-                .unwrap()
-                .usage_complete
-        );
         assert_eq!(
             store.pending_ids().await?,
-            [tag.id.clone(), scan.id.clone()]
+            [tag.id.clone(), scan.id.clone(), later.id.clone()]
         );
         let restarted = store.admission_queue().await?;
         assert_eq!(restarted[0].job.id, tag.id);
         assert_eq!(restarted[0].position, original_position);
         assert_eq!(restarted[1].job.id, scan.id);
-        assert_eq!(restarted[2].job.id, watching.id);
-        assert!(
-            !store
-                .claim_dispatch(&watching.id, restarted[2].position)
-                .await?
-        );
+        assert_eq!(restarted[2].job.id, later.id);
         assert_eq!(store.snapshot(&scan.id).await?.unwrap().failed, 0);
         let attempts = store.job_attempts(&scan.id).await?;
         assert!(attempts[0].started_at.is_some());
@@ -959,9 +940,10 @@ mod tests {
         assert!(store.resume(&tag.id, root).await?);
         assert!(!store.resume(&tag.id, root).await?);
         let resumed = store.admission_queue().await?;
-        assert_eq!(resumed[0].job.id, watching.id);
+        assert_eq!(resumed[0].job.id, later.id);
         assert_eq!(resumed[1].job.id, tag.id);
         assert!(resumed[1].position > resumed[0].position);
+        assert!(store.request_cancel(&later.id).await?);
         assert!(!store.claim_dispatch(&tag.id, original_position).await?);
         assert!(store.claim_dispatch(&tag.id, resumed[1].position).await?);
         assert!(!store.cancel_requested(&tag.id).await?);
@@ -982,7 +964,7 @@ mod tests {
         assert!(store.resume(&tag.id, root).await?);
         assert!(store.request_cancel(&tag.id).await?);
         assert!(store.pending_ids().await?.is_empty());
-        assert_eq!(store.admission_queue().await?.len(), 1);
+        assert!(store.admission_queue().await?.is_empty());
         assert_eq!(
             store.file_intent(&tag.id, "waiting.wav").await?.as_deref(),
             Some("unpublished")
@@ -1304,68 +1286,6 @@ mod tests {
             JobStatus::Running
         );
         assert!(store.snapshot(&recent.id).await?.unwrap().can_resume);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn history_expiry_preserves_results_in_the_incremental_baseline() -> Result<()> {
-        let store = Store::connect("sqlite::memory:").await?;
-        let source = Source {
-            id: "source".into(),
-            root_key: "test-library".into(),
-            revision: 1,
-            config: Default::default(),
-        };
-        assert!(store.create_folder_automation(&source).await?);
-        let new_run = || -> Result<_> {
-            let mut job = queued(JobKind::Tag, String::new())?;
-            job.origin = Some(JobOrigin {
-                source_id: source.id.clone(),
-                trigger: Trigger::Manual,
-                batch_id: None,
-            });
-            Ok(job)
-        };
-        let expired = new_run()?;
-        assert!(
-            store
-                .start_automation(&source, &expired, SourceRunMode::Incremental)
-                .await?
-        );
-        let paths = [
-            ("recorded.wav".into(), "version-a".into()),
-            ("unfinished.wav".into(), "version-b".into()),
-        ];
-        assert_eq!(
-            store
-                .claim_source_page(&expired, &source.root_key, &paths)
-                .await?
-                .len(),
-            2
-        );
-        store
-            .put_item(
-                &expired.id,
-                &JobItem::failed("recorded.wav".into(), "read_failed"),
-            )
-            .await?;
-        store
-            .set_status(&expired.id, JobStatus::Failed, Some("fixture_failure"))
-            .await?;
-        assert_eq!(store.prune_job_history(i64::MAX, 1).await?, 1);
-
-        let retry = new_run()?;
-        assert!(
-            store
-                .start_automation(&source, &retry, SourceRunMode::Incremental)
-                .await?
-        );
-        assert_eq!(
-            store
-                .claim_source_page(&retry, &source.root_key, &paths)
-                .await?,
-            ["unfinished.wav"]
-        );
         Ok(())
     }
 }

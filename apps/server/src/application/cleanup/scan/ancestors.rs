@@ -28,6 +28,7 @@ pub(in crate::application::cleanup) fn protected_album_now(
     root: &std::path::Path,
     path: &str,
     recovery: &RecoveryEvidence,
+    ignores: IgnorePath,
     own_workspace: Option<&str>,
     check_cancelled: impl Fn() -> Result<()>,
 ) -> Result<Option<String>> {
@@ -45,7 +46,7 @@ pub(in crate::application::cleanup) fn protected_album_now(
                 ..CleanupOptions::default()
             },
             protected_dirs: Vec::new(),
-            ignored_paths: Vec::new(),
+            ignores,
             busy_timeout: Duration::ZERO,
             active_files: None,
             live_activity: None,
@@ -167,6 +168,9 @@ where
         layout: Layout,
     ) -> Result<Option<(PinnedDirectory, Observation)>> {
         (self.check_cancelled)()?;
+        if (self.input.ignores)(path) {
+            return Ok(None);
+        }
         let directory = self.bound_directory(path)?;
         let observed = Observation::directory(path.to_owned(), &directory)?;
         let listing = DirectoryEntries::read(

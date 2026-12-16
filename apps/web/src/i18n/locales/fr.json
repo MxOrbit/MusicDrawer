@@ -46,7 +46,8 @@
     "references": "Références dans les plans",
     "noReferences": "Aucun plan ne référence cette règle.",
     "referencesLoadFailed": "Impossible de charger les références dans les plans.",
-    "referenceLocation": "Plan {{plan}} · Étape {{step}}",
+    "referenceLocation": "{{plan}} · Étape {{step}}",
+    "referenceLink": "{{plan}} · {{step}}",
     "inUse": "Retirez cette règle de toutes les étapes des plans avant de la supprimer.",
     "scanOnly": "Analyse uniquement",
     "rememberMode": "Mémoriser ce mode de recherche",
@@ -81,8 +82,20 @@
     "folderScope": "Tout le dossier, sous-dossiers compris",
     "selectedScope": "Fichiers sélectionnés uniquement",
     "selectedHint": "Les autres pistes du même album restent à leur emplacement actuel.",
+    "scopeLabel": "Périmètre d’archivage",
+    "scopeMode": {
+      "full": "Complet",
+      "database": "Base de données",
+      "scan": "Analyse"
+    },
+    "scopeHelp": {
+      "full": "Replanifie toute la musique des dossiers source et de destination.",
+      "database": "Traite les changements connus à partir de la base de données de la bibliothèque.",
+      "scan": "Analyse"
+    },
+    "scopeTargets": "Dossiers de destination : {{directories}}.",
+    "scopeExtras": "Organiser aussi les autres morceaux des dossiers de destination",
     "automationRun": "Exécuter maintenant · {{action}}",
-    "automationDiscoveryScope": "La découverte de fichiers utilise toujours le périmètre Base de données.",
     "albums": "Par album",
     "tracks": "Par piste",
     "albumScope": "Pistes avec un tag d’album",
@@ -110,8 +123,8 @@
     "attachmentLinked": "Lien créé",
     "attachmentSkipped": "Ignoré",
     "affectedLinkCount_one": "{{count, number}} lien géré et vérifié sera supprimé.",
-    "affectedLinkCount_many": "{{count, number}} liens gérés et vérifiés seront supprimés.",
     "affectedLinkCount_other": "{{count, number}} liens gérés et vérifiés seront supprimés.",
+    "affectedLinkCount_many": "{{count, number}} liens gérés et vérifiés seront supprimés.",
     "deletionPreview": {
       "title": "Suppression lors de l’archivage",
       "prepared": "Vérifiés à la préparation",
@@ -145,31 +158,6 @@
     "merge": "Fusionner les albums d’une même édition",
     "separate": "Garder les albums existants séparés",
     "separateHint": "Si une piste peut appartenir à plusieurs albums, elle reste en place pour permettre une vérification.",
-    "move": "Déplacer les fichiers",
-    "link": "Les autres albums reçoivent des liens symboliques relatifs. Votre lecteur doit les prendre en charge.",
-    "copy": "Les autres albums reçoivent des copies indépendantes. Elles occupent plus d’espace et les modifications restent propres à chaque copie.",
-    "first": "Seul le premier album reçoit le fichier.",
-    "attachments": "Quand un album entier est déplacé, ses fichiers associés communs le suivent. Quand seules certaines pistes sont déplacées, ces fichiers sont copiés. Les fichiers dont l’album est incertain restent en place.",
-    "invalid": "Vérifiez les paramètres d’archivage signalés avant de commencer.",
-    "ambiguous": "Impossible de déterminer l’album de cette piste. Attribuez-la manuellement ou activez la fusion des albums d’une même édition.",
-    "keptName": "Nom de fichier d’origine conservé en raison de tags manquants",
-    "onlyUnchanged": "Aucun fichier n’a été modifié. Le filtre par défaut masque les résultats sans changement.",
-    "albumExcluded": "Piste sans tag d’album exclue",
-    "invalidOptions": "Vérifiez les règles d’archivage, les modèles et les destinations.",
-    "scopeLabel": "Périmètre d’archivage",
-    "scopeMode": {
-      "full": "Complet",
-      "database": "Base de données",
-      "scan": "Analyse"
-    },
-    "scopeHelp": {
-      "full": "Replanifie toute la musique des dossiers source et de destination.",
-      "database": "Traite les changements connus à partir de la base de données de la bibliothèque.",
-      "scan": "Analyse"
-    },
-    "scopeTargets": "Dossiers de destination : {{directories}}.",
-    "scopeExtras": "Organiser aussi les autres morceaux des dossiers de destination",
-    "automationRunScope": "Les exécutions manuelles et planifiées utilisent ce périmètre : {{mode}}.",
     "selection": {
       "strategyLabel": "Traitement des pistes en double",
       "strategy": {
@@ -200,6 +188,8 @@
         "online": "Préférer les catalogues en ligne (correspondance stricte)"
       },
       "useOnline": "Utiliser des sources en ligne pour les métadonnées de l’album",
+      "lookupForNamingAndMetadata": "Cherche l’artiste de l’album ou la date de parution qui manque pour nommer les dossiers. Si vous préférez les catalogues en ligne, une correspondance stricte de l’édition peut aussi fournir les tags d’album du résultat.",
+      "lookupForMetadata": "Si vous préférez les catalogues en ligne, une correspondance stricte de l’édition peut fournir les tags d’album du résultat.",
       "strictOnline": "Les métadonnées en ligne exigent une correspondance stricte de l’édition, selon l’ordre des catalogues.",
       "risk": {
         "choose": "L’évaluation de la qualité peut privilégier la mauvaise copie, notamment après un transcodage.",
@@ -207,19 +197,13 @@
         "link": "Les liens peuvent pointer vers un autre enregistrement source.",
         "unify": "L’uniformisation peut écraser les tags et la pochette existants de l’album.",
         "delete": "Après la publication et la vérification de la meilleure copie, MusicDrawer supprime définitivement les autres copies vérifiées, les fichiers de paroles utilisés uniquement par ces copies et leurs liens gérés qui ont été vérifiés."
-      },
-      "lookupForNamingAndMetadata": "Cherche l’artiste de l’album ou la date de parution qui manque pour nommer les dossiers. Si vous préférez les catalogues en ligne, une correspondance stricte de l’édition peut aussi fournir les tags d’album du résultat.",
-      "lookupForMetadata": "Si vous préférez les catalogues en ligne, une correspondance stricte de l’édition peut fournir les tags d’album du résultat."
+      }
     },
     "comparison": {
       "title": "Comparaison des pistes",
       "winner": "Source audio sélectionnée",
       "quality": "Motif de la sélection",
       "candidates": "Autres copies vérifiées",
-      "contributions": "Tags et pièces jointes utilisés",
-      "albumLookup": "Chaque recherche porte sur l’album entier. La comparaison indique ce qui a été utilisé dans le résultat.",
-      "fingerprintFallback": "Les empreintes audio de certaines copies n’étaient pas disponibles. Pour ces copies, seuls les fichiers ou les flux audio décodés identiques ont été retenus.",
-      "review": "Examiner les autres copies",
       "rejected": "Candidats écartés",
       "rejectedReason": {
         "unverified_release": "Impossible de vérifier l’édition",
@@ -235,8 +219,23 @@
         "lyrics": "Différences de paroles",
         "cover": "Différences de pochette"
       },
-      "detailsUnavailable": "Détails indisponibles"
-    }
+      "detailsUnavailable": "Détails indisponibles",
+      "contributions": "Tags et pièces jointes utilisés",
+      "albumLookup": "Chaque recherche porte sur l’album entier. La comparaison indique ce qui a été utilisé dans le résultat.",
+      "fingerprintFallback": "Les empreintes audio de certaines copies n’étaient pas disponibles. Pour ces copies, seuls les fichiers ou les flux audio décodés identiques ont été retenus.",
+      "review": "Examiner les autres copies"
+    },
+    "move": "Déplacer les fichiers",
+    "link": "Les autres albums reçoivent des liens symboliques relatifs. Votre lecteur doit les prendre en charge.",
+    "copy": "Les autres albums reçoivent des copies indépendantes. Elles occupent plus d’espace et les modifications restent propres à chaque copie.",
+    "first": "Seul le premier album reçoit le fichier.",
+    "attachments": "Quand un album entier est déplacé, ses fichiers associés communs le suivent. Quand seules certaines pistes sont déplacées, ces fichiers sont copiés. Les fichiers dont l’album est incertain restent en place.",
+    "invalid": "Vérifiez les paramètres d’archivage signalés avant de commencer.",
+    "ambiguous": "Impossible de déterminer l’album de cette piste. Attribuez-la manuellement ou activez la fusion des albums d’une même édition.",
+    "keptName": "Nom de fichier d’origine conservé en raison de tags manquants",
+    "onlyUnchanged": "Aucun fichier n’a été modifié. Le filtre par défaut masque les résultats sans changement.",
+    "albumExcluded": "Piste sans tag d’album exclue",
+    "invalidOptions": "Vérifiez les règles d’archivage, les modèles et les destinations."
   },
   "cleanup": {
     "scanCategories": "Catégories à analyser",
@@ -390,12 +389,12 @@
     }
   },
   "jobKind": {
-    "library_delete": "Suppression de la bibliothèque",
-    "cleanup_scan": "Nettoyage de la bibliothèque",
     "scan": "Analyse de la bibliothèque",
     "find_duplicates": "Rechercher les doublons",
     "tag": "Renseigner les tags",
     "archive_music": "Archivage de la musique",
+    "cleanup_scan": "Nettoyage de la bibliothèque",
+    "library_delete": "Suppression de la bibliothèque",
     "refine": "Modification manuelle des tags",
     "workflow": "Flux de travail"
   },
@@ -407,7 +406,6 @@
     "partially_failed": "Partiellement en échec",
     "failed": "En échec",
     "cancelled": "Annulée",
-    "waiting_for_writes": "Collecte des modifications",
     "interrupted": "Interrompu"
   },
   "itemStatus": {
@@ -422,10 +420,26 @@
     "cleanup_scan_failed": "L’analyse de nettoyage n’a pas pu se terminer",
     "workflow_step_interrupted": "Une étape a été interrompue.",
     "recovery_unavailable": "Cette tâche n’a pas pu être récupérée en toute sécurité.",
+    "archive_mapping_ambiguous": "Plusieurs correspondances d’archivage sont possibles",
+    "archive_mapping_unverified": "Impossible de vérifier la correspondance d’archivage",
+    "archive_mapping_different": "Le contenu du candidat à l’archivage diffère",
+    "archive_already_mapped": "Correspondance déjà établie avec un morceau archivé",
+    "archive_unknown_target": "La destination contient des morceaux sans correspondance vérifiée",
+    "automation_ignored": "Une exclusion de l’automatisation protège un fichier ou un chemin associé",
     "archive_peer_changed": "Les informations qui rattachaient cette piste à la même édition ont changé. Le fichier est resté à son emplacement.",
     "album_assignment_ambiguous": "Impossible de déterminer l’album de cette piste. Attribuez-la manuellement ou activez la fusion des albums d’une même édition.",
     "filename_preserved": "Nom de fichier d’origine conservé en raison de tags manquants",
+    "archive_other_copy": "Autre copie conservée sur place",
+    "archive_copy_moved": "Autre copie déplacée",
+    "archive_copy_deleted": "Autre copie supprimée définitivement",
+    "archive_selection_changed": "Une copie a changé après la comparaison",
+    "archive_fingerprint_unavailable": "Empreintes audio indisponibles",
+    "archive_disposition_directory": "Le dossier des autres copies est en conflit avec cet archivage",
+    "archive_units_combined": "Contenu de la piste fusionné",
     "non_album_track_excluded": "Piste sans tag d’album exclue",
+    "tags_already_complete": "Les tags sélectionnés sont déjà complets",
+    "fields_filled_by_previous_sources": "Les sources précédentes ont rempli les champs sélectionnés",
+    "musicbrainz_fields_only": "Les champs restants ne peuvent venir que de MusicBrainz",
     "missing_tags": "Tags manquants",
     "destination_exists": "La destination existe déjà",
     "cross_device": "La destination se trouve sur un autre système de fichiers",
@@ -435,8 +449,8 @@
     "lyrics_unverified": "Les paroles ou les sous-titres n’ont pas pu être vérifiés. Le contenu existant a été conservé.",
     "source_changed": "La vérification du fichier a échoué",
     "source_file_changed": "Impossible de confirmer le fichier d’origine",
-    "file_busy_timeout": "Fichier ignoré après expiration du délai d’attente de sa disponibilité",
     "file_busy": "Le fichier est occupé",
+    "file_busy_timeout": "Fichier ignoré après expiration du délai d’attente de sa disponibilité",
     "source_missing": "Le fichier a disparu pendant la tâche",
     "invalid_filename": "Le modèle a généré un nom de fichier non valide",
     "invalid_path": "Chemin non valide",
@@ -463,6 +477,7 @@
     "archive_conflict": "Conflit d’archivage",
     "archive_incomplete": "Archivage interrompu",
     "album_metadata_ambiguous": "Les tags de l’album sont ambigus",
+    "directory_unavailable": "Ce dossier est indisponible.",
     "album_link_conflict": "Le chemin du lien d’album est déjà occupé",
     "album_link_failed": "Impossible de créer le lien d’album",
     "album_link_pending": "Mise à jour du lien interrompue. Une nouvelle tentative est prévue",
@@ -471,6 +486,11 @@
     "album_copy_failed": "Impossible de créer la copie d’album",
     "album_disambiguated": "Nom du dossier d’album ajusté",
     "album_joined": "Ajout à un album existant",
+    "album_merged": "Fusionné dans un album existant",
+    "album_collision_kept": "Titres de même nom conservés",
+    "album_partial": "Album partiellement archivé",
+    "album_attachments_recovered": "Pièces jointes restantes de l’album récupérées",
+    "album_attachment_failed": "Impossible de traiter une pièce jointe de l’album",
     "album_dependency_cycle": "Ignoré car les déplacements d’albums dépendent les uns des autres",
     "album_archive_conflict": "Conflit lors de l’archivage de l’album",
     "refinement_changed": "Le fichier a changé depuis son ouverture dans l’éditeur",
@@ -479,39 +499,18 @@
     "fingerprint_unavailable_for_file": "Aucune empreinte audio pour ce fichier",
     "duplicate_link_skipped": "Lien ignoré",
     "unknown": "Autre motif ({{code}})",
-    "tags_already_complete": "Les tags sélectionnés sont déjà complets",
-    "fields_filled_by_previous_sources": "Les sources précédentes ont rempli les champs sélectionnés",
-    "musicbrainz_fields_only": "Les champs restants ne peuvent venir que de MusicBrainz",
-    "directory_unavailable": "Ce dossier est indisponible.",
-    "album_merged": "Fusionné dans un album existant",
-    "album_collision_kept": "Titres de même nom conservés",
-    "album_partial": "Album partiellement archivé",
-    "album_attachments_recovered": "Pièces jointes restantes de l’album récupérées",
-    "album_attachment_failed": "Impossible de traiter une pièce jointe de l’album",
     "album_info_complete": "Les informations locales de l’album suffisent pour le modèle de dossier",
-    "album_lookup_disabled": "La recherche d’albums en ligne était désactivée",
-    "archive_mapping_ambiguous": "Plusieurs correspondances d’archivage sont possibles",
-    "archive_mapping_unverified": "Impossible de vérifier la correspondance d’archivage",
-    "archive_mapping_different": "Le contenu du candidat à l’archivage diffère",
-    "archive_already_mapped": "Correspondance déjà établie avec un morceau archivé",
-    "archive_unknown_target": "La destination contient des morceaux sans correspondance vérifiée",
-    "archive_other_copy": "Autre copie conservée sur place",
-    "archive_copy_moved": "Autre copie déplacée",
-    "archive_copy_deleted": "Autre copie supprimée définitivement",
-    "archive_selection_changed": "Une copie a changé après la comparaison",
-    "archive_fingerprint_unavailable": "Empreintes audio indisponibles",
-    "archive_disposition_directory": "Le dossier des autres copies est en conflit avec cet archivage",
-    "archive_units_combined": "Contenu de la piste fusionné"
+    "album_lookup_disabled": "La recherche d’albums en ligne était désactivée"
   },
   "errors": {
     "library_delete_changed": "Les fichiers ont changé pendant la préparation de l’aperçu. Réessayez.",
     "library_delete_unavailable": "Cette sélection ne peut plus être supprimée.",
+    "cleanup_candidate_changed": "Cet élément a changé ou a disparu après l’analyse. Relancez l’analyse pour consulter les résultats actuels.",
+    "cleanup_candidate_not_found": "Cet élément ne figure plus dans les résultats de l’analyse.",
+    "cleanup_preview_unavailable": "L’aperçu de cet élément est indisponible.",
     "invalid_cleanup_query": "La demande de nettoyage est invalide.",
     "cleanup_selection_unavailable": "Certains éléments sélectionnés sont indisponibles ou en cours de nettoyage dans une autre opération. Consultez les résultats ou relancez une analyse complète.",
     "cleanup_operation_not_found": "Cette opération de nettoyage est indisponible.",
-    "cleanup_preview_unavailable": "L’aperçu de cet élément est indisponible.",
-    "cleanup_candidate_not_found": "Cet élément ne figure plus dans les résultats de l’analyse.",
-    "cleanup_candidate_changed": "Cet élément a changé ou a disparu après l’analyse. Relancez l’analyse pour consulter les résultats actuels.",
     "directory_unavailable": "Ce dossier est indisponible.",
     "invalid_template": "Un modèle de nom de dossier ou de fichier n’est pas valide.",
     "invalid_page_size": "La taille de page demandée n’est pas valide.",
@@ -524,6 +523,7 @@
     "invalid_job": "Les options de cette tâche ne sont pas valides.",
     "invalid_rule": "Vérifiez le nom de la règle et les réglages de la tâche.",
     "rule_changed": "Cette règle a été modifiée ou supprimée. Rechargez-la pour voir la dernière version.",
+    "rule_directory_conflict": "Le dossier des autres copies contient un dossier source qui utilise cette règle. Choisissez un autre dossier.",
     "rule_not_found": "Cette règle n’existe plus.",
     "rule_in_use": "Retirez toutes les références dans les plans avant de supprimer cette règle.",
     "invalid_source": "Les paramètres de cette source ne sont pas valides.",
@@ -547,7 +547,6 @@
     "unknown": "La requête a été rejetée ({{code}}).",
     "invalid_tagging_options": "Choisissez au moins une source de métadonnées et un champ. Supprimez les doublons.",
     "source_directory_in_use": "Ce dossier a déjà des réglages d’automatisation.",
-    "source_action_unavailable": "Enregistrez d’abord les paramètres de cette tâche.",
     "job_already_finished": "Cette tâche est déjà terminée.",
     "cancel_preview_changed": "Les conséquences de l’annulation ont changé."
   },
@@ -562,17 +561,17 @@
   },
   "newJob": {
     "kindDescription": {
-      "cleanup_scan": "Recherche les éléments à examiner dans ce dossier et ses sous-dossiers. L’analyse est en lecture seule.",
       "find_duplicates": "Recherche les copies d’un même enregistrement dans le dossier et ses sous-dossiers. Examinez ensuite chaque groupe et choisissez les copies à supprimer. L’analyse ne supprime aucun fichier.",
       "scan": "Lit les tags, les pochettes et les paroles des fichiers audio dans le dossier et ses sous-dossiers. Aucun fichier n’est modifié.",
+      "cleanup_scan": "Recherche les éléments à examiner dans ce dossier et ses sous-dossiers. L’analyse est en lecture seule.",
       "tag": "Recherche en ligne les tags de chaque fichier audio du dossier et de ses sous-dossiers, puis les enregistre. Par défaut, seuls les tags manquants sont renseignés."
     },
     "directory": "Dossier",
     "sourceDirectory": "Dossier source",
     "browse": "Parcourir…",
     "submit": {
-      "cleanup_scan": "Analyser",
       "scan": "Lancer l’analyse",
+      "cleanup_scan": "Analyser",
       "find_duplicates": "Rechercher les doublons",
       "tag": "Lancer l’ajout de tags"
     },
@@ -599,42 +598,133 @@
     "openFolder": "Ouvrir {{name}}"
   },
   "origin": {
-    "detail": "{{trigger}} · Source {{source}}",
+    "detail": "{{plan}} · {{trigger}} · {{source}}",
     "trigger": {
       "manual": "Exécution manuelle",
-      "watch": "Surveillance du dossier",
-      "schedule": "Exécution quotidienne",
-      "discovery": "Détection lors d’une analyse"
+      "schedule": "Exécution planifiée"
     }
   },
   "sources": {
-    "loadFailed": "Impossible de charger les dossiers sources.",
+    "loadFailed": "Impossible de charger les dossiers d’automatisation.",
     "retry": "Réessayer",
-    "fact": {
-      "action": "Action"
-    },
-    "watchOn": "Surveillance active",
-    "watchOff": "Surveillance désactivée",
-    "scheduleNone": "Aucune planification",
-    "scheduleDaily": "Tous les jours à {{time}} ({{timezone}})",
-    "schedulePaused": "Tous les jours à {{time}} ({{timezone}}), en pause",
-    "runNow": {
-      "scan": "Analyser maintenant"
-    },
-    "runFailed": "Impossible de lancer l’action de la source.",
-    "runFailedWithDetail": "Impossible de lancer l’action de la source ({{detail}}).",
-    "edit": "Modifier",
-    "deleteFailed": "Impossible de supprimer la source.",
-    "deleteFailedWithDetail": "Impossible de supprimer la source ({{detail}}).",
+    "runNow": "Exécuter maintenant",
+    "runFailed": "Impossible de mettre l’exécution en file d’attente.",
+    "savedTriggerOnly": "Enregistrez toutes les modifications du plan avant de lancer une exécution planifiée.",
+    "deleteFailed": "Impossible de supprimer l’automatisation de ce dossier.",
     "form": {
-      "folderLocked": "Le dossier ne peut plus être modifié après la création de la source.",
-      "time": "Heure",
-      "timeInvalid": "Saisissez une heure, par exemple 03:30.",
-      "timezone": "Fuseau horaire",
-      "timezoneInvalid": "Choisissez un fuseau horaire.",
-      "cancel": "Annuler",
-      "saveFailed": "Impossible d’enregistrer la source.",
-      "saveFailedWithDetail": "Impossible d’enregistrer la source ({{detail}})."
+      "folderLocked": "Le dossier est fixé après son ajout.",
+      "saveFailed": "Vos modifications d’automatisation n’ont pas pu être enregistrées.",
+      "conflict": "Ce dossier dispose de réglages plus récents. Votre brouillon est toujours ici. Rouvrez l’éditeur pour repartir des derniers réglages enregistrés."
+    },
+    "status": {
+      "enabled": "Activée",
+      "directory": "Dossier en pause",
+      "plan": "Plan en pause",
+      "trigger": "Déclencheur en pause"
+    },
+    "notice": {
+      "affected_one": "{{count, number}} exécution concernée continuera avec ses réglages envoyés. Les modifications s’appliquent aux prochaines exécutions.",
+      "affected_other": "{{count, number}} exécutions concernées continueront avec leurs réglages envoyés. Les modifications s’appliquent aux prochaines exécutions.",
+      "affected_many": "{{count, number}} exécutions concernées continueront avec leurs réglages envoyés. Les modifications s’appliquent aux prochaines exécutions.",
+      "view": "Voir l’exécution concernée",
+      "viewIndexed": "Voir l’exécution concernée {{index, number}}"
+    }
+  },
+  "plans": {
+    "risks": {
+      "remove": "Suppression définitive possible",
+      "overwrite": "Écrasement possible",
+      "attachments": "pièces jointes de même nom",
+      "verifiedCopies": "autres copies vérifiées, paroles et liens gérés qui leur sont propres",
+      "trackMetadata": "tags, illustrations et paroles des pistes",
+      "albumMetadata": "tags et pochettes des albums",
+      "details": "Détails des risques"
+    },
+    "add": "Ajouter un plan",
+    "edit": "Modifier le plan",
+    "save": "Enregistrer le plan",
+    "saved": "Plan enregistré.",
+    "deleted": "Plan supprimé.",
+    "delete": "Supprimer le plan",
+    "deleteConfirm": "Supprimer « {{name}} » et ses planifications ?",
+    "empty": "Aucun plan dans ce dossier pour le moment.",
+    "name": "Nom du plan",
+    "nameRequired": "Saisissez un nom de plan de 1 à 128 caractères, sans caractères de contrôle.",
+    "enabled": "Activer le plan",
+    "latest": "Dernière exécution · {{status}}",
+    "noRuns": "Aucune exécution pour le moment",
+    "missingReference": "Le dossier, le plan ou l’étape référencé n’est plus disponible.",
+    "steps": "Étapes",
+    "stepsHint": "Les étapes s’exécutent dans cet ordre. Si une étape échoue, l’exécution continue avec la suivante.",
+    "addStep": "Ajouter une étape",
+    "stepPosition": "{{position, number}}. {{task}}",
+    "dragStep": "Faites glisser l’étape {{position, number}} pour la réordonner",
+    "moveStepUp": "Déplacer l’étape {{position, number}} vers le haut",
+    "moveStepDown": "Déplacer l’étape {{position, number}} vers le bas",
+    "removeStep": "Retirer l’étape {{position, number}}",
+    "stepRequired": "Ajoutez au moins une étape.",
+    "independent": "Configuration indépendante",
+    "rule": "Référence à une règle globale",
+    "ruleFollowing": "Cette étape utilise la règle globale actuelle à chaque mise en file d’une exécution.",
+    "ruleMissing": "Cette règle n’est pas disponible. Choisissez une autre règle ou utilisez des réglages indépendants.",
+    "chooseRule": "Choisir une règle globale",
+    "convert": "Convertir en configuration indépendante",
+    "editOriginal": "Modifier la règle globale",
+    "invalidStep": "Complétez les réglages de la tâche pour cette étape.",
+    "mode": "Mode d’exécution",
+    "modes": {
+      "whole_directory": "Dossier entier",
+      "incremental": "Fichiers nouveaux ou modifiés",
+      "imported": "Fichiers importés précédemment",
+      "full": "Archive complète",
+      "database": "Incrément de la base de données",
+      "scan": "Incrément de l’analyse"
+    },
+    "targetExtras": "Organiser aussi les autres morceaux des dossiers de destination (incrément de l’analyse uniquement)",
+    "schedules": "Planifications",
+    "noSchedules": "Aucune planification pour le moment.",
+    "addSchedule": "Ajouter une planification",
+    "removeSchedule": "Retirer la planification {{position, number}}",
+    "schedulePosition": "Planification {{position, number}}",
+    "enableSchedule": "Activer la planification",
+    "overrides": "Remplacements du mode d’étape",
+    "overrideLabel": "Mode de l’étape {{position, number}} · {{task}}",
+    "inheritMode": "Utiliser le mode de l’étape · {{mode}}"
+  },
+  "schedules": {
+    "frequency": "Répétition",
+    "kinds": {
+      "interval": "Intervalle fixe",
+      "hourly": "Toutes les heures",
+      "daily": "Quotidien",
+      "weekly": "Hebdomadaire",
+      "monthly": "Mensuel",
+      "cron": "Cron personnalisé"
+    },
+    "timezone": "Fuseau horaire",
+    "timezoneHint": "Utilisez un fuseau horaire tel que Europe/Berlin ou UTC.",
+    "time": "Heure",
+    "minutes": "Intervalle en minutes",
+    "minute": "Minute de l’heure",
+    "weekdays": "Jours de la semaine",
+    "monthDay": "Jour du mois",
+    "lastDay": "Dernier jour du mois",
+    "expression": "Expression Cron",
+    "expressionHint": "Utilisez cinq champs, par exemple 0 3 * * 1-5.",
+    "invalid": "Vérifiez les valeurs de planification et le fuseau horaire.",
+    "previewing": "Vérification de la prochaine exécution…",
+    "previewFailed": "Impossible de charger l’heure de la prochaine exécution.",
+    "next": "Prochaine exécution {{time}} ({{timezone}})",
+    "summary": {
+      "interval_one": "Toutes les {{count, number}} minute",
+      "interval_other": "Toutes les {{count, number}} minutes",
+      "interval_many": "Toutes les {{count, number}} minutes",
+      "hourly": "Chaque heure à la minute {{minute}}",
+      "daily": "Chaque jour à {{time}}",
+      "weekly": "{{weekdays}} à {{time}}",
+      "monthly": "Le {{day, number}} de chaque mois à {{time}}",
+      "lastDay": "Le dernier jour de chaque mois à {{time}}",
+      "cron": "Cron {{expression}}"
     }
   },
   "recent": {
@@ -652,6 +742,9 @@
     "archiveFoldersNone": "Aucun, les fichiers vont directement dans la destination",
     "additionalFolder": "Dossier des liens",
     "failureReason": "Échec de la tâche",
+    "noCause": "Aucune cause n’a été enregistrée pour cette tâche.",
+    "retrying": "Dernière erreur",
+    "retryingNote": "La tâche relance automatiquement le travail inachevé.",
     "matching": "Correspondances",
     "matchingStrict": "Correspondances strictes uniquement",
     "matchingWeak": "Correspondances strictes et par similarité",
@@ -665,10 +758,7 @@
     "processedSoFar_many": "{{count, number}} fichiers traités",
     "resultCount_one": "{{count, number}} résultat",
     "resultCount_other": "{{count, number}} résultats",
-    "resultCount_many": "{{count, number}} résultats",
-    "noCause": "Aucune cause n’a été enregistrée pour cette tâche.",
-    "retrying": "Dernière erreur",
-    "retryingNote": "La tâche relance automatiquement le travail inachevé."
+    "resultCount_many": "{{count, number}} résultats"
   },
   "files": {
     "loadMore": "Charger la suite",
@@ -718,11 +808,11 @@
     "copyPaths": "Copier les chemins",
     "barLabel": "Actions pour les fichiers sélectionnés",
     "hidden_one": "{{count, number}} masqué par les filtres",
-    "hidden_many": "{{count, number}} masqués par les filtres",
     "hidden_other": "{{count, number}} masqués par les filtres",
+    "hidden_many": "{{count, number}} masqués par les filtres",
     "unavailable_one": "{{count, number}} n’est plus disponible",
-    "unavailable_many": "{{count, number}} ne sont plus disponibles",
     "unavailable_other": "{{count, number}} ne sont plus disponibles",
+    "unavailable_many": "{{count, number}} ne sont plus disponibles",
     "removeUnavailable": "Les retirer",
     "jobStarted": "Tâche « {{kind}} » lancée",
     "viewJob": "Afficher",
@@ -810,6 +900,39 @@
       "dependency_cycle": "Chaque dossier de la boucle attend le déplacement d’un autre dossier de la même tâche."
     }
   },
+  "fileOrganization": {
+    "updateCue": "Mettre à jour les références CUE",
+    "updateCueHint": "Met à jour les références CUE quand les pistes sont déplacées ou renommées. Si l’option est désactivée, le contenu des fichiers CUE est conservé et les références risquent de ne plus fonctionner.",
+    "cueOn": "Activé",
+    "cueOff": "Désactivé",
+    "attachmentPolicy": "Pièces jointes de même nom",
+    "attachmentScope": "Concerne les pièces jointes reconnues, comme les pochettes et les livrets. Les fichiers inconnus restent en place et toutes les feuilles CUE de même nom sont conservées.",
+    "policy": {
+      "best": "Garder le meilleur fichier",
+      "keep_all": "Tout garder"
+    },
+    "policyHint": {
+      "best": "Les images sont comparées selon leur lisibilité, leur nombre de pixels, puis leur taille. Les autres pièces jointes les plus volumineuses sont conservées. En cas d’égalité, le fichier déjà présent à destination est conservé.",
+      "keep_all": "Ajoute un numéro si les contenus diffèrent. Une seule copie est conservée lorsque les contenus des pièces jointes sont confirmés identiques."
+    },
+    "reasonCount": "{{reason}} ({{value}})",
+    "collisionHint": "Les deux titres ont été conservés. La recherche de doublons permet de vérifier s’il s’agit du même enregistrement.",
+    "findDuplicatesHere": "Rechercher les doublons dans ce dossier de destination…",
+    "partialHint": "Les titres traités restent à destination. Consultez les chemins et les détails ci-dessous pour les opérations inachevées.",
+    "attachments": "Pièces jointes",
+    "attachmentSource": "Chemin source",
+    "attachmentTarget": "Chemin de destination",
+    "attachmentAction": {
+      "moved": "Déplacé",
+      "renamed": "Conservé sous un autre nom",
+      "kept_target": "Destination conservée et copie source supprimée",
+      "replaced_target": "Remplacé et ancienne destination supprimée",
+      "deduplicated": "Copie identique supprimée",
+      "updated": "Mis à jour",
+      "retained": "Laissé en place",
+      "failed": "Échec"
+    }
+  },
   "archiveAlbums": {
     "layoutDescriptions": {
       "artist_album": "Un dossier par artiste de l’album, avec un sous-dossier par album. Si l’artiste de l’album ne peut pas être confirmé, Various Artists est utilisé.",
@@ -839,7 +962,6 @@
     "directStrictMatches": "Seules les correspondances directes sont affichées. Une correspondance stricte indique un contenu identique ou un son identique après décodage.",
     "directMatches": "Seules les correspondances directes sont affichées. Les correspondances strictes ont un contenu ou un son décodé identique. Les correspondances par similarité reposent sur les empreintes et restent décochées par défaut.",
     "fingerprintFallback": "Fichiers comparés uniquement en mode strict faute d’empreinte audio · {{count, number}}",
-    "scanIncomplete": "L’analyse s’est arrêtée avant la fin. Aucun groupe de doublons n’est disponible.",
     "recommendationReason": {
       "decodable": "audio décodable",
       "lossless": "audio sans perte",
@@ -851,6 +973,7 @@
       "stable_order": "qualité égale, ordre fixe des fichiers"
     },
     "scanRunning": "Les résultats s’afficheront à la fin de l’analyse.",
+    "scanIncomplete": "L’analyse s’est arrêtée avant la fin. Aucun groupe de doublons n’est disponible.",
     "scanFailed": "L’analyse a échoué. Aucun résultat n’est disponible.",
     "loadFailed": "Impossible de charger les groupes de doublons.",
     "retry": "Réessayer",
@@ -1000,56 +1123,31 @@
   },
   "folderAutomation": {
     "addTitle": "Ajouter un dossier",
-    "editTitle": "Modifier l’automatisation du dossier",
+    "editTitle": "Réglages du dossier",
     "folder": "Dossier",
     "save": "Enregistrer les réglages",
     "empty": "Aucun dossier n’est configuré pour l’automatisation.",
     "allFolders": "Tous les dossiers",
-    "scheduleCount": "Horaires actifs : {{count, number}}",
     "disabled": "Désactivée",
-    "enable": "Activer « {{action}} »",
-    "automaticTriggers": "Désactiver cette option suspend les exécutions automatiques et conserve les réglages des déclencheurs.",
-    "watch": "Surveiller les modifications de fichiers",
-    "watchDescription": "Les modifications de fichiers déclenchent une analyse à la fin de l’écriture, uniquement si l’analyse automatique de la bibliothèque est activée.",
+    "enable": "Activer l’automatisation du dossier",
+    "pauseHint": "La pause ignore les nouveaux déclencheurs. Les exécutions en file d’attente continuent.",
     "grace": "Délai de sécurité après écriture (secondes)",
     "graceDescription": "Attend ce délai après une écriture externe avant de renommer ou de remplacer des fichiers. Le délai par défaut est de 5 minutes.",
     "graceInvalid": "Saisissez un nombre entier de secondes compris entre 0 et {{max, number}}.",
     "graceSummary": "Délai de sécurité après écriture de {{seconds, number}} s",
-    "schedule": {
-      "heading": "Heures d’exécution quotidienne",
-      "add": "Ajouter une heure",
-      "remove": "Retirer cette heure",
-      "duplicate": "Cette heure est déjà programmée.",
-      "missed": "Le serveur ignore les exécutions prévues pendant son indisponibilité."
-    },
-    "tagScope": {
-      "label": "Fichiers vérifiés par le traitement planifié des tags",
-      "incremental": "Fichiers nouveaux ou modifiés uniquement",
-      "whole_directory": "Vérifier tout le dossier à chaque exécution"
-    },
-    "tagOnDiscovery": "Traiter les tags des nouveaux fichiers détectés lors d’une analyse",
-    "tagOnDiscoveryDescription": "Ajoute des tags aux fichiers trouvés pour la première fois lors d’une analyse manuelle, planifiée ou déclenchée par des modifications de fichiers. Ignore les fichiers déjà importés.",
-    "organizeOnDiscovery": "Exécuter quand une analyse détecte de nouveaux fichiers",
-    "includeExisting": "Traiter aussi les tags de la musique déjà importée",
-    "includeExistingDescription": "L’enregistrement met en file d’attente une tâche ponctuelle distincte de traitement des tags avec ces réglages.",
-    "duplicatesManualOnly": "La recherche automatique de doublons est arrêtée. Les réglages sont conservés. Lancez la recherche manuellement.",
+    "ignore": "Chemins ignorés",
+    "ignoreHint": "Un motif par ligne, relatif à ce dossier. Toutes les exécutions de ce dossier ignorent les chemins correspondants.",
     "scope": {
       "parentPreview": "Une fois enregistré, {{folder}} utilisera ces règles. L’automatisation de {{parent}} ignorera ce dossier.",
       "parent": "Indépendant du dossier parent",
       "childrenPreview": "Ces dossiers conserveront leurs propres règles après l’enregistrement.",
       "children": "Sous-dossiers gérés séparément",
-      "standalonePreview": "Ces règles s’appliqueront ici et dans les sous-dossiers dépourvus de réglages propres."
+      "standalonePreview": "Ces réglages s’appliquent ici et dans les sous-dossiers sans automatisation propre."
     },
-    "backfillPending": "Réglages enregistrés. Mise en file d’attente de la tâche ponctuelle…",
-    "backfillFailed": "Réglages enregistrés. La tâche ponctuelle n’a pas pu être mise en file d’attente.",
-    "backfillFailedWithDetail": "Réglages enregistrés. La tâche ponctuelle n’a pas pu être mise en file d’attente ({{detail}}).",
-    "remove": "Retirer",
     "removeTitle": "Supprimer l’automatisation du dossier",
-    "removeConfirm": "Supprimer l’automatisation de {{folder}} ? Les tâches en file d’attente se poursuivront avec leurs réglages initiaux.",
-    "watchQuiet": "Délai sans modification (secondes)",
-    "watchQuietDescription": "Un dossier surveillé ne lance ses tâches qu’après ce délai sans nouvelle modification. La valeur par défaut est de 10 secondes.",
-    "watchQuietInvalid": "Saisissez un nombre entier de secondes entre 1 et {{max, number}}.",
-    "watchQuietSummary": "Démarre après {{seconds, number}} s sans modification"
+    "removeConfirm": "Supprimer tous les plans et planifications de {{folder}} ?",
+    "saved": "Réglages du dossier enregistrés.",
+    "deleted": "Automatisation du dossier supprimée."
   },
   "jobControl": {
     "queue": "File d’attente",
@@ -1127,8 +1225,7 @@
   },
   "trigger": {
     "manual": "Manuel",
-    "automatic": "Planifié",
-    "watch": "Surveillance"
+    "automatic": "Planifié"
   },
   "folders": {
     "heading": "Dossiers",
@@ -1146,33 +1243,27 @@
     "deletionSubmitted": "La suppression a été demandée. Vous pouvez la suivre dans la file des tâches.",
     "blockedBy_one": "En attente de {{count, number}} autre tâche",
     "blockedBy_other": "En attente de {{count, number}} autres tâches",
+    "blockedBy_many": "En attente de {{count, number}} autres tâches",
     "conflictingPaths": "Chemins en conflit",
-    "watchWindow": "Fichiers : {{count, number}} · Première modification : {{first}} · Dernière modification : {{last}}",
     "waitingForJob": "En attente de <job/>",
     "rateLimited": "{{provider}} limite les requêtes",
     "busyFiles": "Fichiers occupés ({{count, number}})",
     "sharedBlocker": "Déjà indiqué dans la chaîne d’attente",
     "waitChain": "Chaîne d’attente",
-    "combinedTriggers": "{{count, number}} déclenchements regroupés",
     "showBusySkipped": "Voir les fichiers ignorés car occupés ({{count, number}})",
-    "blockedBy_many": "En attente de {{count, number}} autres tâches",
     "heading": "File d’attente",
     "summaryIdle": "Aucune tâche en cours.",
     "cancelling": "Annulation…",
     "cancelJob": "Annuler {{kind}}",
     "processed_one": "{{count, number}} fichier",
-    "processed_many": "{{count, number}} fichiers",
     "processed_other": "{{count, number}} fichiers",
+    "processed_many": "{{count, number}} fichiers",
     "activeCount_one": "{{count, number}} tâche active",
-    "activeCount_many": "{{count, number}} tâches actives",
     "activeCount_other": "{{count, number}} tâches actives",
+    "activeCount_many": "{{count, number}} tâches actives",
     "originOn": "{{trigger}} · {{folder}}"
   },
   "jobState": {
-    "collecting_one": "Collecte des modifications · {{count, number}} fichier · dernière modification {{when}}",
-    "collecting_many": "Collecte des modifications · {{count, number}} fichiers · dernière modification {{when}}",
-    "collecting_other": "Collecte des modifications · {{count, number}} fichiers · dernière modification {{when}}",
-    "collectingNoFiles": "Collecte des modifications · en attente du premier fichier",
     "cancelledResumable": "Annulé. Les résultats obtenus sont conservés.",
     "cancelledKept": "Annulé. Les résultats obtenus sont conservés. Cette tâche ne peut pas être reprise.",
     "interrupted": "Le service a redémarré pendant cette tâche. Les résultats obtenus sont conservés.",
@@ -1194,11 +1285,11 @@
     "waiting": "En attente",
     "fraction": "{{completed}} / {{total}} · {{percent}}",
     "total_one": "{{count, number}} à traiter",
-    "total_many": "{{count, number}} à traiter",
     "total_other": "{{count, number}} à traiter",
+    "total_many": "{{count, number}} à traiter",
     "count_one": "{{count, number}} trouvé",
-    "count_many": "{{count, number}} trouvés",
     "count_other": "{{count, number}} trouvés",
+    "count_many": "{{count, number}} trouvés",
     "step": "Étape {{ordinal, number}} sur {{total, number}} · {{kind}}"
   },
   "workflow": {
@@ -1209,8 +1300,8 @@
     "stepResults": "Résultats de l’étape",
     "stepDetails": "Détails de l’étape",
     "involvedFiles_one": "{{count, number}} fichier concerné",
-    "involvedFiles_many": "{{count, number}} fichiers concernés",
     "involvedFiles_other": "{{count, number}} fichiers concernés",
+    "involvedFiles_many": "{{count, number}} fichiers concernés",
     "notRun": "Non exécutée",
     "loadFailed": "Impossible de charger les étapes du flux de travail.",
     "attempts": "Tentatives",
@@ -1226,8 +1317,8 @@
     "restartJob": "Relancer la tâche",
     "restartJobHint": "Relance depuis le début avec les réglages d’origine.",
     "networkRequests_one": "{{count, number}} requête réseau",
-    "networkRequests_many": "{{count, number}} requêtes réseau",
     "networkRequests_other": "{{count, number}} requêtes réseau",
+    "networkRequests_many": "{{count, number}} requêtes réseau",
     "cancelStep": "Annuler l’étape en cours",
     "cancelRun": "Annuler cette exécution",
     "cancelStepEffect": "L’étape en cours s’arrête et les étapes suivantes se poursuivent.",
@@ -1242,8 +1333,8 @@
     "cancelPreviewFailed": "Impossible de vérifier les conséquences de l’annulation.",
     "cancelPreviewChanged": "Les conséquences de l’annulation ont changé. Vérifiez-les avant de poursuivre.",
     "failedFiles_one": "{{count, number}} fichier en échec",
-    "failedFiles_many": "{{count, number}} fichiers en échec",
     "failedFiles_other": "{{count, number}} fichiers en échec",
+    "failedFiles_many": "{{count, number}} fichiers en échec",
     "jobContinueUnavailable": "Cette tâche ne peut pas être poursuivie.",
     "cancelStepRestart": "Toute nouvelle exécution de {{step}} repartira du début.",
     "attemptReason": {
@@ -1270,16 +1361,16 @@
     "cantRead": "Ouverture impossible pour l’instant · tags de la dernière lecture",
     "cantReadHint": "Ce fichier est illisible pour le moment. Le titre, l’artiste et l’album affichés viennent de la dernière lecture.",
     "matching_one": "{{count, number}} fichier",
-    "matching_many": "{{count, number}} fichiers",
     "matching_other": "{{count, number}} fichiers",
+    "matching_many": "{{count, number}} fichiers",
     "updatingLive": "Mise à jour au fil du traitement",
     "noSelected": "Aucun des fichiers sélectionnés n’est listé.",
     "noMatches": "Aucun fichier ne correspond à ces filtres.",
     "resultsAppear": "Les résultats apparaîtront ici au fil du traitement des fichiers.",
     "noResults": "Cette tâche n’a enregistré aucun résultat de fichier.",
-    "selectableMatching_many": "{{count, number}} fichiers sélectionnables correspondent",
     "selectableMatching_one": "{{count, number}} fichier sélectionnable correspond",
     "selectableMatching_other": "{{count, number}} fichiers sélectionnables correspondent",
+    "selectableMatching_many": "{{count, number}} fichiers sélectionnables correspondent",
     "groupsLabel": "Groupes de colonnes"
   },
   "filters": {
@@ -1289,8 +1380,8 @@
     "removeCondition": "Retirer la condition {{condition}}",
     "tagFilters": "Filtres de tags",
     "tagFiltersActive_one": "Filtres de tags ({{count, number}} actif)",
-    "tagFiltersActive_many": "Filtres de tags ({{count, number}} actifs)",
     "tagFiltersActive_other": "Filtres de tags ({{count, number}} actifs)",
+    "tagFiltersActive_many": "Filtres de tags ({{count, number}} actifs)",
     "field": "Champ",
     "equals": "Égal à",
     "equalsField": "Valeur de {{field}}",
@@ -1301,31 +1392,31 @@
   },
   "actions": {
     "scope_one": "{{count, number}} fichier sélectionné",
-    "scope_many": "{{count, number}} fichiers sélectionnés",
     "scope_other": "{{count, number}} fichiers sélectionnés",
+    "scope_many": "{{count, number}} fichiers sélectionnés",
     "scopeWithHidden_one": "{{count, number}} fichier sélectionné · {{hidden, number}} masqué(s) par les filtres actuels",
-    "scopeWithHidden_many": "{{count, number}} fichiers sélectionnés · {{hidden, number}} masqué(s) par les filtres actuels",
     "scopeWithHidden_other": "{{count, number}} fichiers sélectionnés · {{hidden, number}} masqué(s) par les filtres actuels",
+    "scopeWithHidden_many": "{{count, number}} fichiers sélectionnés · {{hidden, number}} masqué(s) par les filtres actuels",
     "skippedUnavailable_one": "{{count, number}} fichier n’est plus disponible et sera ignoré.",
-    "skippedUnavailable_many": "{{count, number}} fichiers ne sont plus disponibles et seront ignorés.",
-    "skippedUnavailable_other": "{{count, number}} fichiers ne sont plus disponibles et seront ignorés."
+    "skippedUnavailable_other": "{{count, number}} fichiers ne sont plus disponibles et seront ignorés.",
+    "skippedUnavailable_many": "{{count, number}} fichiers ne sont plus disponibles et seront ignorés."
   },
   "actionTitle": {
-    "cleanup_scan": "Nettoyage de la bibliothèque",
     "scan": "Analyser les fichiers",
     "find_duplicates": "Trouver les doublons",
     "tag": "Taguer depuis les sources",
     "archive_music": "Archiver la musique",
+    "cleanup_scan": "Nettoyage de la bibliothèque",
     "refine": "Modifier les tags"
   },
   "outcome": {
     "all": "Tous les résultats {{formatted}}",
     "byReason": "Filtrer par motif",
-    "wholeJob": "Les nombres portent sur toute la tâche, pas sur la recherche ou les filtres de tags actuels.",
     "noData": "Aucune donnée",
     "noneSelectedHint": "Aucun type de résultat n’est sélectionné, donc aucun résultat n’est affiché.",
     "showAll": "Afficher tous les résultats",
-    "reset": "Rétablir par défaut"
+    "reset": "Rétablir par défaut",
+    "wholeJob": "Les nombres portent sur toute la tâche, pas sur la recherche ou les filtres de tags actuels."
   },
   "observation": {
     "discovered": "Nouveau",
@@ -1340,6 +1431,8 @@
     "title": "Pourquoi ce résultat",
     "loading": "Chargement des détails",
     "loadFailed": "Impossible de charger les détails de ce résultat.",
+    "noCause": "Aucune cause n’a été enregistrée pour ce résultat en échec.",
+    "copies": "Copies",
     "fileErrors": "Erreurs du fichier",
     "sources": "Sources",
     "stage": {
@@ -1367,8 +1460,6 @@
       "strict": "Correspondance stricte",
       "relaxed": "Correspondance souple"
     },
-    "noCause": "Aucune cause n’a été enregistrée pour ce résultat en échec.",
-    "copies": "Copies",
     "albumSources": "Sources consultées pour l’album",
     "lookupUsageHint": "Les chiffres incluent l’activité des services auxiliaires utilisés pour consulter le catalogue.",
     "albumLookupHint": "La recherche porte sur l’album entier. Elle peut fournir les données pour les noms de dossier et, si les catalogues en ligne sont préférés, les tags d’album d’une édition strictement correspondante.",
@@ -1451,8 +1542,8 @@
     "details": "Détails",
     "targetFolder": "Dossier {{folder}}",
     "targetMissing_one": "{{count, number}} fichier aux tags manquants",
-    "targetMissing_many": "{{count, number}} fichiers aux tags manquants",
     "targetMissing_other": "{{count, number}} fichiers aux tags manquants",
+    "targetMissing_many": "{{count, number}} fichiers aux tags manquants",
     "started": "Tâche « {{kind}} » lancée",
     "replacedNotice": "Ce fichier a été remplacé. Seul ce que la tâche a enregistré est affiché.",
     "deletedNotice": "Ce fichier a été supprimé. Seul ce que la tâche a enregistré est affiché.",
@@ -1493,38 +1584,5 @@
     "seek": "Position de lecture",
     "show": "Afficher",
     "close": "Arrêter la lecture"
-  },
-  "fileOrganization": {
-    "updateCue": "Mettre à jour les références CUE",
-    "updateCueHint": "Met à jour les références CUE quand les pistes sont déplacées ou renommées. Si l’option est désactivée, le contenu des fichiers CUE est conservé et les références risquent de ne plus fonctionner.",
-    "cueOn": "Activé",
-    "cueOff": "Désactivé",
-    "attachmentPolicy": "Pièces jointes de même nom",
-    "attachmentScope": "Concerne les pièces jointes reconnues, comme les pochettes et les livrets. Les fichiers inconnus restent en place et toutes les feuilles CUE de même nom sont conservées.",
-    "policy": {
-      "best": "Garder le meilleur fichier",
-      "keep_all": "Tout garder"
-    },
-    "policyHint": {
-      "best": "Les images sont comparées selon leur lisibilité, leur nombre de pixels, puis leur taille. Les autres pièces jointes les plus volumineuses sont conservées. En cas d’égalité, le fichier déjà présent à destination est conservé.",
-      "keep_all": "Ajoute un numéro si les contenus diffèrent. Une seule copie est conservée lorsque les contenus des pièces jointes sont confirmés identiques."
-    },
-    "reasonCount": "{{reason}} ({{value}})",
-    "collisionHint": "Les deux titres ont été conservés. La recherche de doublons permet de vérifier s’il s’agit du même enregistrement.",
-    "findDuplicatesHere": "Rechercher les doublons dans ce dossier de destination…",
-    "partialHint": "Les titres traités restent à destination. Consultez les chemins et les détails ci-dessous pour les opérations inachevées.",
-    "attachments": "Pièces jointes",
-    "attachmentSource": "Chemin source",
-    "attachmentTarget": "Chemin de destination",
-    "attachmentAction": {
-      "moved": "Déplacé",
-      "renamed": "Conservé sous un autre nom",
-      "kept_target": "Destination conservée et copie source supprimée",
-      "replaced_target": "Remplacé et ancienne destination supprimée",
-      "deduplicated": "Copie identique supprimée",
-      "updated": "Mis à jour",
-      "retained": "Laissé en place",
-      "failed": "Échec"
-    }
   }
 }

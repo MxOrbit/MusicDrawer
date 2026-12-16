@@ -40,7 +40,9 @@ pub(super) async fn capture(
             continue;
         };
         for row in app.store.managed_links(root_key, path).await? {
-            candidates.push((row, expected.clone()));
+            if !journal.job.automation_ignores(&row.link_path) {
+                candidates.push((row, expected.clone()));
+            }
         }
     }
     let deleting = deletion.is_some();
@@ -97,6 +99,13 @@ impl Alias {
         target: Option<(String, FileIdentity)>,
         mode: Mode,
     ) -> Result<bool> {
+        if journal.job.automation_ignores(&self.row.link_path)
+            || target
+                .as_ref()
+                .is_some_and(|(path, _)| journal.job.automation_ignores(path))
+        {
+            return Ok(true);
+        }
         let app = journal.app;
         let root_key = app.inventory_root_key()?;
         let _lease = app
@@ -117,7 +126,6 @@ impl Alias {
             return Ok(true);
         };
         match &self.checkpoint {
-            None if mode == Mode::Reconcile && target.is_some() => Ok(true),
             None => {
                 let proof = receipt.clone();
                 let alias_root = root.clone();
@@ -125,7 +133,9 @@ impl Alias {
                     self.forget(journal).await?;
                     return Ok(true);
                 }
-                if mode == Mode::Reconcile || self.verified_for_delete == Some(false) {
+                if (mode == Mode::Reconcile && target.is_none())
+                    || self.verified_for_delete == Some(false)
+                {
                     return Ok(true);
                 }
                 let checkpoint = if let Some((path, expected)) = target {
@@ -154,19 +164,14 @@ impl Alias {
             }
             Some(Checkpoint::Retarget(intent)) => {
                 let intent = intent.clone();
+                // The loser move was proved before this checkpoint could
+                // start. Its existing aliases still need that destination.
                 let step = spawn_publication(move || {
                     check_cancelled()?;
-                    if mode == Mode::Reconcile {
-                        links::reconcile(&root, &intent)
-                    } else {
-                        links::advance(&root, &intent).map(Some)
-                    }
+                    links::advance(&root, &intent)
                 })
                 .await?
                 .map_err(retry)?;
-                let Some(step) = step else {
-                    return Ok(true);
-                };
                 match step {
                     links::Step::Checkpoint(intent) => {
                         self.checkpoint = Some(Checkpoint::Retarget(Box::new(intent)));

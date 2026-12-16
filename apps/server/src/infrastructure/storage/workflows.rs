@@ -4,7 +4,6 @@ use sqlx::Row;
 
 use super::{
     Pool, Store, decode_job,
-    inventory::{resolve_selected_job, save_selected_inputs},
     queue::cleanup_checkpoint_pending,
     recovery::{job_recovery, requeue_job},
 };
@@ -12,6 +11,48 @@ use crate::domain::jobs::{
     CancelJob, CancelPreview, CancelScope, Job, JobRecovery, JobStatus, WorkflowStep,
     WorkflowStepSummary, WorkflowSummary,
 };
+
+// The caller holds the root and queue locks until this transaction commits.
+macro_rules! write_workflow {
+    ($conn:expr, $pg:expr, $root:expr, $run:expr, $steps:expr) => {{
+        use $crate::infrastructure::storage::inventory::{
+            resolve_selected_job, save_selected_inputs,
+        };
+        let run = $run;
+        let steps = $steps;
+        let multi = run.kind == $crate::domain::jobs::JobKind::Workflow;
+        if multi {
+            insert_queued_job!($conn, run, Some($root));
+        }
+        for (index, step) in steps.iter().enumerate() {
+            let (job, ids) = if let Some(ids) = &step.files {
+                let (job, ids) = resolve_selected_job!($conn, $pg, $root, &step.job, ids);
+                (std::borrow::Cow::Owned(job), Some(ids))
+            } else {
+                (std::borrow::Cow::Borrowed(&step.job), None)
+            };
+            if multi {
+                insert_job_record!($conn, job.as_ref(), Some($root));
+                sqlx::query(
+                    "INSERT INTO workflow_steps (run_id, step_id, ordinal, step_key)
+                     VALUES ($1, $2, $3, $4)",
+                )
+                .bind(&run.id)
+                .bind(&job.id)
+                .bind(i64::try_from(index)? + 1)
+                .bind(&step.key)
+                .execute($conn)
+                .await?;
+            } else {
+                insert_queued_job!($conn, job.as_ref(), Some($root));
+            }
+            if let Some(ids) = ids {
+                save_selected_inputs!($conn, $pg, $root, job.as_ref(), &ids);
+            }
+        }
+    }};
+}
+pub(super) use write_workflow;
 
 macro_rules! cancellation_target {
     ($conn:expr, $id:expr, $scope:expr) => {{
@@ -23,7 +64,7 @@ macro_rules! cancellation_target {
                  JOIN jobs j ON j.id = candidate.step_id WHERE candidate.run_id = root.id
                    AND j.status IN ('queued', 'running', 'interrupted')
              ) LEFT JOIN jobs child ON child.id = s.step_id
-             WHERE root.id = $1 AND root.status IN ('waiting_for_writes', 'queued', 'running')
+             WHERE root.id = $1 AND root.status IN ('queued', 'running')
                AND NOT EXISTS (SELECT 1 FROM workflow_steps step WHERE step.step_id = root.id)
                AND (NOT $2 OR child.status = 'running')",
         )
@@ -55,13 +96,13 @@ macro_rules! cancel_record {
     ($conn:expr, $id:expr, $now:expr) => {{
         let status: Option<String> = sqlx::query_scalar(concat!(
             "UPDATE jobs SET cancel_requested = 1, status = CASE
-                 WHEN status = 'waiting_for_writes' OR (status = 'queued' AND NOT (",
+                 WHEN status = 'queued' AND NOT (",
             pending_publication!(),
             " OR ",
             cleanup_checkpoint_pending!(),
-            "))
+            ")
                  THEN 'cancelled' ELSE status END
-             WHERE id = $1 AND status IN ('waiting_for_writes', 'queued', 'running', 'cancelled')
+             WHERE id = $1 AND status IN ('queued', 'running', 'cancelled')
              RETURNING status",
         ))
         .bind($id)
@@ -301,21 +342,6 @@ impl Store {
                 .bind(position)
                 .execute(&mut *tx)
                 .await?;
-            let steps = sqlx::query(
-                "SELECT j.*, CAST(1 AS BIGINT) AS trigger_count, CAST(NULL AS TEXT) AS failure
-                 FROM workflow_steps s JOIN jobs j ON j.id = s.step_id
-                 WHERE s.run_id = $1 AND j.status = 'queued'",
-            )
-            .bind(id)
-            .fetch_all(&mut *tx)
-            .await?;
-            for row in &steps {
-                let step = decode_job(row)?;
-                Box::pin(super::admission::close_workflow_step_barriers(
-                    &mut *tx, root, &step,
-                ))
-                .await?;
-            }
             tx.commit().await?;
             Ok(true)
         })
@@ -329,51 +355,9 @@ impl Store {
     ) -> Result<()> {
         with_inventory_write!(&self.pool, tx, pg, root, {
             lock_queue!(&mut *tx);
-            insert_job_unchecked_barrier!(&mut *tx, run, Some(root));
-            for (index, step) in steps.iter().enumerate() {
-                let ordinal = i64::try_from(index)? + 1;
-                let frozen;
-                let job = if let Some(ids) = &step.files {
-                    let (job, ids) = resolve_selected_job!(&mut *tx, pg, root, &step.job, ids);
-                    insert_job_record!(&mut *tx, &job, Some(root));
-                    save_selected_inputs!(&mut *tx, pg, root, &job, &ids);
-                    frozen = job;
-                    &frozen
-                } else {
-                    insert_job_record!(&mut *tx, &step.job, Some(root));
-                    &step.job
-                };
-                sqlx::query(
-                    "INSERT INTO workflow_steps (run_id, step_id, ordinal, step_key)
-                     VALUES ($1, $2, $3, $4)",
-                )
-                .bind(&run.id)
-                .bind(&step.job.id)
-                .bind(ordinal)
-                .bind(&step.key)
-                .execute(&mut *tx)
-                .await?;
-                Box::pin(super::admission::close_workflow_step_barriers(
-                    &mut *tx, root, job,
-                ))
-                .await?;
-            }
+            write_workflow!(&mut *tx, pg, root, run, steps);
             tx.commit().await?;
             Ok(())
-        })
-    }
-
-    pub(crate) async fn is_workflow_step(&self, id: &str) -> Result<bool> {
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
-            let linked = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM workflow_steps WHERE step_id = $1)",
-            )
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            Ok(linked)
         })
     }
 
@@ -450,8 +434,8 @@ impl Store {
                 "SELECT j.id, j.kind, j.directory, j.archive_music, j.cleanup_scan, j.tagging, j.origin,
                     j.duplicates, CAST(NULL AS TEXT) AS selection, j.selected_count, j.created_at,
                     j.status, j.reason, j.updated, j.unchanged, j.skipped, j.failed, j.missing_tags,
-                    j.trigger, j.watch_first_event_at, j.watch_last_event_at, j.watch_file_count,
-                    j.revision, j.inputs_sealed, CAST(1 AS BIGINT) AS trigger_count, e.failure,
+                    j.trigger,
+                    j.revision, j.inputs_sealed, e.failure,
                     s.ordinal, s.step_key, s.cancelled_with_run
                  FROM workflow_steps s JOIN jobs j ON j.id = s.step_id
                  LEFT JOIN job_failures e ON e.job_id = j.id WHERE s.run_id = $1 ORDER BY s.ordinal",
@@ -518,21 +502,6 @@ impl Store {
             } else {
                 JobStatus::Completed
             })
-        })
-    }
-
-    pub(crate) async fn finish_workflow_scan(&self, job: &Job) -> Result<()> {
-        // Scan results already have durable inventory entries and job rows.
-        // Only the legacy source dispatch consumes the temporary discovery set.
-        self.set_status(&job.id, JobStatus::Completed, None).await?;
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
-            sqlx::query("DELETE FROM inventory_scan_entries WHERE job_id = $1")
-                .bind(&job.id)
-                .execute(&mut *tx)
-                .await?;
-            tx.commit().await?;
-            Ok(())
         })
     }
 }

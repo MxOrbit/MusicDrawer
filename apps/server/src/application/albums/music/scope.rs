@@ -205,7 +205,7 @@ impl Application {
                 let mut verified = true;
                 for row in records {
                     if input.member.file_id.as_ref() != Some(&row.input.file.id)
-                        || !self.mapping_is_current(row).await?
+                        || !self.mapping_is_current(job, row).await?
                     {
                         verified = false;
                         break;
@@ -328,6 +328,7 @@ impl Application {
             }
         }
         let root = self.root.clone();
+        let ignored = job.automation_ignore();
         let (tx, mut rx) = tokio::sync::mpsc::channel(128);
         let walk = spawn_blocking(move || {
             let scan = ScanRoot::open(&root)?;
@@ -335,7 +336,7 @@ impl Application {
                 if tx.is_closed() {
                     break;
                 }
-                discovery::walk(&root, &directory, |entry| {
+                discovery::walk_filtered(&root, &directory, &ignored, |entry| {
                     tx.blocking_send(entry.and_then(|path| freeze_manual_input(&scan, path)))
                         .is_ok()
                 })?;
@@ -395,8 +396,9 @@ impl Application {
             after = Some(last.path.clone());
             let before = candidates.len();
             for input in page {
-                if is_source(job, options, &input.path)
-                    || rows.iter().any(|r| r.target_path == input.path)
+                if !job.automation_ignores(&input.path)
+                    && (is_source(job, options, &input.path)
+                        || rows.iter().any(|r| r.target_path == input.path))
                 {
                     candidates.insert(input.path.clone(), input.file);
                 }
@@ -513,10 +515,11 @@ impl Application {
             .collect();
         let root = self.root.clone();
         let merge = options.albums.as_ref().is_some_and(|a| a.merge_albums);
+        let ignored = job.automation_ignore();
         let comparison = {
             let _permit = self.queue.active_slot().await?;
             queue::interruptible(spawn_blocking(move || {
-                strict::compare(&root, &sources, &candidates, merge)
+                strict::compare_in_scope(&root, &sources, &candidates, merge, &ignored)
             }))
             .await???
         };
@@ -554,12 +557,14 @@ impl Application {
             let root = self.root.clone();
             let left = input.clone();
             let right = actual.clone();
+            let ignored = job.automation_ignore();
             let stamps = spawn_blocking(move || {
                 [left, right].map(|v| {
-                    strict::stamp(
+                    strict::stamp_in_scope(
                         &root,
                         &v.member.path,
                         v.release.as_ref().map(|_| v.album.as_str()),
+                        &ignored,
                     )
                 })
             })
@@ -652,6 +657,12 @@ impl Application {
         };
         let path = &input.member.path;
         let other = &target.member;
+        if !self
+            .source_archive_candidate_allowed(job, &other.path)
+            .await?
+        {
+            return Ok(false);
+        }
 
         let root = self.inventory_root_key()?;
         let Some(source) = self.store.inventory_input(root, id).await? else {
@@ -678,6 +689,7 @@ impl Application {
         }
         if !self
             .persist_mapping(
+                job,
                 key,
                 &source,
                 "paired".into(),

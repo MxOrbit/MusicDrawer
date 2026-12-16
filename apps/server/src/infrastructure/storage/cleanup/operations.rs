@@ -5,13 +5,12 @@ use uuid::Uuid;
 use super::{category_bit, targets};
 use crate::{
     domain::{
-        admission::Scope,
         cleanup::{
             CleanupCategory, CleanupOperation, CleanupOperationPage, CleanupOptions, CleanupRequest,
         },
         jobs::JobStatus,
     },
-    infrastructure::storage::{Pool, Store, admission, enum_value, status_name},
+    infrastructure::storage::{Pool, Store, enum_value, status_name},
 };
 
 // Every transition takes the same parent lock as a scan write and a result
@@ -353,14 +352,6 @@ impl Store {
                 .collect();
             targets::insert_selection!(&mut *tx, job_id, &id, paths);
 
-            let links: Vec<(String, String)> = sqlx::query_as(
-                "SELECT target_path, link_path FROM managed_links WHERE root_key = $1",
-            )
-            .bind(root)
-            .fetch_all(&mut *tx)
-            .await?;
-            let extra = admission::cleanup_alias_paths(&directory, &links);
-            close_merge_barriers!(&mut *tx, root, &Scope::cleanup(&directory, &extra));
             sqlx::query("UPDATE jobs SET revision = revision + 1 WHERE id = $1")
                 .bind(job_id)
                 .execute(&mut *tx)

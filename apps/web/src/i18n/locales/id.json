@@ -46,7 +46,8 @@
     "references": "Referensi rencana",
     "noReferences": "Tidak ada rencana yang merujuk aturan ini.",
     "referencesLoadFailed": "Referensi rencana tidak dapat dimuat.",
-    "referenceLocation": "Rencana {{plan}} · Langkah {{step}}",
+    "referenceLocation": "{{plan}} · Langkah {{step}}",
+    "referenceLink": "{{plan}} · {{step}}",
     "inUse": "Hapus aturan ini dari semua langkah rencana sebelum menghapusnya.",
     "scanOnly": "Hanya pindai",
     "rememberMode": "Ingat mode pencocokan ini",
@@ -81,8 +82,20 @@
     "folderScope": "Seluruh folder, termasuk subfolder",
     "selectedScope": "Hanya berkas yang dipilih",
     "selectedHint": "Trek lain dalam album yang sama tetap di lokasi semula.",
+    "scopeLabel": "Cakupan pengarsipan",
+    "scopeMode": {
+      "full": "Penuh",
+      "database": "Basis data",
+      "scan": "Pindai"
+    },
+    "scopeHelp": {
+      "full": "Susun ulang seluruh musik di folder sumber dan tujuan.",
+      "database": "Proses perubahan yang diketahui dari basis data pustaka.",
+      "scan": "Pindai"
+    },
+    "scopeTargets": "Folder tujuan: {{directories}}.",
+    "scopeExtras": "Tata juga musik lain di folder tujuan",
     "automationRun": "Jalankan sekarang · {{action}}",
-    "automationDiscoveryScope": "Berkas yang baru ditemukan selalu menggunakan cakupan Basis data.",
     "albums": "Berdasarkan album",
     "tracks": "Berdasarkan trek",
     "albumScope": "Trek dengan tag album",
@@ -144,31 +157,6 @@
     "merge": "Gabungkan album dari edisi yang sama",
     "separate": "Pisahkan album yang sudah ada",
     "separateHint": "Jika sebuah trek mungkin termasuk dalam beberapa album, trek itu tetap di lokasi semula untuk ditinjau.",
-    "move": "Pindahkan berkas",
-    "link": "Album lain mendapat tautan simbolik relatif. Pemutar Anda harus mendukung tautan simbolik.",
-    "copy": "Album lain mendapat salinan terpisah. Salinan memakai ruang tambahan dan perubahan hanya berlaku untuk salinan yang diedit.",
-    "first": "Berkas hanya dimasukkan ke album pertama.",
-    "attachments": "Lampiran bersama ikut dipindahkan saat seluruh album dipindahkan. Jika hanya sebagian trek dipindahkan, lampirannya disalin. Berkas yang keterkaitannya tidak jelas tetap di lokasi semula.",
-    "invalid": "Periksa pengaturan pengarsipan yang disorot sebelum memulai.",
-    "ambiguous": "Album trek tidak dapat dipastikan. Tentukan albumnya secara manual atau aktifkan penggabungan album dari edisi yang sama.",
-    "keptName": "Nama berkas asli dipertahankan karena tag tidak lengkap",
-    "onlyUnchanged": "Semua berkas tetap sama. Filter bawaan menyembunyikan hasil tanpa perubahan.",
-    "albumExcluded": "Trek tanpa tag album tidak disertakan",
-    "invalidOptions": "Periksa aturan pengarsipan, templat, dan folder tujuan.",
-    "scopeLabel": "Cakupan pengarsipan",
-    "scopeMode": {
-      "full": "Penuh",
-      "database": "Basis data",
-      "scan": "Pindai"
-    },
-    "scopeHelp": {
-      "full": "Susun ulang seluruh musik di folder sumber dan tujuan.",
-      "database": "Proses perubahan yang diketahui dari basis data pustaka.",
-      "scan": "Pindai"
-    },
-    "scopeTargets": "Folder tujuan: {{directories}}.",
-    "scopeExtras": "Tata juga musik lain di folder tujuan",
-    "automationRunScope": "Proses manual dan terjadwal menggunakan cakupan ini: {{mode}}.",
     "selection": {
       "strategyLabel": "Penanganan trek duplikat",
       "strategy": {
@@ -199,6 +187,8 @@
         "online": "Utamakan katalog daring (pencocokan ketat)"
       },
       "useOnline": "Gunakan sumber daring untuk metadata album",
+      "lookupForNamingAndMetadata": "Mencari artis album atau tanggal rilis yang belum diketahui untuk nama folder. Jika Anda mengutamakan katalog daring, edisi yang cocok secara ketat juga dapat menyediakan tag album untuk keluaran.",
+      "lookupForMetadata": "Jika Anda mengutamakan katalog daring, edisi yang cocok secara ketat dapat menyediakan tag album untuk keluaran.",
       "strictOnline": "Metadata daring memerlukan kecocokan edisi yang ketat sesuai urutan katalog.",
       "risk": {
         "choose": "Penilaian kualitas dapat mengutamakan salinan yang keliru, terutama setelah transkode.",
@@ -206,19 +196,13 @@
         "link": "Tautan dapat mengarah ke rekaman sumber yang berbeda.",
         "unify": "Penyeragaman dapat menimpa tag dan sampul album yang ada.",
         "delete": "Setelah menerbitkan dan memeriksa salinan terbaik, MusicDrawer menghapus permanen salinan lain yang terverifikasi, berkas lirik yang hanya digunakan oleh salinan tersebut, dan tautan terkelola yang telah diverifikasi."
-      },
-      "lookupForNamingAndMetadata": "Mencari artis album atau tanggal rilis yang belum diketahui untuk nama folder. Jika Anda mengutamakan katalog daring, edisi yang cocok secara ketat juga dapat menyediakan tag album untuk keluaran.",
-      "lookupForMetadata": "Jika Anda mengutamakan katalog daring, edisi yang cocok secara ketat dapat menyediakan tag album untuk keluaran."
+      }
     },
     "comparison": {
       "title": "Perbandingan trek",
       "winner": "Sumber audio terpilih",
       "quality": "Alasan pemilihan",
       "candidates": "Salinan lain yang terverifikasi",
-      "contributions": "Tag dan lampiran yang digunakan",
-      "albumLookup": "Setiap pencarian mencakup seluruh album. Perbandingan menunjukkan apa yang dipakai dalam keluaran.",
-      "fingerprintFallback": "Sidik jari audio tidak tersedia untuk beberapa salinan. Salinan tersebut hanya diperiksa untuk kesamaan isi berkas atau audio yang telah didekode.",
-      "review": "Tinjau salinan lain",
       "rejected": "Kandidat yang dikecualikan",
       "rejectedReason": {
         "unverified_release": "Edisi tidak dapat diverifikasi",
@@ -234,8 +218,23 @@
         "lyrics": "Perbedaan lirik",
         "cover": "Perbedaan sampul"
       },
-      "detailsUnavailable": "Detail tidak tersedia"
-    }
+      "detailsUnavailable": "Detail tidak tersedia",
+      "contributions": "Tag dan lampiran yang digunakan",
+      "albumLookup": "Setiap pencarian mencakup seluruh album. Perbandingan menunjukkan apa yang dipakai dalam keluaran.",
+      "fingerprintFallback": "Sidik jari audio tidak tersedia untuk beberapa salinan. Salinan tersebut hanya diperiksa untuk kesamaan isi berkas atau audio yang telah didekode.",
+      "review": "Tinjau salinan lain"
+    },
+    "move": "Pindahkan berkas",
+    "link": "Album lain mendapat tautan simbolik relatif. Pemutar Anda harus mendukung tautan simbolik.",
+    "copy": "Album lain mendapat salinan terpisah. Salinan memakai ruang tambahan dan perubahan hanya berlaku untuk salinan yang diedit.",
+    "first": "Berkas hanya dimasukkan ke album pertama.",
+    "attachments": "Lampiran bersama ikut dipindahkan saat seluruh album dipindahkan. Jika hanya sebagian trek dipindahkan, lampirannya disalin. Berkas yang keterkaitannya tidak jelas tetap di lokasi semula.",
+    "invalid": "Periksa pengaturan pengarsipan yang disorot sebelum memulai.",
+    "ambiguous": "Album trek tidak dapat dipastikan. Tentukan albumnya secara manual atau aktifkan penggabungan album dari edisi yang sama.",
+    "keptName": "Nama berkas asli dipertahankan karena tag tidak lengkap",
+    "onlyUnchanged": "Semua berkas tetap sama. Filter bawaan menyembunyikan hasil tanpa perubahan.",
+    "albumExcluded": "Trek tanpa tag album tidak disertakan",
+    "invalidOptions": "Periksa aturan pengarsipan, templat, dan folder tujuan."
   },
   "cleanup": {
     "scanCategories": "Kategori pemindaian",
@@ -389,12 +388,12 @@
     }
   },
   "jobKind": {
-    "library_delete": "Penghapusan dari pustaka",
-    "cleanup_scan": "Pembersihan pustaka",
     "scan": "Pemindaian pustaka",
     "find_duplicates": "Cari duplikat",
     "tag": "Beri tag pada file",
     "archive_music": "Pengarsipan musik",
+    "cleanup_scan": "Pembersihan pustaka",
+    "library_delete": "Penghapusan dari pustaka",
     "refine": "Pengeditan tag manual",
     "workflow": "Alur kerja"
   },
@@ -406,7 +405,6 @@
     "partially_failed": "Gagal sebagian",
     "failed": "Gagal",
     "cancelled": "Dibatalkan",
-    "waiting_for_writes": "Mengumpulkan perubahan",
     "interrupted": "Terputus"
   },
   "itemStatus": {
@@ -421,10 +419,26 @@
     "cleanup_scan_failed": "Pemindaian pembersihan tidak dapat diselesaikan",
     "workflow_step_interrupted": "Sebuah langkah terputus.",
     "recovery_unavailable": "Tugas ini tidak dapat dipulihkan dengan aman.",
+    "archive_mapping_ambiguous": "Ada beberapa kemungkinan kecocokan arsip",
+    "archive_mapping_unverified": "Kecocokan arsip tidak dapat diverifikasi",
+    "archive_mapping_different": "Isi kandidat arsip berbeda",
+    "archive_already_mapped": "Sudah cocok dengan musik yang diarsipkan",
+    "archive_unknown_target": "Tujuan berisi musik tanpa kecocokan arsip yang terverifikasi",
+    "automation_ignored": "Pengecualian otomatisasi melindungi berkas atau jalur terkait",
     "archive_peer_changed": "Informasi yang mengaitkan trek ini dengan edisi yang sama telah berubah. Berkas tetap di lokasi semula.",
     "album_assignment_ambiguous": "Album trek tidak dapat dipastikan. Tentukan albumnya secara manual atau aktifkan penggabungan album dari edisi yang sama.",
     "filename_preserved": "Nama berkas asli dipertahankan karena tag tidak lengkap",
+    "archive_other_copy": "Salinan lain tetap di lokasi semula",
+    "archive_copy_moved": "Salinan lain dipindahkan",
+    "archive_copy_deleted": "Salinan lain dihapus permanen",
+    "archive_selection_changed": "Salinan berubah setelah perbandingan",
+    "archive_fingerprint_unavailable": "Sidik jari audio tidak tersedia",
+    "archive_disposition_directory": "Folder untuk salinan lain bertentangan dengan pengarsipan ini",
+    "archive_units_combined": "Isi trek digabungkan",
     "non_album_track_excluded": "Trek tanpa tag album tidak disertakan",
+    "tags_already_complete": "Tag yang dipilih sudah lengkap",
+    "fields_filled_by_previous_sources": "Sumber sebelumnya sudah mengisi kolom yang dipilih",
+    "musicbrainz_fields_only": "Kolom yang tersisa hanya bisa berasal dari MusicBrainz",
     "missing_tags": "Tag belum lengkap",
     "destination_exists": "Tujuan sudah ada",
     "cross_device": "Tujuan berada di sistem file lain",
@@ -434,8 +448,8 @@
     "lyrics_unverified": "Lirik atau takarir tidak dapat diverifikasi. Konten yang ada tetap disimpan.",
     "source_changed": "Pemeriksaan berkas gagal",
     "source_file_changed": "Berkas asli tidak dapat dikonfirmasi",
-    "file_busy_timeout": "Dilewati karena batas waktu menunggu berkas tersedia habis",
     "file_busy": "Berkas sedang sibuk",
+    "file_busy_timeout": "Dilewati karena batas waktu menunggu berkas tersedia habis",
     "source_missing": "File hilang saat tugas berjalan",
     "invalid_filename": "Templat menghasilkan nama file yang tidak valid",
     "invalid_path": "Jalur tidak valid",
@@ -462,6 +476,7 @@
     "archive_conflict": "Konflik pengarsipan",
     "archive_incomplete": "Pengarsipan tidak selesai",
     "album_metadata_ambiguous": "Tag album ambigu",
+    "directory_unavailable": "Folder tidak tersedia.",
     "album_link_conflict": "Jalur untuk tautan album sudah digunakan",
     "album_link_failed": "Tautan album tidak dapat dibuat",
     "album_link_pending": "Pembaruan tautan terputus dan akan dicoba lagi",
@@ -470,6 +485,11 @@
     "album_copy_failed": "Salinan album tidak dapat dibuat",
     "album_disambiguated": "Nama folder album disesuaikan",
     "album_joined": "Ditambahkan ke album yang sudah ada",
+    "album_merged": "Digabungkan ke album yang sudah ada",
+    "album_collision_kept": "Trek dengan nama yang sama dipertahankan",
+    "album_partial": "Album diarsipkan sebagian",
+    "album_attachments_recovered": "Sisa lampiran album dipulihkan",
+    "album_attachment_failed": "Lampiran album tidak dapat diproses",
     "album_dependency_cycle": "Dilewati karena pemindahan album saling bergantung",
     "album_archive_conflict": "Konflik saat mengarsipkan album",
     "refinement_changed": "File berubah setelah dibuka di editor",
@@ -478,39 +498,18 @@
     "fingerprint_unavailable_for_file": "File ini tidak memiliki sidik jari audio",
     "duplicate_link_skipped": "Tautan dilewati",
     "unknown": "Alasan lain ({{code}})",
-    "tags_already_complete": "Tag yang dipilih sudah lengkap",
-    "fields_filled_by_previous_sources": "Sumber sebelumnya sudah mengisi kolom yang dipilih",
-    "musicbrainz_fields_only": "Kolom yang tersisa hanya bisa berasal dari MusicBrainz",
-    "directory_unavailable": "Folder tidak tersedia.",
-    "album_merged": "Digabungkan ke album yang sudah ada",
-    "album_collision_kept": "Trek dengan nama yang sama dipertahankan",
-    "album_partial": "Album diarsipkan sebagian",
-    "album_attachments_recovered": "Sisa lampiran album dipulihkan",
-    "album_attachment_failed": "Lampiran album tidak dapat diproses",
     "album_info_complete": "Informasi album lokal sudah memenuhi kebutuhan templat folder",
-    "album_lookup_disabled": "Pencarian album daring dinonaktifkan",
-    "archive_mapping_ambiguous": "Ada beberapa kemungkinan kecocokan arsip",
-    "archive_mapping_unverified": "Kecocokan arsip tidak dapat diverifikasi",
-    "archive_mapping_different": "Isi kandidat arsip berbeda",
-    "archive_already_mapped": "Sudah cocok dengan musik yang diarsipkan",
-    "archive_unknown_target": "Tujuan berisi musik tanpa kecocokan arsip yang terverifikasi",
-    "archive_other_copy": "Salinan lain tetap di lokasi semula",
-    "archive_copy_moved": "Salinan lain dipindahkan",
-    "archive_copy_deleted": "Salinan lain dihapus permanen",
-    "archive_selection_changed": "Salinan berubah setelah perbandingan",
-    "archive_fingerprint_unavailable": "Sidik jari audio tidak tersedia",
-    "archive_disposition_directory": "Folder untuk salinan lain bertentangan dengan pengarsipan ini",
-    "archive_units_combined": "Isi trek digabungkan"
+    "album_lookup_disabled": "Pencarian album daring dinonaktifkan"
   },
   "errors": {
     "library_delete_changed": "Berkas berubah saat pratinjau disiapkan. Coba lagi.",
     "library_delete_unavailable": "Pilihan ini tidak lagi tersedia untuk dihapus.",
+    "cleanup_candidate_changed": "Item ini berubah atau hilang setelah pemindaian. Pindai lagi untuk melihat hasil terkini.",
+    "cleanup_candidate_not_found": "Item ini sudah tidak ada dalam hasil pemindaian.",
+    "cleanup_preview_unavailable": "Pratinjau untuk item ini tidak tersedia.",
     "invalid_cleanup_query": "Permintaan pembersihan tidak valid.",
     "cleanup_selection_unavailable": "Beberapa item yang dipilih tidak tersedia atau sedang dibersihkan dalam operasi lain. Tinjau hasil atau jalankan pemindaian penuh.",
     "cleanup_operation_not_found": "Operasi pembersihan ini tidak tersedia.",
-    "cleanup_preview_unavailable": "Pratinjau untuk item ini tidak tersedia.",
-    "cleanup_candidate_not_found": "Item ini sudah tidak ada dalam hasil pemindaian.",
-    "cleanup_candidate_changed": "Item ini berubah atau hilang setelah pemindaian. Pindai lagi untuk melihat hasil terkini.",
     "directory_unavailable": "Folder tidak tersedia.",
     "invalid_template": "Templat folder atau nama file tidak valid.",
     "invalid_page_size": "Ukuran halaman yang diminta tidak valid.",
@@ -523,6 +522,7 @@
     "invalid_job": "Opsi tugas ini tidak valid.",
     "invalid_rule": "Periksa nama aturan dan pengaturan tugas.",
     "rule_changed": "Aturan ini berubah atau telah dihapus. Muat ulang untuk melihat versi terbaru.",
+    "rule_directory_conflict": "Folder untuk salinan lain memuat folder sumber yang menggunakan aturan ini. Pilih folder lain.",
     "rule_not_found": "Aturan ini sudah tidak ada.",
     "rule_in_use": "Hapus semua referensi rencana sebelum menghapus aturan ini.",
     "invalid_source": "Pengaturan sumber ini tidak valid.",
@@ -546,7 +546,6 @@
     "unknown": "Permintaan ditolak ({{code}}).",
     "invalid_tagging_options": "Pilih setidaknya satu sumber metadata dan satu kolom. Hapus pilihan yang berulang.",
     "source_directory_in_use": "Folder ini sudah memiliki pengaturan otomatisasi.",
-    "source_action_unavailable": "Simpan pengaturan tugas ini terlebih dahulu.",
     "job_already_finished": "Tugas ini sudah selesai.",
     "cancel_preview_changed": "Konsekuensi pembatalan berubah."
   },
@@ -561,17 +560,17 @@
   },
   "newJob": {
     "kindDescription": {
-      "cleanup_scan": "Mencari item untuk ditinjau di folder ini dan subfoldernya. Pemindaian bersifat hanya baca.",
       "find_duplicates": "Mencari salinan rekaman yang sama di folder ini dan subfoldernya. Setelah pemindaian selesai, Anda dapat meninjau tiap grup dan memilih salinan yang akan dihapus. Pemindaian tidak menghapus apa pun.",
       "scan": "Membaca tag, sampul, dan lirik yang sudah ada di file audio dalam folder ini dan subfoldernya. Tidak ada file yang diubah.",
+      "cleanup_scan": "Mencari item untuk ditinjau di folder ini dan subfoldernya. Pemindaian bersifat hanya baca.",
       "tag": "Mencari tag secara online untuk setiap file audio di folder ini dan subfoldernya, lalu menulis tag yang ditemukan. Secara bawaan, hanya tag yang belum ada yang diisi."
     },
     "directory": "Folder",
     "sourceDirectory": "Folder sumber",
     "browse": "Telusuri…",
     "submit": {
-      "cleanup_scan": "Pindai",
       "scan": "Mulai pemindaian",
+      "cleanup_scan": "Pindai",
       "find_duplicates": "Mulai pindai duplikat",
       "tag": "Mulai beri tag"
     },
@@ -598,42 +597,131 @@
     "openFolder": "Buka {{name}}"
   },
   "origin": {
-    "detail": "{{trigger}} pada sumber {{source}}",
+    "detail": "{{plan}} · {{trigger}} · {{source}}",
     "trigger": {
-      "manual": "Dijalankan manual",
-      "watch": "Pemantauan folder",
-      "schedule": "Jadwal harian",
-      "discovery": "Penemuan saat pemindaian"
+      "manual": "Eksekusi manual",
+      "schedule": "Eksekusi terjadwal"
     }
   },
   "sources": {
-    "loadFailed": "Folder sumber tidak dapat dimuat.",
+    "loadFailed": "Folder otomatisasi tidak dapat dimuat.",
     "retry": "Coba lagi",
-    "fact": {
-      "action": "Tindakan"
-    },
-    "watchOn": "Memantau perubahan",
-    "watchOff": "Tidak dipantau",
-    "scheduleNone": "Tidak ada jadwal",
-    "scheduleDaily": "Setiap hari pukul {{time}} ({{timezone}})",
-    "schedulePaused": "Setiap hari pukul {{time}} ({{timezone}}), dijeda",
-    "runNow": {
-      "scan": "Pindai sekarang"
-    },
-    "runFailed": "Tugas untuk sumber ini tidak dapat dijalankan.",
-    "runFailedWithDetail": "Tugas untuk sumber ini tidak dapat dijalankan ({{detail}}).",
-    "edit": "Edit",
-    "deleteFailed": "Sumber tidak dapat dihapus.",
-    "deleteFailedWithDetail": "Sumber tidak dapat dihapus ({{detail}}).",
+    "runNow": "Jalankan sekarang",
+    "runFailed": "Eksekusi tidak dapat dimasukkan ke antrean.",
+    "savedTriggerOnly": "Simpan semua perubahan pada rencana sebelum menjalankan jadwal.",
+    "deleteFailed": "Otomatisasi untuk folder ini tidak dapat dihapus.",
     "form": {
-      "folderLocked": "Folder tidak dapat diubah setelah sumber dibuat.",
-      "time": "Waktu",
-      "timeInvalid": "Masukkan waktu, misalnya 03:30.",
-      "timezone": "Zona waktu",
-      "timezoneInvalid": "Pilih zona waktu.",
-      "cancel": "Batal",
-      "saveFailed": "Sumber tidak dapat disimpan.",
-      "saveFailedWithDetail": "Sumber tidak dapat disimpan ({{detail}})."
+      "folderLocked": "Folder tidak dapat diubah setelah ditambahkan.",
+      "saveFailed": "Perubahan otomatisasi Anda tidak dapat disimpan.",
+      "conflict": "Folder ini memiliki pengaturan yang lebih baru. Draf Anda masih ada di sini. Buka kembali editor untuk memulai dari pengaturan tersimpan terbaru."
+    },
+    "status": {
+      "enabled": "Aktif",
+      "directory": "Folder dijeda",
+      "plan": "Rencana dijeda",
+      "trigger": "Pemicu dijeda"
+    },
+    "notice": {
+      "affected_one": "{{count, number}} eksekusi terdampak akan dilanjutkan dengan pengaturan yang dikirim. Perubahan berlaku untuk eksekusi berikutnya.",
+      "affected_other": "{{count, number}} eksekusi terdampak akan dilanjutkan dengan pengaturan yang dikirim. Perubahan berlaku untuk eksekusi berikutnya.",
+      "view": "Lihat eksekusi terdampak",
+      "viewIndexed": "Lihat eksekusi terdampak {{index, number}}"
+    }
+  },
+  "plans": {
+    "risks": {
+      "remove": "Dapat menghapus secara permanen",
+      "overwrite": "Dapat menimpa",
+      "attachments": "lampiran bernama sama",
+      "verifiedCopies": "salinan lain yang terverifikasi, lirik khusus untuk salinan tersebut, dan tautan terkelolanya",
+      "trackMetadata": "tag, artwork, dan lirik trek",
+      "albumMetadata": "tag dan sampul album",
+      "details": "Rincian risiko"
+    },
+    "add": "Tambah rencana",
+    "edit": "Edit rencana",
+    "save": "Simpan rencana",
+    "saved": "Rencana disimpan.",
+    "deleted": "Rencana dihapus.",
+    "delete": "Hapus rencana",
+    "deleteConfirm": "Hapus “{{name}}” beserta jadwalnya?",
+    "empty": "Belum ada rencana di folder ini.",
+    "name": "Nama rencana",
+    "nameRequired": "Masukkan nama rencana 1 hingga 128 karakter tanpa karakter kontrol.",
+    "enabled": "Aktifkan rencana",
+    "latest": "Eksekusi terakhir · {{status}}",
+    "noRuns": "Belum ada eksekusi",
+    "missingReference": "Folder, rencana, atau langkah yang dirujuk sudah tidak tersedia.",
+    "steps": "Langkah",
+    "stepsHint": "Langkah dijalankan dalam urutan ini. Jika sebuah langkah gagal, eksekusi berlanjut ke langkah berikutnya.",
+    "addStep": "Tambah langkah",
+    "stepPosition": "{{position, number}}. {{task}}",
+    "dragStep": "Seret langkah {{position, number}} untuk mengubah urutan",
+    "moveStepUp": "Pindahkan langkah {{position, number}} ke atas",
+    "moveStepDown": "Pindahkan langkah {{position, number}} ke bawah",
+    "removeStep": "Hapus langkah {{position, number}}",
+    "stepRequired": "Tambahkan setidaknya satu langkah.",
+    "independent": "Konfigurasi independen",
+    "rule": "Referensi aturan global",
+    "ruleFollowing": "Langkah ini memakai aturan global saat ini setiap kali eksekusi dimasukkan ke antrean.",
+    "ruleMissing": "Aturan ini tidak tersedia. Pilih aturan lain atau gunakan pengaturan independen.",
+    "chooseRule": "Pilih aturan global",
+    "convert": "Ubah menjadi konfigurasi independen",
+    "editOriginal": "Edit aturan global",
+    "invalidStep": "Lengkapi pengaturan tugas untuk langkah ini.",
+    "mode": "Mode eksekusi",
+    "modes": {
+      "whole_directory": "Seluruh folder",
+      "incremental": "File baru atau berubah",
+      "imported": "File yang sebelumnya diimpor",
+      "full": "Arsip lengkap",
+      "database": "Inkremen basis data",
+      "scan": "Inkremen pemindaian"
+    },
+    "targetExtras": "Tata juga musik lain di folder tujuan (hanya inkremen pemindaian)",
+    "schedules": "Jadwal",
+    "noSchedules": "Belum ada jadwal.",
+    "addSchedule": "Tambah jadwal",
+    "removeSchedule": "Hapus jadwal {{position, number}}",
+    "schedulePosition": "Jadwal {{position, number}}",
+    "enableSchedule": "Aktifkan jadwal",
+    "overrides": "Penimpaan mode langkah",
+    "overrideLabel": "Mode untuk langkah {{position, number}} · {{task}}",
+    "inheritMode": "Gunakan mode langkah · {{mode}}"
+  },
+  "schedules": {
+    "frequency": "Pengulangan",
+    "kinds": {
+      "interval": "Interval tetap",
+      "hourly": "Setiap jam",
+      "daily": "Harian",
+      "weekly": "Mingguan",
+      "monthly": "Bulanan",
+      "cron": "Cron khusus"
+    },
+    "timezone": "Zona waktu",
+    "timezoneHint": "Gunakan zona waktu seperti Europe/Berlin atau UTC.",
+    "time": "Waktu",
+    "minutes": "Interval dalam menit",
+    "minute": "Menit dalam jam",
+    "weekdays": "Hari dalam seminggu",
+    "monthDay": "Tanggal dalam bulan",
+    "lastDay": "Hari terakhir dalam bulan",
+    "expression": "Ekspresi Cron",
+    "expressionHint": "Gunakan lima bidang, misalnya 0 3 * * 1-5.",
+    "invalid": "Periksa nilai jadwal dan zona waktu.",
+    "previewing": "Memeriksa eksekusi berikutnya…",
+    "previewFailed": "Waktu eksekusi berikutnya tidak dapat dimuat.",
+    "next": "Eksekusi berikutnya {{time}} ({{timezone}})",
+    "summary": {
+      "interval_one": "Setiap {{count, number}} menit",
+      "interval_other": "Setiap {{count, number}} menit",
+      "hourly": "Setiap jam pada menit {{minute}}",
+      "daily": "Harian pukul {{time}}",
+      "weekly": "{{weekdays}} pukul {{time}}",
+      "monthly": "Tanggal {{day, number}} setiap bulan pukul {{time}}",
+      "lastDay": "Hari terakhir setiap bulan pukul {{time}}",
+      "cron": "Cron {{expression}}"
     }
   },
   "recent": {
@@ -651,6 +739,9 @@
     "archiveFoldersNone": "Tanpa subfolder, file langsung masuk ke folder tujuan",
     "additionalFolder": "Folder tautan",
     "failureReason": "Tugas gagal",
+    "noCause": "Tidak ada penyebab yang dicatat untuk tugas ini.",
+    "retrying": "Kesalahan terbaru",
+    "retryingNote": "Tugas mencoba ulang pekerjaan yang belum selesai secara otomatis.",
     "matching": "Pencocokan",
     "matchingStrict": "Hanya kecocokan ketat",
     "matchingWeak": "Kecocokan ketat dan lemah",
@@ -662,10 +753,7 @@
     "processedSoFar_one": "{{count, number}} file diproses",
     "processedSoFar_other": "{{count, number}} file diproses",
     "resultCount_one": "{{count, number}} hasil",
-    "resultCount_other": "{{count, number}} hasil",
-    "noCause": "Tidak ada penyebab yang dicatat untuk tugas ini.",
-    "retrying": "Kesalahan terbaru",
-    "retryingNote": "Tugas mencoba ulang pekerjaan yang belum selesai secara otomatis."
+    "resultCount_other": "{{count, number}} hasil"
   },
   "files": {
     "loadMore": "Muat lagi",
@@ -710,15 +798,15 @@
     "findDuplicates": "Cari duplikat",
     "copyPaths": "Salin jalur",
     "barLabel": "Tindakan untuk file terpilih",
+    "hidden_one": "{{count, number}} disembunyikan filter",
     "hidden_other": "{{count, number}} disembunyikan filter",
+    "unavailable_one": "{{count, number}} tidak tersedia lagi",
     "unavailable_other": "{{count, number}} tidak tersedia lagi",
     "removeUnavailable": "Hapus",
     "jobStarted": "Tugas {{kind}} dimulai",
     "viewJob": "Lihat",
     "more": "Lainnya",
-    "loadingMatching": "Mencari file yang cocok…",
-    "hidden_one": "{{count, number}} disembunyikan filter",
-    "unavailable_one": "{{count, number}} tidak tersedia lagi"
+    "loadingMatching": "Mencari file yang cocok…"
   },
   "tagging": {
     "matchMode": "Mode pencocokan",
@@ -799,6 +887,39 @@
       "dependency_cycle": "Setiap folder dalam siklus menunggu folder lain di tugas yang sama dipindahkan terlebih dahulu."
     }
   },
+  "fileOrganization": {
+    "updateCue": "Perbarui referensi CUE",
+    "updateCueHint": "Memperbarui referensi CUE saat trek dipindahkan atau diubah namanya. Jika dinonaktifkan, isi CUE tetap sama dan referensinya mungkin tidak berfungsi lagi.",
+    "cueOn": "Aktif",
+    "cueOff": "Nonaktif",
+    "attachmentPolicy": "Lampiran dengan nama yang sama",
+    "attachmentScope": "Berlaku untuk lampiran yang dikenali, seperti sampul dan buklet. Berkas yang tidak dikenali tetap di tempatnya dan semua lembar CUE bernama sama dipertahankan.",
+    "policy": {
+      "best": "Pertahankan yang terbaik",
+      "keep_all": "Pertahankan semua"
+    },
+    "policyHint": {
+      "best": "Gambar dibandingkan berdasarkan apakah bisa dibuka, jumlah piksel, lalu ukuran berkas. Untuk lampiran lain, berkas terbesar dipertahankan. Jika setara, berkas tujuan dipertahankan.",
+      "keep_all": "Menambahkan nomor ketika isinya berbeda. Lampiran yang isinya terbukti identik disimpan satu salinan saja."
+    },
+    "reasonCount": "{{reason}} ({{value}})",
+    "collisionHint": "Kedua trek dipertahankan. Pencarian duplikat dapat memeriksa apakah keduanya merupakan rekaman yang sama.",
+    "findDuplicatesHere": "Cari duplikat di folder tujuan ini…",
+    "partialHint": "Trek yang sudah diproses tetap di tujuan. Lihat jalur dan detail di bawah untuk pekerjaan yang belum selesai.",
+    "attachments": "Lampiran",
+    "attachmentSource": "Jalur sumber",
+    "attachmentTarget": "Jalur tujuan",
+    "attachmentAction": {
+      "moved": "Dipindahkan",
+      "renamed": "Dipertahankan dengan nama baru",
+      "kept_target": "Tujuan dipertahankan dan salinan sumber dihapus",
+      "replaced_target": "Diganti dan berkas tujuan sebelumnya dihapus",
+      "deduplicated": "Salinan identik dihapus",
+      "updated": "Diperbarui",
+      "retained": "Dibiarkan di tempat semula",
+      "failed": "Gagal"
+    }
+  },
   "archiveAlbums": {
     "layoutDescriptions": {
       "artist_album": "Satu folder untuk setiap artis album, dengan subfolder untuk setiap album. Jika artis album tidak dapat dikonfirmasi, digunakan Various Artists.",
@@ -828,7 +949,6 @@
     "directStrictMatches": "Hanya kecocokan langsung yang ditampilkan. Pada kecocokan ketat, isi berkas atau audio hasil dekodenya identik.",
     "directMatches": "Hanya kecocokan langsung yang ditampilkan. Kecocokan ketat memiliki isi berkas atau audio hasil dekode yang identik. Kecocokan lemah memakai sidik jari yang serupa dan tidak dipilih di awal.",
     "fingerprintFallback": "Berkas yang hanya diperiksa untuk kecocokan ketat karena sidik jari tidak tersedia · {{count, number}}",
-    "scanIncomplete": "Pemindaian berhenti sebelum selesai. Tidak ada grup duplikat yang tersedia.",
     "recommendationReason": {
       "decodable": "audio dapat didekode",
       "lossless": "audio tanpa kehilangan kualitas",
@@ -840,6 +960,7 @@
       "stable_order": "kualitas setara, urutan berkas tetap"
     },
     "scanRunning": "Hasil akan muncul setelah pemindaian selesai.",
+    "scanIncomplete": "Pemindaian berhenti sebelum selesai. Tidak ada grup duplikat yang tersedia.",
     "scanFailed": "Pemindaian gagal sehingga tidak ada hasil.",
     "loadFailed": "Grup duplikat tidak dapat dimuat.",
     "retry": "Coba lagi",
@@ -983,56 +1104,31 @@
   },
   "folderAutomation": {
     "addTitle": "Tambah folder",
-    "editTitle": "Edit otomatisasi folder",
+    "editTitle": "Pengaturan folder",
     "folder": "Folder",
     "save": "Simpan pengaturan",
     "empty": "Belum ada folder yang dikonfigurasi untuk otomatisasi.",
     "allFolders": "Semua folder",
-    "scheduleCount": "Jadwal aktif: {{count, number}}",
     "disabled": "Nonaktif",
-    "enable": "Aktifkan “{{action}}”",
-    "automaticTriggers": "Menonaktifkan opsi ini menjeda proses otomatis dan menyimpan pengaturan pemicu.",
-    "watch": "Pantau perubahan file",
-    "watchDescription": "Perubahan file memulai pemindaian setelah penulisan selesai, hanya jika pemindaian pustaka otomatis aktif.",
+    "enable": "Aktifkan otomatisasi folder",
+    "pauseHint": "Menjeda akan melewati pemicu baru. Eksekusi dalam antrean tetap dilanjutkan.",
     "grace": "Masa tunggu setelah penulisan (detik)",
     "graceDescription": "Tunggu selama ini setelah penulisan eksternal sebelum mengganti nama atau mengganti file. Nilai bawaan adalah 5 menit.",
     "graceInvalid": "Masukkan jumlah detik bulat antara 0 dan {{max, number}}.",
     "graceSummary": "Masa tunggu setelah penulisan {{seconds, number}} dtk",
-    "schedule": {
-      "heading": "Waktu pelaksanaan harian",
-      "add": "Tambah waktu",
-      "remove": "Hapus waktu",
-      "duplicate": "Waktu ini sudah ada dalam jadwal.",
-      "missed": "Server melewati jadwal yang terlewat saat offline."
-    },
-    "tagScope": {
-      "label": "File yang diperiksa oleh penandaan terjadwal",
-      "incremental": "Hanya file baru atau yang berubah",
-      "whole_directory": "Periksa seluruh folder setiap kali"
-    },
-    "tagOnDiscovery": "Tandai file baru yang ditemukan saat pemindaian",
-    "tagOnDiscoveryDescription": "Memberi tag pada file yang baru pertama kali ditemukan lewat pemindaian manual, terjadwal, atau yang dipicu oleh perubahan file. File yang sudah diimpor dilewati.",
-    "organizeOnDiscovery": "Jalankan saat pemindaian menemukan file baru",
-    "includeExisting": "Tandai juga musik yang sudah diimpor",
-    "includeExistingDescription": "Menyimpan akan mengantrekan tugas penandaan satu kali yang terpisah dengan pengaturan ini.",
-    "duplicatesManualOnly": "Pemindaian duplikat otomatis telah dihentikan. Pengaturan lama tetap disimpan. Mulai pemindaian secara manual.",
+    "ignore": "Jalur yang diabaikan",
+    "ignoreHint": "Satu pola per baris, relatif terhadap folder ini. Semua eksekusi dari folder ini melewati jalur yang cocok.",
     "scope": {
       "parentPreview": "Setelah disimpan, {{folder}} menggunakan aturan ini. Otomatisasi {{parent}} akan melewati folder ini.",
       "parent": "Terpisah dari folder induk",
       "childrenPreview": "Folder berikut tetap memakai aturannya sendiri setelah disimpan.",
       "children": "Subfolder yang dikelola secara terpisah",
-      "standalonePreview": "Aturan ini akan berlaku di sini dan di subfolder tanpa pengaturan sendiri."
+      "standalonePreview": "Pengaturan ini berlaku di sini dan di subfolder yang tidak memiliki otomatisasi sendiri."
     },
-    "backfillPending": "Pengaturan disimpan. Mengantrekan tugas penandaan satu kali…",
-    "backfillFailed": "Pengaturan disimpan. Tugas penandaan satu kali tidak dapat diantrekan.",
-    "backfillFailedWithDetail": "Pengaturan disimpan. Tugas penandaan satu kali tidak dapat diantrekan ({{detail}}).",
-    "remove": "Hapus",
     "removeTitle": "Hapus otomatisasi folder",
-    "removeConfirm": "Hapus otomatisasi untuk {{folder}}? Tugas dalam antrean akan dilanjutkan dengan pengaturan saat tugas diajukan.",
-    "watchQuiet": "Jeda tenang setelah perubahan (detik)",
-    "watchQuietDescription": "Folder yang dipantau memulai tugasnya hanya setelah selama ini tanpa perubahan baru. Bawaannya 10 detik.",
-    "watchQuietInvalid": "Masukkan bilangan bulat detik antara 1 dan {{max, number}}.",
-    "watchQuietSummary": "Dimulai setelah {{seconds, number}} detik tanpa perubahan"
+    "removeConfirm": "Hapus semua rencana dan jadwal untuk {{folder}}?",
+    "saved": "Pengaturan folder disimpan.",
+    "deleted": "Otomatisasi folder dihapus."
   },
   "jobControl": {
     "queue": "Antrean tugas",
@@ -1110,8 +1206,7 @@
   },
   "trigger": {
     "manual": "Manual",
-    "automatic": "Terjadwal",
-    "watch": "Pantauan"
+    "automatic": "Terjadwal"
   },
   "folders": {
     "heading": "Folder",
@@ -1130,35 +1225,30 @@
     "blockedBy_one": "Menunggu {{count, number}} tugas lain",
     "blockedBy_other": "Menunggu {{count, number}} tugas lain",
     "conflictingPaths": "Jalur yang bertentangan",
-    "watchWindow": "Berkas: {{count, number}} · Perubahan pertama: {{first}} · Perubahan terakhir: {{last}}",
     "waitingForJob": "Menunggu <job/>",
     "rateLimited": "{{provider}} membatasi permintaan",
     "busyFiles": "Berkas sibuk ({{count, number}})",
     "sharedBlocker": "Sudah ditampilkan dalam rantai tunggu",
     "waitChain": "Rantai tunggu",
-    "combinedTriggers": "{{count, number}} pemicu digabungkan",
     "showBusySkipped": "Tampilkan berkas yang dilewati karena sedang digunakan ({{count, number}})",
     "heading": "Antrean",
     "summaryIdle": "Tidak ada yang berjalan.",
     "cancelling": "Membatalkan…",
     "cancelJob": "Batalkan {{kind}}",
-    "processed_other": "{{count, number}} file",
-    "activeCount_other": "{{count, number}} tugas aktif",
-    "originOn": "{{trigger}} · {{folder}}",
     "processed_one": "{{count, number}} file",
-    "activeCount_one": "{{count, number}} tugas aktif"
+    "processed_other": "{{count, number}} file",
+    "activeCount_one": "{{count, number}} tugas aktif",
+    "activeCount_other": "{{count, number}} tugas aktif",
+    "originOn": "{{trigger}} · {{folder}}"
   },
   "jobState": {
-    "collecting_other": "Mengumpulkan perubahan · {{count, number}} file · perubahan terakhir {{when}}",
-    "collectingNoFiles": "Mengumpulkan perubahan · menunggu file pertama",
     "cancelledResumable": "Dibatalkan. Hasil sejauh ini disimpan.",
     "cancelledKept": "Dibatalkan. Hasil sejauh ini disimpan. Tugas ini tidak dapat dilanjutkan.",
     "interrupted": "Layanan dimulai ulang selama tugas ini. Hasil sejauh ini disimpan.",
     "resume": "Lanjutkan file yang belum selesai",
     "resumeHint": "Melanjutkan file yang belum selesai dengan pengaturan awal.",
     "resumeFailed": "Tugas tidak dapat dilanjutkan.",
-    "scanAgain": "Pindai {{folder}} lagi",
-    "collecting_one": "Mengumpulkan perubahan · {{count, number}} file · perubahan terakhir {{when}}"
+    "scanAgain": "Pindai {{folder}} lagi"
   },
   "runProgress": {
     "phase": {
@@ -1243,13 +1333,13 @@
     "deleted": "Dihapus",
     "cantRead": "Tidak bisa dibuka sekarang · tag dari pembacaan terakhir",
     "cantReadHint": "Saat ini file ini tidak bisa dibaca. Judul, artis, dan album yang ditampilkan berasal dari pembacaan terakhir.",
+    "matching_one": "{{count, number}} file",
     "matching_other": "{{count, number}} file",
     "updatingLive": "Diperbarui saat file diproses",
     "noSelected": "Tidak ada file terpilih yang tercantum.",
     "noMatches": "Tidak ada file yang cocok dengan filter ini.",
     "resultsAppear": "Hasil akan muncul di sini saat file diproses.",
     "noResults": "Tugas ini tidak mencatat hasil file.",
-    "matching_one": "{{count, number}} file",
     "selectableMatching_one": "{{count, number}} file yang dapat dipilih cocok",
     "selectableMatching_other": "{{count, number}} file yang dapat dipilih cocok",
     "groupsLabel": "Grup kolom"
@@ -1260,6 +1350,7 @@
     "searchPlaceholder": "Nama file, jalur, judul, artis, atau album",
     "removeCondition": "Hapus kondisi {{condition}}",
     "tagFilters": "Filter tag",
+    "tagFiltersActive_one": "Filter tag ({{count, number}} aktif)",
     "tagFiltersActive_other": "Filter tag ({{count, number}} aktif)",
     "field": "Bidang",
     "equals": "Sama dengan",
@@ -1267,33 +1358,32 @@
     "removeRow": "Hapus kondisi untuk {{field}}",
     "addCondition": "Tambah kondisi",
     "apply": "Terapkan",
-    "allMustMatch": "File harus memenuhi setiap kondisi.",
-    "tagFiltersActive_one": "Filter tag ({{count, number}} aktif)"
+    "allMustMatch": "File harus memenuhi setiap kondisi."
   },
   "actions": {
-    "scope_other": "{{count, number}} file terpilih",
-    "scopeWithHidden_other": "{{count, number}} file terpilih · {{hidden, number}} disembunyikan filter saat ini",
-    "skippedUnavailable_other": "{{count, number}} file tidak tersedia lagi dan akan dilewati.",
     "scope_one": "{{count, number}} file terpilih",
+    "scope_other": "{{count, number}} file terpilih",
     "scopeWithHidden_one": "{{count, number}} file terpilih · {{hidden, number}} disembunyikan filter saat ini",
-    "skippedUnavailable_one": "{{count, number}} file tidak tersedia lagi dan akan dilewati."
+    "scopeWithHidden_other": "{{count, number}} file terpilih · {{hidden, number}} disembunyikan filter saat ini",
+    "skippedUnavailable_one": "{{count, number}} file tidak tersedia lagi dan akan dilewati.",
+    "skippedUnavailable_other": "{{count, number}} file tidak tersedia lagi dan akan dilewati."
   },
   "actionTitle": {
-    "cleanup_scan": "Pembersihan pustaka",
     "scan": "Pindai file",
     "find_duplicates": "Cari duplikat",
     "tag": "Beri tag dari sumber",
     "archive_music": "Arsipkan musik",
+    "cleanup_scan": "Pembersihan pustaka",
     "refine": "Edit tag"
   },
   "outcome": {
     "all": "Semua hasil {{formatted}}",
     "byReason": "Filter menurut alasan",
-    "wholeJob": "Jumlah mencakup seluruh tugas, bukan pencarian atau filter tag saat ini.",
     "noData": "Tanpa data",
     "noneSelectedHint": "Tidak ada jenis hasil yang dipilih, jadi tidak ada hasil yang ditampilkan.",
     "showAll": "Tampilkan semua hasil",
-    "reset": "Kembalikan ke default"
+    "reset": "Kembalikan ke default",
+    "wholeJob": "Jumlah mencakup seluruh tugas, bukan pencarian atau filter tag saat ini."
   },
   "observation": {
     "discovered": "Baru",
@@ -1308,6 +1398,8 @@
     "title": "Mengapa hasil ini",
     "loading": "Memuat detail",
     "loadFailed": "Detail hasil ini tidak dapat dimuat.",
+    "noCause": "Tidak ada penyebab yang dicatat untuk hasil yang gagal ini.",
+    "copies": "Salinan",
     "fileErrors": "Kesalahan file",
     "sources": "Sumber",
     "stage": {
@@ -1335,8 +1427,6 @@
       "strict": "Kecocokan ketat",
       "relaxed": "Kecocokan longgar"
     },
-    "noCause": "Tidak ada penyebab yang dicatat untuk hasil yang gagal ini.",
-    "copies": "Salinan",
     "albumSources": "Sumber pencarian album",
     "lookupUsageHint": "Jumlah ini mencakup aktivitas layanan pendukung yang dipakai untuk mencari di katalog.",
     "albumLookupHint": "Pencarian mencakup seluruh album. Hasilnya dapat dipakai untuk nama folder dan, jika katalog daring diutamakan, untuk memperoleh tag album dari edisi yang cocok secara ketat.",
@@ -1418,6 +1508,7 @@
     "jobDetails": "Rincian tugas",
     "details": "Rincian",
     "targetFolder": "Folder {{folder}}",
+    "targetMissing_one": "{{count, number}} file dengan tag kurang",
     "targetMissing_other": "{{count, number}} file dengan tag kurang",
     "started": "Tugas {{kind}} dimulai",
     "replacedNotice": "File ini telah diganti. Hanya yang dicatat tugas yang ditampilkan.",
@@ -1425,8 +1516,7 @@
     "unidentifiedNotice": "Tugas tidak dapat mengenali file ini. Hanya yang dicatat yang ditampilkan.",
     "duplicatesView": "Tampilan duplikat",
     "groups": "Grup",
-    "files": "File",
-    "targetMissing_one": "{{count, number}} file dengan tag kurang"
+    "files": "File"
   },
   "scanFile": {
     "action": "Pindai berkas",
@@ -1460,38 +1550,5 @@
     "seek": "Posisi pemutaran",
     "show": "Tampilkan",
     "close": "Hentikan pemutaran"
-  },
-  "fileOrganization": {
-    "updateCue": "Perbarui referensi CUE",
-    "updateCueHint": "Memperbarui referensi CUE saat trek dipindahkan atau diubah namanya. Jika dinonaktifkan, isi CUE tetap sama dan referensinya mungkin tidak berfungsi lagi.",
-    "cueOn": "Aktif",
-    "cueOff": "Nonaktif",
-    "attachmentPolicy": "Lampiran dengan nama yang sama",
-    "attachmentScope": "Berlaku untuk lampiran yang dikenali, seperti sampul dan buklet. Berkas yang tidak dikenali tetap di tempatnya dan semua lembar CUE bernama sama dipertahankan.",
-    "policy": {
-      "best": "Pertahankan yang terbaik",
-      "keep_all": "Pertahankan semua"
-    },
-    "policyHint": {
-      "best": "Gambar dibandingkan berdasarkan apakah bisa dibuka, jumlah piksel, lalu ukuran berkas. Untuk lampiran lain, berkas terbesar dipertahankan. Jika setara, berkas tujuan dipertahankan.",
-      "keep_all": "Menambahkan nomor ketika isinya berbeda. Lampiran yang isinya terbukti identik disimpan satu salinan saja."
-    },
-    "reasonCount": "{{reason}} ({{value}})",
-    "collisionHint": "Kedua trek dipertahankan. Pencarian duplikat dapat memeriksa apakah keduanya merupakan rekaman yang sama.",
-    "findDuplicatesHere": "Cari duplikat di folder tujuan ini…",
-    "partialHint": "Trek yang sudah diproses tetap di tujuan. Lihat jalur dan detail di bawah untuk pekerjaan yang belum selesai.",
-    "attachments": "Lampiran",
-    "attachmentSource": "Jalur sumber",
-    "attachmentTarget": "Jalur tujuan",
-    "attachmentAction": {
-      "moved": "Dipindahkan",
-      "renamed": "Dipertahankan dengan nama baru",
-      "kept_target": "Tujuan dipertahankan dan salinan sumber dihapus",
-      "replaced_target": "Diganti dan berkas tujuan sebelumnya dihapus",
-      "deduplicated": "Salinan identik dihapus",
-      "updated": "Diperbarui",
-      "retained": "Dibiarkan di tempat semula",
-      "failed": "Gagal"
-    }
   }
 }

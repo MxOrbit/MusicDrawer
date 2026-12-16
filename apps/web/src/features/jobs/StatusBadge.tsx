@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next';
 import type { ItemStatus, JobKind, JobStatus } from '../../api/types';
 
 const JOB_STATUS_COLORS: Record<JobStatus, string> = {
-  waiting_for_writes: 'violet',
   interrupted: 'orange',
   queued: 'gray',
   running: 'blue',

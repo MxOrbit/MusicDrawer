@@ -91,7 +91,7 @@ impl Store {
                 None => None,
                 Some((Some(id),)) => Some(id),
                 Some((None,)) => {
-                    insert_job_unchecked_barrier!(&mut *tx, job, root_key);
+                    insert_queued_job!(&mut *tx, job, root_key);
                     if single_edit {
                         sqlx::query(
                             "UPDATE queue_entries SET single_edit = TRUE WHERE job_id = $1",
@@ -125,9 +125,6 @@ impl Store {
                             return Ok(None);
                         }
                         insert_inventory_input!(&mut *tx, &job.id, input);
-                    }
-                    if !single_edit {
-                        super::admission::close_bound_barriers!(&mut *tx, &job.id, root_key);
                     }
                     sqlx::query(
                         "UPDATE refinement_confirmations SET job_id = $2, payload = $3

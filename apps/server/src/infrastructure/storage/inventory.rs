@@ -1175,7 +1175,7 @@ impl Store {
         item: &JobItem,
         scan: bool,
     ) -> Result<Publish> {
-        self.record_inventory_result(root, job_id, observation, item, scan, None)
+        self.record_inventory_result(root, job_id, observation, item, scan)
             .await
     }
 
@@ -1185,9 +1185,8 @@ impl Store {
         job_id: &str,
         observation: &InventoryObservation,
         item: &JobItem,
-        source_version: Option<&str>,
     ) -> Result<Publish> {
-        self.record_inventory_result(root, job_id, observation, item, true, source_version)
+        self.record_inventory_result(root, job_id, observation, item, true)
             .await
     }
 
@@ -1198,7 +1197,6 @@ impl Store {
         observation: &InventoryObservation,
         item: &JobItem,
         scan: bool,
-        source_version: Option<&str>,
     ) -> Result<Publish> {
         with_inventory_write!(&self.pool, tx, pg, root, {
             let correct_root: bool = sqlx::query_scalar(
@@ -1252,11 +1250,11 @@ impl Store {
                     )
                 {
                     sqlx::query(
-                        "INSERT INTO inventory_scan_entries (job_id, file_id, file_revision, source_version)
-                         SELECT $1, id, revision, $3 FROM inventory_files WHERE id = $2 AND first_scan_job_id IS NULL
+                        "INSERT INTO inventory_scan_entries (job_id, file_id, file_revision)
+                         SELECT $1, id, revision FROM inventory_files WHERE id = $2 AND first_scan_job_id IS NULL
                          ON CONFLICT (job_id, file_id) DO UPDATE SET
-                            file_revision = excluded.file_revision, source_version = excluded.source_version",
-                    ).bind(job_id).bind(file_id.as_deref()).bind(source_version)
+                            file_revision = excluded.file_revision",
+                    ).bind(job_id).bind(file_id.as_deref())
                         .execute(&mut *tx).await?;
                 }
             }

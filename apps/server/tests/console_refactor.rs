@@ -9,17 +9,13 @@ use futures_util::StreamExt;
 use musicdrawer::domain::{
     diagnostics::FileErrorStage,
     inventory::{FileAvailability, InventoryChange},
-    jobs::{Job, JobKind, JobStatus, JobTrigger},
-    sources::Source,
+    jobs::{Job, JobStatus},
     stats::{JobStatistics, WorkWaitReason},
 };
 use rustix::fs::{FlockOperation, flock};
 use serde_json::{Value, json};
 use sqlx::{Connection, SqliteConnection};
-use tokio::{
-    runtime::Builder,
-    time::{Instant, sleep, timeout},
-};
+use tokio::{runtime::Builder, time::timeout};
 
 #[path = "console_refactor/fixture.rs"]
 mod fixture;
@@ -493,66 +489,19 @@ async fn cancel_and_resume_keeps_completed_results_and_the_existing_input_set() 
 }
 
 #[tokio::test]
-async fn watch_waits_for_the_whole_quiet_window_and_rechecks_removal() -> Result<()> {
+async fn explicit_rescan_registers_added_audio_and_rechecks_removal() -> Result<()> {
     let library = Library::new()?;
     let former = library.wav("Inbox/Former.wav", Some("Old"))?;
     let console = library.start().await?;
     console.scan("").await?;
     let removed_id = console.file("Inbox/Former.wav").await?.id;
-    let source: Source = console
-        .post(
-            "/api/sources",
-            json!({
-                "directory":"Inbox","watch":true,"watch_quiet_seconds":4,"grace_seconds":0
-            }),
-            StatusCode::CREATED,
-        )
-        .await?;
-
     library.wav("Inbox/Added.wav", Some("Added"))?;
-    let batch = until("first visible waiting watch batch", || async {
-        let jobs: Vec<Job> = console.get("/api/jobs").await?;
-        Ok(jobs.into_iter().find(|job| {
-            job.status == JobStatus::WaitingForWrites
-                && job
-                    .origin
-                    .as_ref()
-                    .is_some_and(|origin| origin.source_id == source.id)
-        }))
-    })
-    .await?;
-    let first = batch.watch_batch.unwrap();
-    assert_eq!(batch.kind, JobKind::Scan);
-    assert_eq!(batch.trigger, JobTrigger::Watch);
-    assert_eq!(first.file_count, 1);
-    sleep(Duration::from_millis(1500)).await;
     fs::remove_file(former)?;
-    let final_change = until("same watch batch to record the removal", || async {
-        let job = console.job(&batch.id).await?;
-        ensure!(
-            job.status == JobStatus::WaitingForWrites,
-            "batch started before the second write: {job:?}"
-        );
-        Ok(job.watch_batch.filter(|updated| updated.file_count == 2))
-    })
-    .await?;
-    assert_eq!(final_change.first_event_at, first.first_event_at);
-    assert!(final_change.last_event_at > first.last_event_at);
-    assert!(console.items(&batch, &[]).await?.is_empty());
     assert!(console.files(&[("q", "Inbox/Added.wav")]).await?.is_empty());
     assert_eq!(console.file("Inbox/Former.wav").await?.id, removed_id);
 
-    // The first event was observed over 1.5 s ago, so this interval extends
-    // beyond a fixed 4 s window without approaching the restarted deadline.
-    let earliest = Instant::now() + Duration::from_millis(2800);
-    while Instant::now() < earliest {
-        let state = console.job(&batch.id).await?;
-        assert_eq!(state.status, JobStatus::WaitingForWrites, "{state:?}");
-        sleep(Duration::from_millis(100)).await;
-    }
-    let finished = console.finished(&batch, JobStatus::Completed).await?;
-    assert_eq!(finished.watch_batch, Some(final_change));
-    let rows = console.items(&batch, &[]).await?;
+    let finished = console.scan("Inbox").await?;
+    let rows = console.items(&finished, &[]).await?;
     assert_eq!(rows.len(), 2);
     assert!(
         rows.iter()
@@ -569,13 +518,8 @@ async fn watch_waits_for_the_whole_quiet_window_and_rechecks_removal() -> Result
         console.file("Inbox/Added.wav").await?.availability,
         FileAvailability::Available
     );
-    let jobs: Vec<Job> = console.get("/api/jobs").await?;
-    assert_eq!(
-        jobs.iter()
-            .filter(|job| job.trigger == JobTrigger::Watch)
-            .count(),
-        1
-    );
+    assert!(rows.iter().any(|row| row.result.path == "Inbox/Added.wav"
+        && row.result.observation == Some(InventoryChange::Discovered)));
     Ok(())
 }
 

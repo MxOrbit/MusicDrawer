@@ -8,11 +8,20 @@ use axum::{
     body::to_bytes,
     http::{Method, StatusCode},
 };
-use musicdrawer::domain::jobs::{ItemStatus, Job, JobStatus};
+use musicdrawer::domain::{
+    jobs::{ItemStatus, Job, JobStatus},
+    sources::{Source, Trigger},
+};
 use rustix::fs::{FlockOperation, flock};
 use serde_json::{Value, json};
 
-use super::{archive, fixture::until, library, media::Song, moved, result};
+use super::{
+    archive,
+    fixture::{Console, until},
+    library,
+    media::Song,
+    moved, result,
+};
 
 fn database(destination: Option<&str>) -> Value {
     archive(
@@ -21,6 +30,32 @@ fn database(destination: Option<&str>) -> Value {
             "destination":destination,"directory_template":"","filename_template":"{title}"
         }}),
     )
+}
+
+pub(super) fn archive_step(id: &str, mode: &str, options: Value) -> Value {
+    json!({"id":id,"mode":mode,"task":{
+        "kind":"inline","config":{"kind":"archive_music","archive_music":options}
+    }})
+}
+
+pub(super) fn archive_plan(id: &str, steps: Vec<Value>) -> Value {
+    json!({"id":id,"name":id,"steps":steps,"triggers":[{
+        "id":"timer","schedule":{
+            "kind":"interval","timezone":"UTC","minutes":60,"anchor_ms":4102444800000_i64
+        }
+    }]})
+}
+
+pub(super) async fn run_archive_plan(app: &Console, source: &Source, plan: &str) -> Result<Job> {
+    app.post(
+        &format!(
+            "/api/sources/{}/plans/{plan}/triggers/timer/run?revision={}",
+            source.id, source.revision
+        ),
+        Value::Null,
+        StatusCode::ACCEPTED,
+    )
+    .await
 }
 
 #[tokio::test]
@@ -256,41 +291,59 @@ async fn source_save_resolves_archive_directories_before_deciding_same_root_scop
         );
     }
     let actual = |alias, literal| if same_directory { literal } else { alias };
-    let config = json!({"directory":"Inbox","actions":[
-        {"action":{"kind":"archive_music","archive_music":{
-            "mode":"scan","include_target_extras":true,
+    let mut step = archive_step(
+        "archive",
+        "scan",
+        json!({
             "albums":{"destination":"inbox","additional_directory":"albums","release_mode":"link"},
             "tracks":{"destination":"inbox"}
-        }}}
-    ]});
-    let saved: Value = app
+        }),
+    );
+    step["include_target_extras"] = json!(true);
+    let config = json!({"directory":"Inbox","grace_seconds":0,
+        "plans":[archive_plan("library", vec![step])]
+    });
+    let saved: Source = app
         .post("/api/sources", config.clone(), StatusCode::CREATED)
         .await?;
-    let check = |saved: &Value| {
-        let actions = &saved["config"]["actions"];
-        let music = &actions[0]["action"]["archive_music"];
-        assert_eq!(music["albums"]["destination"], actual("inbox", "Inbox"));
-        assert_eq!(music["tracks"]["destination"], actual("inbox", "Inbox"));
+    let check = |job: &Job| {
+        let origin = job.origin.as_ref().unwrap();
+        assert_eq!(origin.trigger, Trigger::Manual);
+        assert_eq!(origin.plan_id, "library");
+        assert_eq!(origin.step_id.as_deref(), Some("archive"));
+        let music = job.archive_music.as_ref().unwrap();
+        let albums = music.albums.as_ref().unwrap();
         assert_eq!(
-            music["albums"]["additional_directory"],
-            actual("albums", "Albums")
+            albums.destination.as_deref(),
+            Some(actual("inbox", "Inbox"))
         );
-        assert_eq!(music["include_target_extras"], !same_directory);
+        assert_eq!(
+            music.tracks.as_ref().unwrap().destination.as_deref(),
+            Some(actual("inbox", "Inbox"))
+        );
+        assert_eq!(
+            albums.additional_directory.as_deref(),
+            Some(actual("albums", "Albums"))
+        );
+        assert_eq!(music.include_target_extras, !same_directory);
     };
-    check(&saved);
+    let first = run_archive_plan(&app, &saved, "library").await?;
+    check(&first);
+    app.finished(&first, JobStatus::Completed).await?;
     let mut edited = config;
     edited["grace_seconds"] = json!(1);
-    edited["directory"] = json!(actual("Inbox", "inbox"));
     let response = app
         .request(
             Method::PUT,
-            &format!("/api/sources/{}", saved["id"].as_str().unwrap()),
-            edited,
+            &format!("/api/sources/{}", saved.id),
+            json!({"revision":saved.revision,"config":edited}),
         )
         .await?;
     assert_eq!(response.status(), StatusCode::OK);
-    let updated: Value = serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await?)?;
-    assert_eq!(updated["config"]["directory"], "Inbox");
-    check(&updated);
+    let updated: Source = serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await?)?;
+    assert_eq!(updated.config.directory, "Inbox");
+    let second = run_archive_plan(&app, &updated, "library").await?;
+    check(&second);
+    app.finished(&second, JobStatus::Completed).await?;
     Ok(())
 }

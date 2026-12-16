@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use super::targets;
 use crate::{
     domain::{
-        admission::{Scope, normalized_path},
+        admission::normalized_path,
         cleanup::{CleanupRecord, CleanupTarget},
         jobs::{Job, JobKind, JobStatus},
     },
@@ -65,9 +65,8 @@ impl Store {
             let selected = deletion_targets(records, targets, reservation_paths)?;
             let total = i64::try_from(selected.len())?;
             let reservation = serde_json::to_string(reservation_paths)?;
-            let scope = Scope::library_delete(reservation_paths);
 
-            insert_job_unchecked_barrier!(&mut *tx, job, Some(root));
+            insert_queued_job!(&mut *tx, job, Some(root));
             sqlx::query(
                 "INSERT INTO library_delete_confirmations (job_id, fingerprint, reservation_paths)
                  VALUES ($1, $2, $3)",
@@ -88,7 +87,6 @@ impl Store {
             .await?;
             write_cleanup_records!(&mut *tx, id, records, false);
             targets::insert_selection!(&mut *tx, id, id, selected);
-            close_merge_barriers!(&mut *tx, root, &scope);
             tx.commit().await?;
             Ok(true)
         })

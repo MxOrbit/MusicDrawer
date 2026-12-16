@@ -20,6 +20,34 @@ impl fmt::Display for RuleConflict {
 impl Error for RuleConflict {}
 
 #[derive(Debug)]
+pub struct RuleDirectoryConflict;
+
+impl fmt::Display for RuleDirectoryConflict {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("archive disposition directory contains a referencing automation folder")
+    }
+}
+
+impl Error for RuleDirectoryConflict {}
+
+pub(super) fn check_rule_directories<'a>(
+    config: &RuleConfig,
+    directories: impl IntoIterator<Item = &'a str>,
+) -> Result<()> {
+    if let RuleConfig::ArchiveMusic { archive_music } = config {
+        let options =
+            crate::domain::organization::MusicArchiveOptions::from((**archive_music).clone());
+        for directory in directories {
+            ensure!(
+                options.keeps_disposition_outside(directory),
+                RuleDirectoryConflict
+            );
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
 pub struct RuleInUse {
     pub references: Vec<RuleReference>,
 }
@@ -34,18 +62,18 @@ impl Error for RuleInUse {}
 
 type RuleRow = (String, i64, String, String, String);
 
-fn rule_kind_name(config: &RuleConfig) -> &'static str {
-    match config.kind() {
+pub(super) fn task_rule_kind_name(kind: JobKind) -> &'static str {
+    match kind {
         JobKind::CleanupScan => "cleanup_scan",
         kind => kind_name(kind),
     }
 }
 
 fn decode_rule((id, version, name, kind, config): RuleRow) -> Result<TaskRule> {
-    let config =
+    let config: RuleConfig =
         serde_json::from_str(&config).with_context(|| format!("decoding task rule {id}"))?;
     ensure!(
-        kind == rule_kind_name(&config),
+        kind == task_rule_kind_name(config.kind()),
         "mismatched kind for task rule {id}"
     );
     Ok(TaskRule {
@@ -54,6 +82,34 @@ fn decode_rule((id, version, name, kind, config): RuleRow) -> Result<TaskRule> {
         name,
         config,
     })
+}
+
+macro_rules! lock_task_rule {
+    ($conn:expr, $pg:expr, $id:expr) => {{
+        let query = if $pg {
+            "SELECT version, kind, config FROM task_rules WHERE id = $1 FOR SHARE"
+        } else {
+            "SELECT version, kind, config FROM task_rules WHERE id = $1"
+        };
+        sqlx::query_as::<_, (i64, String, String)>(query)
+            .bind($id)
+            .fetch_optional($conn)
+            .await?
+    }};
+}
+pub(super) use lock_task_rule;
+
+macro_rules! active_rule_runs {
+    ($conn:expr, $id:expr) => {{
+        sqlx::query_scalar(
+            "SELECT DISTINCT r.run_id FROM source_runs r JOIN jobs j ON j.id = r.run_id
+             WHERE r.rule_id = $1 AND j.status IN ('queued', 'running')
+             ORDER BY r.run_id",
+        )
+        .bind($id)
+        .fetch_all($conn)
+        .await?
+    }};
 }
 
 macro_rules! read_rule_references {
@@ -113,7 +169,7 @@ impl Store {
             .bind(&rule.id)
             .bind(rule.version)
             .bind(&rule.name)
-            .bind(rule_kind_name(&rule.config))
+            .bind(task_rule_kind_name(rule.config.kind()))
             .bind(&config)
             .execute(&mut *tx)
             .await?;
@@ -126,7 +182,7 @@ impl Store {
     }
 
     /// Save the next version of a rule while preserving its kind.
-    pub async fn update_task_rule(&self, rule: &TaskRule) -> Result<()> {
+    pub async fn update_task_rule(&self, rule: &TaskRule) -> Result<Vec<String>> {
         let previous = rule.version.checked_sub(1).ok_or(RuleConflict)?;
         let config = serde_json::to_string(&rule.config)?;
         begin_write!(&self.pool, pool, tx, {
@@ -139,18 +195,28 @@ impl Store {
             .bind(&config)
             .bind(&rule.id)
             .bind(previous)
-            .bind(rule_kind_name(&rule.config))
+            .bind(task_rule_kind_name(rule.config.kind()))
             .execute(&mut *tx)
             .await?;
-            tx.commit().await?;
             if result.rows_affected() == 0 {
                 return Err(RuleConflict.into());
             }
-            Ok(())
+            if matches!(rule.config, RuleConfig::ArchiveMusic { .. }) {
+                let references = read_rule_references!(&mut *tx, &rule.id);
+                check_rule_directories(
+                    &rule.config,
+                    references
+                        .iter()
+                        .map(|reference| reference.directory.as_str()),
+                )?;
+            }
+            let affected = active_rule_runs!(&mut *tx, &rule.id);
+            tx.commit().await?;
+            Ok(affected)
         })
     }
 
-    pub async fn delete_task_rule(&self, id: &str, version: i64) -> Result<()> {
+    pub async fn delete_task_rule(&self, id: &str, version: i64) -> Result<Vec<String>> {
         // FOR UPDATE conflicts with the key-share lock taken by FK inserts.
         // SQLite's BEGIN IMMEDIATE already serializes writers.
         let lock_rule = if matches!(&self.pool, Pool::Postgres(_)) {
@@ -175,12 +241,13 @@ impl Store {
                 return Err(RuleInUse { references }.into());
             }
 
+            let affected = active_rule_runs!(&mut *tx, id);
             sqlx::query("DELETE FROM task_rules WHERE id = $1")
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
             tx.commit().await?;
-            Ok(())
+            Ok(affected)
         })
     }
 

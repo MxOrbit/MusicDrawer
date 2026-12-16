@@ -4,7 +4,7 @@ CREATE TABLE jobs (
     directory TEXT NOT NULL,
     archive_music TEXT,
     created_at BIGINT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'partially_completed', 'partially_failed', 'failed', 'cancelled', 'waiting_for_writes', 'interrupted')),
+    status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'completed', 'partially_completed', 'partially_failed', 'failed', 'cancelled', 'interrupted')),
     reason TEXT,
     updated BIGINT NOT NULL DEFAULT 0,
     unchanged BIGINT NOT NULL DEFAULT 0,
@@ -17,11 +17,7 @@ CREATE TABLE jobs (
     origin TEXT,
     duplicates TEXT,
     cancel_requested BIGINT NOT NULL DEFAULT 0 CHECK (cancel_requested IN (0, 1)),
-    trigger TEXT NOT NULL DEFAULT 'manual' CHECK (trigger IN ('manual', 'automatic', 'watch')),
-    watch_batch_id TEXT,
-    watch_first_event_at BIGINT,
-    watch_last_event_at BIGINT,
-    watch_file_count BIGINT NOT NULL DEFAULT 0,
+    trigger TEXT NOT NULL DEFAULT 'manual' CHECK (trigger IN ('manual', 'automatic')),
     ended_at BIGINT,
     inputs_sealed BOOLEAN NOT NULL DEFAULT FALSE,
     revision BIGINT NOT NULL DEFAULT 0
@@ -31,7 +27,6 @@ CREATE INDEX jobs_recent ON jobs (created_at DESC, id DESC);
 CREATE INDEX jobs_pending ON jobs (created_at, id) WHERE status IN ('queued', 'running');
 CREATE INDEX jobs_expiry ON jobs (ended_at, id) WHERE ended_at IS NOT NULL;
 CREATE INDEX jobs_root ON jobs (root_key, id);
-CREATE INDEX jobs_watch_batch ON jobs (watch_batch_id, kind);
 
 CREATE TABLE inventory_revisions (
     root_key TEXT COLLATE "C" PRIMARY KEY NOT NULL,
@@ -119,17 +114,10 @@ CREATE TABLE inventory_scan_entries (
     job_id TEXT COLLATE "C" NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
     file_id TEXT COLLATE "C" NOT NULL REFERENCES inventory_files (id),
     file_revision BIGINT NOT NULL,
-    source_version TEXT,
     PRIMARY KEY (job_id, file_id)
 );
 CREATE INDEX inventory_scan_entries_file ON inventory_scan_entries (file_id);
 
-CREATE TABLE watch_batch_paths (
-    job_id TEXT COLLATE "C" NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
-    path TEXT COLLATE "C" NOT NULL,
-    counted BOOLEAN NOT NULL,
-    PRIMARY KEY (job_id, path)
-);
 
 CREATE FUNCTION update_job_counts() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -154,9 +142,6 @@ BEGIN
         OLD.status IS DISTINCT FROM NEW.status
         OR OLD.reason IS DISTINCT FROM NEW.reason
         OR OLD.cancel_requested IS DISTINCT FROM NEW.cancel_requested
-        OR OLD.watch_first_event_at IS DISTINCT FROM NEW.watch_first_event_at
-        OR OLD.watch_last_event_at IS DISTINCT FROM NEW.watch_last_event_at
-        OR OLD.watch_file_count IS DISTINCT FROM NEW.watch_file_count
         OR OLD.inputs_sealed IS DISTINCT FROM NEW.inputs_sealed
         OR OLD.ended_at IS DISTINCT FROM NEW.ended_at
         OR OLD.updated IS DISTINCT FROM NEW.updated
@@ -193,14 +178,8 @@ CREATE TABLE sources (
     directory TEXT NOT NULL,
     revision BIGINT NOT NULL
 );
-CREATE INDEX sources_root ON sources (root_key);
+CREATE UNIQUE INDEX sources_root_directory ON sources (root_key, directory);
 
-CREATE TABLE source_claims (
-    job_id TEXT NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
-    path TEXT NOT NULL,
-    version TEXT NOT NULL,
-    PRIMARY KEY (job_id, path)
-);
 
 CREATE TABLE own_outputs (
     root_key TEXT NOT NULL,
@@ -220,6 +199,7 @@ CREATE TABLE own_removals (
 CREATE INDEX own_removals_job ON own_removals (job_id);
 
 CREATE TABLE managed_links (
+    normalized_target TEXT NOT NULL,
     root_key TEXT COLLATE "C" NOT NULL,
     link_path TEXT COLLATE "C" NOT NULL,
     target_path TEXT COLLATE "C" NOT NULL,
@@ -228,6 +208,7 @@ CREATE TABLE managed_links (
 );
 
 CREATE INDEX managed_links_target ON managed_links (root_key, target_path);
+CREATE INDEX managed_links_spelling ON managed_links (root_key, normalized_target);
 
 CREATE TABLE album_directories (
     root_key TEXT COLLATE "C" NOT NULL,
@@ -277,34 +258,48 @@ CREATE INDEX refinement_confirmations_expiry ON refinement_confirmations (expire
 
 CREATE TABLE source_runs (
     job_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+    run_id TEXT NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
     source_id TEXT NOT NULL,
-    action TEXT NOT NULL,
-    mode TEXT NOT NULL,
-    settings TEXT,
-    grace_seconds BIGINT NOT NULL,
-    wait_for TEXT,
-    catch_up BOOLEAN NOT NULL DEFAULT FALSE,
-    sealed BOOLEAN NOT NULL DEFAULT FALSE
+    plan_id TEXT NOT NULL,
+    trigger_id TEXT NOT NULL,
+    step_id TEXT,
+    rule_id TEXT,
+    rule_version BIGINT,
+    mode TEXT NOT NULL CHECK (mode IN ('incremental', 'whole_directory', 'imported', 'full', 'database', 'scan')),
+    sealed BOOLEAN NOT NULL DEFAULT FALSE,
+    CHECK ((rule_id IS NULL) = (rule_version IS NULL))
 );
-CREATE INDEX source_runs_schedule ON source_runs (source_id, action, settings);
-CREATE INDEX source_runs_wait_for ON source_runs (wait_for) WHERE wait_for IS NOT NULL;
 
-CREATE TABLE source_action_seen (
+CREATE INDEX source_runs_parent ON source_runs (run_id);
+CREATE INDEX source_runs_by_plan ON source_runs (source_id, plan_id, trigger_id) WHERE job_id = run_id;
+CREATE INDEX source_runs_by_rule ON source_runs (rule_id, run_id) WHERE rule_id IS NOT NULL;
+
+CREATE TABLE source_claims (
+    job_id TEXT NOT NULL REFERENCES source_runs (job_id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    version TEXT NOT NULL,
+    PRIMARY KEY (job_id, path)
+);
+
+CREATE TABLE source_step_seen (
     source_id TEXT NOT NULL REFERENCES sources (id) ON DELETE CASCADE,
-    action TEXT NOT NULL,
+    plan_id TEXT NOT NULL,
+    step_id TEXT NOT NULL,
     path TEXT NOT NULL,
     version TEXT NOT NULL,
     job_id TEXT NOT NULL,
-    PRIMARY KEY (source_id, action, path)
+    PRIMARY KEY (source_id, plan_id, step_id, path)
 );
 
-CREATE INDEX source_action_seen_job ON source_action_seen (job_id);
+CREATE INDEX source_step_seen_job ON source_step_seen (job_id);
+CREATE INDEX source_step_seen_output ON source_step_seen (path, version);
 
-CREATE TABLE source_schedule_ticks (
+CREATE TABLE source_trigger_ticks (
     source_id TEXT NOT NULL REFERENCES sources (id) ON DELETE CASCADE,
-    action TEXT NOT NULL,
+    plan_id TEXT NOT NULL,
+    trigger_id TEXT NOT NULL,
     due BIGINT NOT NULL,
-    PRIMARY KEY (source_id, action)
+    PRIMARY KEY (source_id, plan_id, trigger_id)
 );
 
 CREATE TABLE source_output_transitions (

@@ -437,14 +437,11 @@ impl Store {
             };
             if resumed {
                 let position = next_queue_position!(&mut *tx);
-                sqlx::query(
-                    "UPDATE queue_entries SET position = $2, merge_closed = TRUE WHERE job_id = $1",
-                )
-                .bind(id)
-                .bind(position)
-                .execute(&mut *tx)
-                .await?;
-                super::admission::close_bound_barriers!(&mut *tx, id, root);
+                sqlx::query("UPDATE queue_entries SET position = $2 WHERE job_id = $1")
+                    .bind(id)
+                    .bind(position)
+                    .execute(&mut *tx)
+                    .await?;
             }
             tx.commit().await?;
             Ok(resumed)
@@ -475,10 +472,10 @@ impl Store {
                  LEFT JOIN jobs p ON p.id = s.run_id
                  WHERE j.root_key = $1 AND j.kind <> 'workflow'
                    AND (j.status = 'running'
-                     OR (j.status IN ('queued', 'waiting_for_writes') AND (
+                     OR (j.status = 'queued' AND (
                           j.cancel_requested = 1 OR ((p.cancel_requested = 1 OR p.status = 'cancelled')
                           AND EXISTS (SELECT 1 FROM run_attempts a WHERE a.job_id = j.id))))
-                     OR (j.kind = 'library_delete' AND j.status IN ('queued', 'waiting_for_writes'))
+                     OR (j.kind = 'library_delete' AND j.status = 'queued')
                      OR ((j.kind = 'library_delete' OR (j.kind = 'scan' AND j.cleanup_scan IS NOT NULL))
                          AND j.status IN ('cancelled', 'failed', 'partially_completed', 'partially_failed', 'interrupted')
                          AND (j.reason IS NULL OR j.reason <> 'recovery_unavailable')
@@ -502,10 +499,7 @@ impl Store {
                 let Some((status, cancelled)) = state else {
                     continue;
                 };
-                if !parent_cancelled
-                    && !cancelled
-                    && matches!(status.as_str(), "queued" | "waiting_for_writes")
-                {
+                if !parent_cancelled && !cancelled && status == "queued" {
                     let decision = classify_recovery!(&mut *tx, &id);
                     if let Some(detail) = decision.detail {
                         interrupt_primary_cleanup!(
@@ -518,9 +512,7 @@ impl Store {
                     }
                     continue;
                 }
-                if parent_cancelled
-                    && !cancelled
-                    && matches!(status.as_str(), "running" | "queued" | "waiting_for_writes")
+                if parent_cancelled && !cancelled && matches!(status.as_str(), "running" | "queued")
                 {
                     sqlx::query(
                         "UPDATE workflow_steps SET cancelled_with_run = TRUE WHERE step_id = $1",
@@ -559,7 +551,7 @@ impl Store {
                         .await?;
                         continue;
                     }
-                    if !matches!(status.as_str(), "running" | "queued" | "waiting_for_writes") {
+                    if !matches!(status.as_str(), "running" | "queued") {
                         continue;
                     }
                     let cleanup_error = if let Some((_, error)) = primary_cleanup {
@@ -602,7 +594,7 @@ impl Store {
             let workflows: Vec<(String, bool)> = sqlx::query_as(
                 "SELECT j.id, j.cancel_requested = 1 OR j.status = 'cancelled'
                  FROM jobs j WHERE j.root_key = $1 AND j.kind = 'workflow'
-                   AND (j.status = 'running' OR (j.status IN ('queued', 'waiting_for_writes') AND j.cancel_requested = 1)
+                   AND (j.status = 'running' OR (j.status = 'queued' AND j.cancel_requested = 1)
                      OR (j.status = 'cancelled' AND EXISTS (
                            SELECT 1 FROM workflow_steps s JOIN jobs child ON child.id = s.step_id
                            WHERE s.run_id = j.id AND child.status = 'running' AND child.cancel_requested = 1

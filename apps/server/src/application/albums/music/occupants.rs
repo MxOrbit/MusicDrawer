@@ -77,6 +77,9 @@ pub(super) async fn permits(
     };
     let mut moves = None;
     for (path, stamp) in blockers {
+        if !app.source_archive_candidate_allowed(job, &path).await? {
+            return Ok(false);
+        }
         let identity = stamp.physical_identity();
         if known.targets.get(&path) == Some(&identity) && !identity.ends_with(":-") {
             continue;
@@ -104,8 +107,8 @@ pub(super) async fn permits(
                 acknowledged = true;
                 break;
             }
-            // Discovery can bind a stable file ID without a frozen path row.
-            // The move receipt must agree with that original ID at the target.
+            // A selected ID can be bound without a frozen path row. Require
+            // the move receipt to agree with that ID at the target.
             if let Some(input) = app.store.job_inventory_input(&job.id, original).await?
                 && let Some(current) = app
                     .store

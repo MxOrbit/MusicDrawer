@@ -5,7 +5,7 @@ import { ApiError } from '../../api/errors';
 import type { TaskRule } from '../../api/types';
 import { Providers } from '../../app/Providers';
 import { appI18n } from '../../i18n';
-import { createFakeApi } from '../../test/fakeApi';
+import { createFakeApi, makeSource } from '../../test/fakeApi';
 import { AutomationPage } from '../pages/AutomationPage';
 import { defaultTaggingOptions } from '../tagging/options';
 import { ruleError } from './queries';
@@ -88,9 +88,12 @@ it('keeps the draft through save and reload failures and replaces it only on suc
   expect(update).toHaveBeenLastCalledWith(cleanup.id, expect.objectContaining({ version: 2, name: 'Edited elsewhere' }));
 });
 
-it('loads the actual plan references when deletion is blocked after confirmation', async () => {
+it('loads paused plan references when deletion is blocked and focuses the matching step', async () => {
   const tag: TaskRule = { id: 'tag', name: 'Tagging', version: 1, config: { kind: 'tag', tagging: defaultTaggingOptions() } };
-  const { api } = createFakeApi({ jobs: [], items: {}, rules: [tag] });
+  const { api } = createFakeApi({ jobs: [], items: {}, rules: [tag], sources: [makeSource({ directory: 'Incoming', plans: [{
+    id: 'nightly', name: 'Nights', enabled: false,
+    steps: [{ id: 'tag-step', mode: 'incremental', task: { kind: 'rule', rule_id: tag.id, task_kind: 'tag' } }],
+  }] })] });
   const inUse = new ApiError(409, 'rule_in_use', 'Rule in use');
   const remove = vi.spyOn(api, 'deleteRule').mockRejectedValueOnce(inUse);
   const references = [{ directory: 'Incoming', plan_id: 'nightly', step_id: 'tag-step' }];
@@ -109,10 +112,30 @@ it('loads the actual plan references when deletion is blocked after confirmation
 
   expect(await dialog.findByText(ruleError(t, inUse))).toBeVisible();
   expect(await dialog.findByText('/Incoming')).toBeVisible();
-  const location = dialog.getByText(t('rules.referenceLocation', { plan: 'nightly', step: 'tag-step' }));
-  expect(location.closest('a')).toBeNull();
+  const step = t('plans.stepPosition', { position: 1, task: t('jobKind.tag') });
+  const location = await dialog.findByRole('link', { name: t('rules.referenceLink', { plan: 'Nights', step }) });
+  expect(location).toHaveAttribute('href', '/automation?directory=Incoming&plan=nightly&step=tag-step');
   expect(confirm).toBeDisabled();
   expect(remove).toHaveBeenCalledWith(tag.id, tag.version);
-  await user.keyboard('{Escape}');
-  await waitFor(() => expect(trigger).toHaveFocus());
+  await user.click(location);
+  const editor = within(await screen.findByRole('dialog', { name: t('plans.edit') }));
+  const header = editor.getByRole('button', { name: step });
+  expect(header).toHaveAttribute('aria-expanded', 'true');
+  await waitFor(() => expect(header).toHaveFocus());
+});
+
+it('links a successful rule delete to the runs still using its frozen settings', async () => {
+  const { api } = createFakeApi({ jobs: [], items: {}, rules: [cleanup] });
+  vi.spyOn(api, 'deleteRule').mockResolvedValueOnce({ affected_runs: ['cleanup-run'] });
+  const user = userEvent.setup();
+  render(<Providers api={api}><AutomationPage /></Providers>);
+
+  await user.click(await screen.findByRole('button', { name: t('rules.delete') }));
+  const dialog = within(await screen.findByRole('dialog', { name: t('rules.delete') }));
+  await dialog.findByText(t('rules.noReferences'));
+  await user.click(dialog.getByRole('button', { name: t('rules.delete') }));
+  expect(await screen.findByText(t('sources.notice.affected', { count: 1 }))).toBeVisible();
+  expect(screen.getByRole('link', { name: t('sources.notice.view') })).toHaveAttribute('href', '/jobs/cleanup-run');
+  await user.click(screen.getByRole('button', { name: t('rules.dismiss') }));
+  expect(screen.queryByText(t('rules.deleted'))).not.toBeInTheDocument();
 });

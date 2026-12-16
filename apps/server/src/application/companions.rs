@@ -8,6 +8,7 @@ use super::{Application, activity::Activity, diagnostics::error_message, tagging
 use crate::{
     domain::{
         diagnostics::{AttachmentAction, AttachmentResult},
+        jobs::Job,
         organization::AttachmentPolicy,
     },
     infrastructure::filesystem::{FileIdentity, activity::MoveBusy, attachments, cue},
@@ -56,6 +57,7 @@ pub(super) struct CompanionOptions<'a> {
     pub paths: &'a BTreeMap<String, String>,
     pub policy: AttachmentPolicy,
     pub update_cue: bool,
+    pub job: &'a Job,
 }
 
 impl CompanionWork {
@@ -148,19 +150,20 @@ impl CompanionWork {
         self.0.iter().find_map(|entry| entry.retarget.as_deref())
     }
 
-    pub async fn retarget(&mut self, app: &Application, published_only: bool) -> Result<()> {
+    pub async fn retarget(&mut self, app: &Application, job: &Job) -> Result<()> {
         let Some(entry) = self.0.iter_mut().find(|entry| entry.retarget.is_some()) else {
             return Ok(());
         };
         let moved = entry.retarget.as_mut().context("Missing attachment move")?;
         let next = app
-            .retarget_managed_links(
+            .retarget_managed_links_in_scope(
                 &moved.source,
                 &moved.target,
                 &moved.original,
                 &moved.current,
-                published_only,
+                false,
                 moved.checkpoint.as_ref(),
+                job.automation_ignore(),
             )
             .await?;
         if next.is_some() {
@@ -327,6 +330,33 @@ impl Entry {
         activity: &Activity,
         options: &CompanionOptions<'_>,
     ) -> Result<()> {
+        let target = match &self.step {
+            Step::Ordinary(intent) => Some(intent.target_path().to_owned()),
+            Step::PublishCue(intent) => Some(intent.target_path().to_owned()),
+            Step::Input | Step::UnverifiedTarget | Step::Cue(_) => {
+                let relative = Path::new(&self.path).strip_prefix(options.source)?;
+                Some(
+                    Path::new(options.target)
+                        .join(relative)
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+            }
+            Step::Done => None,
+        };
+        if let Some(target) = target
+            && (options.job.automation_ignores(&self.path)
+                || options.job.automation_ignores(&target))
+        {
+            self.step = Step::Done;
+            self.result = Some(AttachmentResult {
+                source: self.path.clone(),
+                target,
+                action: AttachmentAction::Retained,
+                message: Some("Attachment excluded from this automation".into()),
+            });
+            return Ok(());
+        }
         let mut record = |path: &str, before, after| activity.record_entry(path, before, after);
         if let Step::Ordinary(intent) = &mut self.step
             && intent.respect_policy(options.policy)?

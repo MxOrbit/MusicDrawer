@@ -219,6 +219,7 @@ impl Application {
 
     pub(super) async fn output_path(
         &self,
+        job: &Job,
         member: &NamingMember,
         output: ArchiveOutput,
         destination: &AlbumDestination,
@@ -226,6 +227,11 @@ impl Application {
         let key = self.inventory_root_key()?;
         let source = &member.path;
         let proposed = &destination.path;
+        if job.automation_ignores(proposed) {
+            return Ok(OutputPath::Rejected(Box::new(
+                super::excluded_archive_path(source, proposed),
+            )));
+        }
         if source == proposed {
             return Ok(OutputPath::InPlace);
         }
@@ -233,6 +239,9 @@ impl Application {
         match output {
             ArchiveOutput::Copy => {
                 for record in self.store.archive_outputs(key, source, proposed).await? {
+                    if job.automation_ignores(&record.target) {
+                        continue;
+                    }
                     if self.existing_copy(&record).await? {
                         return Ok(OutputPath::Verified(record.target));
                     }
@@ -241,7 +250,9 @@ impl Application {
             }
             ArchiveOutput::Link => {
                 for row in self.store.managed_links(key, source).await? {
-                    if !merge_audio::same_output_name(&row.link_path, proposed) {
+                    if job.automation_ignores(&row.link_path)
+                        || !merge_audio::same_output_name(&row.link_path, proposed)
+                    {
                         continue;
                     }
                     let Some(receipt) = row.proven_receipt() else {
@@ -297,9 +308,16 @@ impl Application {
             )
         })
         .await??;
+        if let OutputPath::Planned(path, _) = &planned
+            && job.automation_ignores(path)
+        {
+            return Ok(OutputPath::Rejected(Box::new(
+                super::excluded_archive_path(source, path),
+            )));
+        }
         if output == ArchiveOutput::Link
             && let OutputPath::Planned(available, _) = &planned
-            && let Some(path) = self.link_gap(key, member, proposed, available).await?
+            && let Some(path) = self.link_gap(job, key, member, proposed, available).await?
         {
             return Ok(OutputPath::Verified(path));
         }
@@ -308,6 +326,7 @@ impl Application {
 
     async fn link_gap(
         &self,
+        job: &Job,
         key: &str,
         member: &NamingMember,
         proposed: &str,
@@ -328,10 +347,15 @@ impl Application {
         .await??;
         let mut candidates = BTreeMap::<_, Vec<_>>::new();
         for lyric in lyrics {
+            if job.automation_ignores(&lyric) {
+                continue;
+            }
             for row in self.store.managed_links(key, &lyric).await? {
-                if let Some(receipt) = row.proven_receipt()
+                if !job.automation_ignores(&row.link_path)
+                    && let Some(receipt) = row.proven_receipt()
                     && let Some(candidate) =
                         merge_audio::link_gap_candidate(&member.path, proposed, available, &receipt)
+                    && !job.automation_ignores(&candidate.1)
                 {
                     candidates.entry(candidate).or_default().push(receipt);
                 }
@@ -380,7 +404,8 @@ impl Application {
         let mut already_placed = false;
         for mut request in std::iter::once(placement.primary).chain(placement.others) {
             queue::check_cancelled()?;
-            let (path, renamed) = match self.output_path(&input, report.output, &request).await {
+            let (path, renamed) = match self.output_path(job, &input, report.output, &request).await
+            {
                 Ok(OutputPath::Planned(path, renamed)) => (path, renamed),
                 Ok(OutputPath::Verified(path)) => {
                     if report.output == ArchiveOutput::Link {
@@ -464,6 +489,7 @@ impl Application {
             primary: None,
             publication: None,
             assembly: None,
+            alternate_links: Default::default(),
             checked: false,
             others: outputs,
             music: Some(report),
@@ -487,7 +513,7 @@ impl Application {
         }
         if let Some(input) = link_input {
             for (request, target) in verified_links {
-                if !matches!(self.output_path(&input, ArchiveOutput::Link, &request).await,
+                if !matches!(self.output_path(job, &input, ArchiveOutput::Link, &request).await,
                     Ok(OutputPath::Verified(current)) if current == target)
                 {
                     return Err(replan().into());

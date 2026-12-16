@@ -4,7 +4,7 @@ mod operations;
 mod recovery;
 mod scan;
 
-use std::{io::Read, path::Path};
+use std::{io::Read, path::Path, sync::Arc};
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -94,7 +94,7 @@ impl Application {
             directory: job.directory.clone(),
             options,
             protected_dirs,
-            ignored_paths: Vec::new(),
+            ignores: Arc::new(job.automation_ignore()),
             busy_timeout: self.queue.file_busy_timeout,
             active_files: Some(self.queue.active_files.clone()),
             live_activity: Some((self.activity.clone(), job.id.clone())),

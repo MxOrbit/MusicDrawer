@@ -67,9 +67,7 @@ where
         CREATE TABLE IF NOT EXISTS queue_entries (
             job_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
             position BIGINT NOT NULL UNIQUE CHECK (position > 0),
-            trigger_count BIGINT NOT NULL DEFAULT 1 CHECK (trigger_count > 0),
-            single_edit BOOLEAN NOT NULL DEFAULT FALSE,
-            merge_closed BOOLEAN NOT NULL DEFAULT FALSE
+            single_edit BOOLEAN NOT NULL DEFAULT FALSE
         );
         CREATE TABLE IF NOT EXISTS duplicate_queue (
             id TEXT PRIMARY KEY NOT NULL,
@@ -83,7 +81,7 @@ where
             FOREIGN KEY (job_id, group_id) REFERENCES duplicate_groups(job_id, group_id) ON DELETE CASCADE
         );
         CREATE INDEX IF NOT EXISTS jobs_admission ON jobs (root_key, id)
-            WHERE status IN ('waiting_for_writes', 'queued', 'running');
+            WHERE status IN ('queued', 'running');
         INSERT INTO queue_clock (singleton, last_position) VALUES (1, 0)
             ON CONFLICT (singleton) DO NOTHING;
         CREATE TABLE IF NOT EXISTS workflow_steps (

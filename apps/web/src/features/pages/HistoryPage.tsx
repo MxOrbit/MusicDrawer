@@ -16,8 +16,8 @@ import { TriggerChip } from '../queue/TriggerChip';
 import classes from './Page.module.css';
 
 const KINDS: readonly JobKind[] = ['scan', 'tag', 'archive_music', 'find_duplicates', 'cleanup_scan', 'library_delete', 'refine', 'workflow'];
-const STATUSES: readonly JobStatus[] = ['waiting_for_writes', 'queued', 'running', 'completed', 'partially_completed', 'partially_failed', 'failed', 'cancelled', 'interrupted'];
-const TRIGGERS: readonly JobTrigger[] = ['manual', 'automatic', 'watch'];
+const STATUSES: readonly JobStatus[] = ['queued', 'running', 'completed', 'partially_completed', 'partially_failed', 'failed', 'cancelled', 'interrupted'];
+const TRIGGERS: readonly JobTrigger[] = ['manual', 'automatic'];
 
 type HistoryRow = { node: QueueNode; job?: Job } | { node?: undefined; job: Job };
 
@@ -78,7 +78,6 @@ function JobTable({ rows, label }: { rows: HistoryRow[]; label: string }) {
   );
 }
 
-/** Every job the server keeps. Running and collecting jobs stay pinned on top. */
 export function HistoryPage() {
   const { t } = useTranslation();
   const { graph, jobs, error, pending, refresh } = useQueue();

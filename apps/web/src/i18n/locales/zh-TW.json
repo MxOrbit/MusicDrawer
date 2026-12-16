@@ -46,7 +46,8 @@
     "references": "計畫參照",
     "noReferences": "沒有計畫參照此規則。",
     "referencesLoadFailed": "無法載入計畫參照。",
-    "referenceLocation": "計畫 {{plan}} · 步驟 {{step}}",
+    "referenceLocation": "{{plan}} · 步驟 {{step}}",
+    "referenceLink": "{{plan}} · {{step}}",
     "inUse": "刪除此規則前，請先從所有計畫步驟中移除。",
     "scanOnly": "僅掃描",
     "rememberMode": "記住此比對模式",
@@ -81,8 +82,20 @@
     "folderScope": "整個資料夾（含子資料夾）",
     "selectedScope": "僅選取的檔案",
     "selectedHint": "同一專輯中的其他曲目會留在原處。",
+    "scopeLabel": "歸檔範圍",
+    "scopeMode": {
+      "full": "全量",
+      "database": "資料庫增量",
+      "scan": "掃描增量"
+    },
+    "scopeHelp": {
+      "full": "按目前規則重新規劃來源及目標資料夾內的所有音樂。",
+      "database": "根據音樂庫資料庫處理已知變更。",
+      "scan": "掃描增量"
+    },
+    "scopeTargets": "目標資料夾：{{directories}}。",
+    "scopeExtras": "同時整理目標資料夾中的其他音樂",
     "automationRun": "立即執行 · {{action}}",
-    "automationDiscoveryScope": "發現新檔案時一律使用資料庫增量。",
     "albums": "依專輯",
     "tracks": "依曲目",
     "albumScope": "有專輯標籤的曲目",
@@ -144,31 +157,6 @@
     "merge": "合併同一發行版本的專輯",
     "separate": "保留各個現有專輯",
     "separateHint": "如果曲目可能屬於多張專輯，會留在原處供確認。",
-    "move": "移動檔案",
-    "link": "其他專輯使用相對符號連結。播放器必須支援符號連結。",
-    "copy": "其他專輯會取得獨立副本。副本會占用額外空間，後續編輯只會影響各自的副本。",
-    "first": "只有第一張專輯會收錄此檔案。",
-    "attachments": "移動整張專輯時，共用附件會隨專輯移動。只移動部分曲目時會複製共用附件。歸屬不明的檔案會留在原處。",
-    "invalid": "請先檢查標示的歸檔設定，再開始歸檔。",
-    "ambiguous": "無法確認曲目所屬的專輯。請手動指定專輯，或啟用同一發行版本合併。",
-    "keptName": "因缺少標籤而保留原始檔名",
-    "onlyUnchanged": "所有檔案皆未變更。預設篩選器會隱藏未變更的結果。",
-    "albumExcluded": "已略過無專輯標籤的曲目",
-    "invalidOptions": "請檢查歸檔規則、範本和目的地。",
-    "scopeLabel": "歸檔範圍",
-    "scopeMode": {
-      "full": "全量",
-      "database": "資料庫增量",
-      "scan": "掃描增量"
-    },
-    "scopeHelp": {
-      "full": "按目前規則重新規劃來源及目標資料夾內的所有音樂。",
-      "database": "根據音樂庫資料庫處理已知變更。",
-      "scan": "掃描增量"
-    },
-    "scopeTargets": "目標資料夾：{{directories}}。",
-    "scopeExtras": "同時整理目標資料夾中的其他音樂",
-    "automationRunScope": "手動及排程執行使用「{{mode}}」。",
     "selection": {
       "strategyLabel": "重複曲目處理",
       "strategy": {
@@ -199,6 +187,8 @@
         "online": "優先採用線上資料庫（嚴格比對）"
       },
       "useOnline": "使用線上來源取得專輯中繼資料",
+      "lookupForNamingAndMetadata": "為資料夾命名查找缺少的專輯藝人或發行日期。優先採用線上資料庫時，嚴格比對相符的發行版本也可為輸出提供專輯標籤。",
+      "lookupForMetadata": "優先採用線上資料庫時，嚴格比對相符的發行版本可為輸出提供專輯標籤。",
       "strictOnline": "線上專輯中繼資料須依來源順序嚴格驗證發行版本。",
       "risk": {
         "choose": "轉碼可能影響品質判斷，讓系統選錯副本。",
@@ -206,19 +196,13 @@
         "link": "連結可能指向錯誤的來源錄音。",
         "unify": "統一專輯中繼資料可能覆寫現有的專輯標籤和封面。",
         "delete": "發布並驗證最佳副本後，MusicDrawer 會永久刪除其他已驗證的副本、僅由這些副本使用的歌詞檔案和已驗證的受管理連結。"
-      },
-      "lookupForNamingAndMetadata": "為資料夾命名查找缺少的專輯藝人或發行日期。優先採用線上資料庫時，嚴格比對相符的發行版本也可為輸出提供專輯標籤。",
-      "lookupForMetadata": "優先採用線上資料庫時，嚴格比對相符的發行版本可為輸出提供專輯標籤。"
+      }
     },
     "comparison": {
       "title": "曲目比較",
       "winner": "選取的音訊來源",
       "quality": "入選依據",
       "candidates": "其他已驗證的副本",
-      "contributions": "採用的標籤和附件",
-      "albumLookup": "每次查詢都以整張專輯為單位。曲目比較會顯示輸出實際採用了哪些內容。",
-      "fingerprintFallback": "部分副本無法取得音訊指紋，只會檢查檔案內容或解碼後的音訊是否完全相同。",
-      "review": "檢視其他副本",
       "rejected": "未通過比對的候選",
       "rejectedReason": {
         "unverified_release": "無法驗證發行版本",
@@ -234,8 +218,23 @@
         "lyrics": "歌詞差異",
         "cover": "封面差異"
       },
-      "detailsUnavailable": "無法取得詳細資訊"
-    }
+      "detailsUnavailable": "無法取得詳細資訊",
+      "contributions": "採用的標籤和附件",
+      "albumLookup": "每次查詢都以整張專輯為單位。曲目比較會顯示輸出實際採用了哪些內容。",
+      "fingerprintFallback": "部分副本無法取得音訊指紋，只會檢查檔案內容或解碼後的音訊是否完全相同。",
+      "review": "檢視其他副本"
+    },
+    "move": "移動檔案",
+    "link": "其他專輯使用相對符號連結。播放器必須支援符號連結。",
+    "copy": "其他專輯會取得獨立副本。副本會占用額外空間，後續編輯只會影響各自的副本。",
+    "first": "只有第一張專輯會收錄此檔案。",
+    "attachments": "移動整張專輯時，共用附件會隨專輯移動。只移動部分曲目時會複製共用附件。歸屬不明的檔案會留在原處。",
+    "invalid": "請先檢查標示的歸檔設定，再開始歸檔。",
+    "ambiguous": "無法確認曲目所屬的專輯。請手動指定專輯，或啟用同一發行版本合併。",
+    "keptName": "因缺少標籤而保留原始檔名",
+    "onlyUnchanged": "所有檔案皆未變更。預設篩選器會隱藏未變更的結果。",
+    "albumExcluded": "已略過無專輯標籤的曲目",
+    "invalidOptions": "請檢查歸檔規則、範本和目的地。"
   },
   "cleanup": {
     "scanCategories": "掃描類別",
@@ -389,12 +388,12 @@
     }
   },
   "jobKind": {
-    "library_delete": "刪除音樂",
-    "cleanup_scan": "音樂庫清理",
     "scan": "掃描音樂庫",
     "find_duplicates": "尋找重複檔案",
     "tag": "填寫檔案標籤",
     "archive_music": "音樂歸檔",
+    "cleanup_scan": "音樂庫清理",
+    "library_delete": "刪除音樂",
     "refine": "手動編輯標籤",
     "workflow": "工作流程"
   },
@@ -406,7 +405,6 @@
     "partially_failed": "部分失敗",
     "failed": "失敗",
     "cancelled": "已取消",
-    "waiting_for_writes": "正在收集變更",
     "interrupted": "已中斷"
   },
   "itemStatus": {
@@ -421,10 +419,26 @@
     "cleanup_scan_failed": "清理掃描未能完成",
     "workflow_step_interrupted": "某個步驟已中斷。",
     "recovery_unavailable": "無法安全復原此任務。",
+    "archive_mapping_ambiguous": "有多個可能的歸檔配對",
+    "archive_mapping_unverified": "無法驗證歸檔配對",
+    "archive_mapping_different": "歸檔候選檔案的內容不同",
+    "archive_already_mapped": "已配對歸檔音樂",
+    "archive_unknown_target": "目標資料夾內有尚未確認配對的音樂",
+    "automation_ignored": "自動化忽略規則保護了關聯檔案或路徑",
     "archive_peer_changed": "用來確認這首曲目屬於同一發行版本的依據已變更，檔案已留在原處。",
     "album_assignment_ambiguous": "無法確認曲目所屬的專輯。請手動指定專輯，或啟用同一發行版本合併。",
     "filename_preserved": "因缺少標籤而保留原始檔名",
+    "archive_other_copy": "其他副本保留原位",
+    "archive_copy_moved": "已移動其他副本",
+    "archive_copy_deleted": "已永久刪除其他副本",
+    "archive_selection_changed": "副本在比較後有變更",
+    "archive_fingerprint_unavailable": "音訊指紋無法取得",
+    "archive_disposition_directory": "其他副本的資料夾與本次封存衝突",
+    "archive_units_combined": "已合併曲目內容",
     "non_album_track_excluded": "已略過無專輯標籤的曲目",
+    "tags_already_complete": "所選標籤已經齊全",
+    "fields_filled_by_previous_sources": "前面的來源已補齊所選欄位",
+    "musicbrainz_fields_only": "其餘欄位只能從 MusicBrainz 取得",
     "missing_tags": "缺少標籤",
     "destination_exists": "目的地已存在",
     "cross_device": "目的地位於另一個檔案系統",
@@ -434,8 +448,8 @@
     "lyrics_unverified": "無法確認歌詞或字幕，已保留原有內容。",
     "source_changed": "檔案驗證未通過",
     "source_file_changed": "無法確認原始檔案",
-    "file_busy_timeout": "等待檔案解除占用逾時，已略過",
     "file_busy": "檔案忙碌中",
+    "file_busy_timeout": "等待檔案解除占用逾時，已略過",
     "source_missing": "檔案在任務執行期間已不存在",
     "invalid_filename": "範本產生的檔名無效",
     "invalid_path": "路徑無效",
@@ -462,6 +476,7 @@
     "archive_conflict": "歸檔時發生衝突",
     "archive_incomplete": "歸檔未完成",
     "album_metadata_ambiguous": "無法從標籤判定專輯版本",
+    "directory_unavailable": "無法存取此資料夾。",
     "album_link_conflict": "專輯連結路徑已被占用",
     "album_link_failed": "無法建立專輯連結",
     "album_link_pending": "連結更新中斷，稍後會重試",
@@ -470,6 +485,11 @@
     "album_copy_failed": "無法建立專輯副本",
     "album_disambiguated": "已調整專輯資料夾名稱",
     "album_joined": "已加入現有專輯",
+    "album_merged": "已合併至現有專輯",
+    "album_collision_kept": "已保留同名曲目",
+    "album_partial": "專輯部分封存",
+    "album_attachments_recovered": "已復原剩餘專輯附件",
+    "album_attachment_failed": "無法處理專輯附件",
     "album_dependency_cycle": "專輯移動互相依賴，已略過",
     "album_archive_conflict": "專輯歸檔時發生衝突",
     "refinement_changed": "檔案在編輯器開啟後已變更",
@@ -478,39 +498,18 @@
     "fingerprint_unavailable_for_file": "此檔案沒有音訊指紋",
     "duplicate_link_skipped": "已略過連結",
     "unknown": "其他原因（{{code}}）",
-    "tags_already_complete": "所選標籤已經齊全",
-    "fields_filled_by_previous_sources": "前面的來源已補齊所選欄位",
-    "musicbrainz_fields_only": "其餘欄位只能從 MusicBrainz 取得",
-    "directory_unavailable": "無法存取此資料夾。",
-    "album_merged": "已合併至現有專輯",
-    "album_collision_kept": "已保留同名曲目",
-    "album_partial": "專輯部分封存",
-    "album_attachments_recovered": "已復原剩餘專輯附件",
-    "album_attachment_failed": "無法處理專輯附件",
     "album_info_complete": "本機專輯資訊已符合資料夾範本需求",
-    "album_lookup_disabled": "線上專輯查詢已停用",
-    "archive_mapping_ambiguous": "有多個可能的歸檔配對",
-    "archive_mapping_unverified": "無法驗證歸檔配對",
-    "archive_mapping_different": "歸檔候選檔案的內容不同",
-    "archive_already_mapped": "已配對歸檔音樂",
-    "archive_unknown_target": "目標資料夾內有尚未確認配對的音樂",
-    "archive_other_copy": "其他副本保留原位",
-    "archive_copy_moved": "已移動其他副本",
-    "archive_copy_deleted": "已永久刪除其他副本",
-    "archive_selection_changed": "副本在比較後有變更",
-    "archive_fingerprint_unavailable": "音訊指紋無法取得",
-    "archive_disposition_directory": "其他副本的資料夾與本次封存衝突",
-    "archive_units_combined": "已合併曲目內容"
+    "album_lookup_disabled": "線上專輯查詢已停用"
   },
   "errors": {
     "library_delete_changed": "準備預覽時檔案已變更。請重試。",
     "library_delete_unavailable": "目前已無法刪除這些選取項目。",
+    "cleanup_candidate_changed": "該項目在掃描後已變更或消失。請重新掃描以查看目前的結果。",
+    "cleanup_candidate_not_found": "該項目已不在掃描結果中。",
+    "cleanup_preview_unavailable": "無法預覽此項目。",
     "invalid_cleanup_query": "清理要求無效。",
     "cleanup_selection_unavailable": "部分所選項目已無法清理，或正在由其他清理操作處理。請檢視結果，或重新完整掃描以取得最新候選項目。",
     "cleanup_operation_not_found": "此清理操作無法使用。",
-    "cleanup_preview_unavailable": "無法預覽此項目。",
-    "cleanup_candidate_not_found": "該項目已不在掃描結果中。",
-    "cleanup_candidate_changed": "該項目在掃描後已變更或消失。請重新掃描以查看目前的結果。",
     "directory_unavailable": "無法存取此資料夾。",
     "invalid_template": "資料夾或檔名範本無效。",
     "invalid_page_size": "指定的每頁筆數無效。",
@@ -523,6 +522,7 @@
     "invalid_job": "任務設定無效。",
     "invalid_rule": "請檢查規則名稱和任務設定。",
     "rule_changed": "此規則已變更或刪除，請重新載入以查看最新版本。",
+    "rule_directory_conflict": "其他副本的存放目錄包含使用此規則的來源目錄。請選擇其他目錄。",
     "rule_not_found": "此規則已不存在。",
     "rule_in_use": "刪除此規則前，請先移除所有計畫參照。",
     "invalid_source": "來源設定無效。",
@@ -546,7 +546,6 @@
     "unknown": "請求遭拒（{{code}}）。",
     "invalid_tagging_options": "請至少選擇一個中繼資料來源和一個欄位，並移除重複選項。",
     "source_directory_in_use": "此資料夾已設定自動化。",
-    "source_action_unavailable": "請先儲存這項任務的設定。",
     "job_already_finished": "這項任務已結束。",
     "cancel_preview_changed": "取消操作的影響已變更。"
   },
@@ -561,17 +560,17 @@
   },
   "newJob": {
     "kindDescription": {
-      "cleanup_scan": "找出此資料夾及子資料夾中需要檢視的項目。掃描為唯讀操作。",
       "find_duplicates": "在資料夾及其子資料夾中尋找同一錄音的副本。掃描不會刪除任何檔案。掃描後可逐組檢查，再決定要刪除哪些檔案。",
       "scan": "讀取資料夾及其子資料夾內音訊檔案現有的標籤、封面和歌詞。掃描不會修改檔案。",
+      "cleanup_scan": "找出此資料夾及子資料夾中需要檢視的項目。掃描為唯讀操作。",
       "tag": "為資料夾及其子資料夾內的每個音訊檔案在線上查詢並寫入標籤。預設只補上缺少的標籤。"
     },
     "directory": "資料夾",
     "sourceDirectory": "來源資料夾",
     "browse": "瀏覽…",
     "submit": {
-      "cleanup_scan": "掃描",
       "scan": "開始掃描",
+      "cleanup_scan": "掃描",
       "find_duplicates": "開始掃描重複檔案",
       "tag": "開始填寫標籤"
     },
@@ -598,42 +597,131 @@
     "openFolder": "開啟 {{name}}"
   },
   "origin": {
-    "detail": "來源 {{source}} · {{trigger}}",
+    "detail": "{{plan}} · {{trigger}} · {{source}}",
     "trigger": {
       "manual": "手動執行",
-      "watch": "資料夾監看",
-      "schedule": "每日排程",
-      "discovery": "掃描發現"
+      "schedule": "排程執行"
     }
   },
   "sources": {
-    "loadFailed": "無法載入來源資料夾。",
+    "loadFailed": "無法載入自動化資料夾。",
     "retry": "重試",
-    "fact": {
-      "action": "動作"
-    },
-    "watchOn": "正在監看變更",
-    "watchOff": "未監看",
-    "scheduleNone": "未設定排程",
-    "scheduleDaily": "每天 {{time}}（{{timezone}}）",
-    "schedulePaused": "每天 {{time}}（{{timezone}}），已暫停",
-    "runNow": {
-      "scan": "立即掃描"
-    },
-    "runFailed": "無法執行此來源的任務。",
-    "runFailedWithDetail": "無法執行此來源的任務（{{detail}}）。",
-    "edit": "編輯",
-    "deleteFailed": "無法刪除來源。",
-    "deleteFailedWithDetail": "無法刪除來源（{{detail}}）。",
+    "runNow": "立即執行",
+    "runFailed": "無法將此次執行加入佇列。",
+    "savedTriggerOnly": "請先儲存計畫的所有變更，再立即執行。",
+    "deleteFailed": "無法移除此資料夾的自動化。",
     "form": {
-      "folderLocked": "建立來源後就無法更換資料夾。",
-      "time": "時間",
-      "timeInvalid": "請輸入時間，例如 03:30。",
-      "timezone": "時區",
-      "timezoneInvalid": "請選擇時區。",
-      "cancel": "取消",
-      "saveFailed": "無法儲存來源。",
-      "saveFailedWithDetail": "無法儲存來源（{{detail}}）。"
+      "folderLocked": "新增後即無法變更資料夾。",
+      "saveFailed": "無法儲存自動化變更。",
+      "conflict": "此資料夾有較新的設定。你的草稿仍保留在這裡。請重新開啟編輯器，以從最新儲存的設定開始。"
+    },
+    "status": {
+      "enabled": "已啟用",
+      "directory": "資料夾已暫停",
+      "plan": "計畫已暫停",
+      "trigger": "觸發器已暫停"
+    },
+    "notice": {
+      "affected_one": "{{count, number}} 個受影響的執行將依提交時的設定繼續。變更將套用至之後的執行。",
+      "affected_other": "{{count, number}} 個受影響的執行將依提交時的設定繼續。變更將套用至之後的執行。",
+      "view": "查看受影響的執行",
+      "viewIndexed": "查看受影響的執行 {{index, number}}"
+    }
+  },
+  "plans": {
+    "risks": {
+      "remove": "可能永久刪除",
+      "overwrite": "可能覆寫",
+      "attachments": "同名附件",
+      "verifiedCopies": "其他已核驗副本及其專用歌詞和受管連結",
+      "trackMetadata": "曲目的標籤、封面和歌詞",
+      "albumMetadata": "專輯標籤和封面",
+      "details": "風險詳情"
+    },
+    "add": "新增計畫",
+    "edit": "編輯計畫",
+    "save": "儲存計畫",
+    "saved": "計畫已儲存。",
+    "deleted": "計畫已刪除。",
+    "delete": "刪除計畫",
+    "deleteConfirm": "刪除「{{name}}」及其排程？",
+    "empty": "此資料夾尚無計畫。",
+    "name": "計畫名稱",
+    "nameRequired": "請輸入 1 至 128 個字元且不含控制字元的計畫名稱。",
+    "enabled": "啟用計畫",
+    "latest": "最近執行 · {{status}}",
+    "noRuns": "尚無執行紀錄",
+    "missingReference": "參照的資料夾、計畫或步驟已無法使用。",
+    "steps": "步驟",
+    "stepsHint": "步驟會依此順序執行。若某個步驟失敗，執行會繼續進行下一步。",
+    "addStep": "新增步驟",
+    "stepPosition": "{{position, number}}. {{task}}",
+    "dragStep": "拖曳步驟 {{position, number}} 以重新排序",
+    "moveStepUp": "將步驟 {{position, number}} 上移",
+    "moveStepDown": "將步驟 {{position, number}} 下移",
+    "removeStep": "移除步驟 {{position, number}}",
+    "stepRequired": "請至少新增一個步驟。",
+    "independent": "獨立設定",
+    "rule": "全域規則參照",
+    "ruleFollowing": "每次將執行加入佇列時，此步驟都會使用目前的全域規則。",
+    "ruleMissing": "此規則無法使用。請選擇其他規則或使用獨立設定。",
+    "chooseRule": "選擇全域規則",
+    "convert": "轉為獨立設定",
+    "editOriginal": "編輯全域規則",
+    "invalidStep": "請完成此步驟的工作設定。",
+    "mode": "執行模式",
+    "modes": {
+      "whole_directory": "整個資料夾",
+      "incremental": "新增或變更的檔案",
+      "imported": "先前匯入的檔案",
+      "full": "完整歸檔",
+      "database": "資料庫增量",
+      "scan": "掃描增量"
+    },
+    "targetExtras": "同時整理目標資料夾中的其他音樂（僅掃描增量）",
+    "schedules": "排程",
+    "noSchedules": "尚無排程。",
+    "addSchedule": "新增排程",
+    "removeSchedule": "移除排程 {{position, number}}",
+    "schedulePosition": "排程 {{position, number}}",
+    "enableSchedule": "啟用排程",
+    "overrides": "步驟模式覆寫",
+    "overrideLabel": "步驟 {{position, number}} 的模式 · {{task}}",
+    "inheritMode": "使用步驟模式 · {{mode}}"
+  },
+  "schedules": {
+    "frequency": "重複",
+    "kinds": {
+      "interval": "固定間隔",
+      "hourly": "每小時",
+      "daily": "每日",
+      "weekly": "每週",
+      "monthly": "每月",
+      "cron": "自訂 Cron"
+    },
+    "timezone": "時區",
+    "timezoneHint": "使用時區，例如 Europe/Berlin 或 UTC。",
+    "time": "時間",
+    "minutes": "間隔分鐘數",
+    "minute": "小時中的分鐘",
+    "weekdays": "星期",
+    "monthDay": "每月日期",
+    "lastDay": "每月最後一天",
+    "expression": "Cron 運算式",
+    "expressionHint": "使用五個欄位，例如 0 3 * * 1-5。",
+    "invalid": "請檢查排程值與時區。",
+    "previewing": "正在檢查下次執行…",
+    "previewFailed": "無法載入下次執行時間。",
+    "next": "下次執行 {{time}}（{{timezone}}）",
+    "summary": {
+      "interval_one": "每 {{count, number}} 分鐘",
+      "interval_other": "每 {{count, number}} 分鐘",
+      "hourly": "每小時第 {{minute}} 分鐘",
+      "daily": "每日 {{time}}",
+      "weekly": "{{weekdays}} {{time}}",
+      "monthly": "每月 {{day, number}} 日 {{time}}",
+      "lastDay": "每月最後一天 {{time}}",
+      "cron": "Cron {{expression}}"
     }
   },
   "recent": {
@@ -651,6 +739,9 @@
     "archiveFoldersNone": "無，檔案直接移入目的地",
     "additionalFolder": "連結資料夾",
     "failureReason": "任務失敗",
+    "noCause": "此工作沒有記錄原因。",
+    "retrying": "最近的錯誤",
+    "retryingNote": "工作會自動重試未完成的項目。",
     "matching": "比對",
     "matchingStrict": "僅嚴格比對",
     "matchingWeak": "嚴格與弱比對",
@@ -662,10 +753,7 @@
     "processedSoFar_one": "已處理 {{count, number}} 個檔案",
     "processedSoFar_other": "已處理 {{count, number}} 個檔案",
     "resultCount_one": "{{count, number}} 筆結果",
-    "resultCount_other": "{{count, number}} 筆結果",
-    "noCause": "此工作沒有記錄原因。",
-    "retrying": "最近的錯誤",
-    "retryingNote": "工作會自動重試未完成的項目。"
+    "resultCount_other": "{{count, number}} 筆結果"
   },
   "files": {
     "loadMore": "載入更多",
@@ -710,15 +798,15 @@
     "findDuplicates": "尋找重複項目",
     "copyPaths": "複製路徑",
     "barLabel": "所選檔案的操作",
+    "hidden_one": "{{count, number}} 個被篩選條件隱藏",
     "hidden_other": "{{count, number}} 個被篩選條件隱藏",
+    "unavailable_one": "{{count, number}} 個已無法使用",
     "unavailable_other": "{{count, number}} 個已無法使用",
     "removeUnavailable": "移除",
     "jobStarted": "已開始{{kind}}",
     "viewJob": "檢視",
     "more": "更多",
-    "loadingMatching": "正在尋找符合的檔案…",
-    "hidden_one": "{{count, number}} 個被篩選條件隱藏",
-    "unavailable_one": "{{count, number}} 個已無法使用"
+    "loadingMatching": "正在尋找符合的檔案…"
   },
   "tagging": {
     "matchMode": "比對模式",
@@ -799,6 +887,39 @@
       "dependency_cycle": "循環中的每個資料夾都需要等待同一個工作中的另一個資料夾先移動。"
     }
   },
+  "fileOrganization": {
+    "updateCue": "同步更新 CUE 參照",
+    "updateCueHint": "隨曲目移動或重新命名更新 CUE 參照。關閉後會保留 CUE 原始內容，參照可能失效。",
+    "cueOn": "開啟",
+    "cueOff": "關閉",
+    "attachmentPolicy": "同名附件處理方式",
+    "attachmentScope": "適用於封面、內頁等可辨識的附件。未知檔案留在原處，同名 CUE 檔案全部保留。",
+    "policy": {
+      "best": "自動擇優保留",
+      "keep_all": "全部保留"
+    },
+    "policyHint": {
+      "best": "圖片先比較是否能開啟，再比較像素數及檔案大小。其他附件優先保留較大的檔案。條件相同時保留目的地檔案。",
+      "keep_all": "內容不同時加上序號。經驗證內容完全相同的附件只保留一份。"
+    },
+    "reasonCount": "{{reason}}（{{value}}）",
+    "collisionHint": "兩首曲目都已保留。可搜尋重複音樂來確認是否為相同錄音。",
+    "findDuplicatesHere": "在此目的地資料夾搜尋重複音樂…",
+    "partialHint": "已處理的曲目留在目的地。請查看下方路徑與詳細資料以瞭解未完成的部分。",
+    "attachments": "附件",
+    "attachmentSource": "來源路徑",
+    "attachmentTarget": "目的地路徑",
+    "attachmentAction": {
+      "moved": "已移動",
+      "renamed": "已重新命名並保留",
+      "kept_target": "已保留目的地並刪除來源副本",
+      "replaced_target": "已取代並刪除原目的地檔案",
+      "deduplicated": "已刪除相同副本",
+      "updated": "已更新",
+      "retained": "已留在原處",
+      "failed": "失敗"
+    }
+  },
   "archiveAlbums": {
     "layoutDescriptions": {
       "artist_album": "依專輯演出者建立資料夾，每張專輯各有子資料夾。無法確認專輯演出者時使用 Various Artists。",
@@ -828,7 +949,6 @@
     "directStrictMatches": "只顯示有直接證據的比對。嚴格比對要求檔案內容或解碼後的音訊完全相同。",
     "directMatches": "只顯示有直接證據的比對。嚴格比對要求檔案內容或解碼後的音訊完全相同。弱比對依據相似指紋，預設不勾選。",
     "fingerprintFallback": "因無法取得指紋而只做嚴格比對的檔案數 · {{count, number}}",
-    "scanIncomplete": "掃描提前結束，沒有可用的重複群組。",
     "recommendationReason": {
       "decodable": "音訊可解碼",
       "lossless": "無損音訊",
@@ -840,6 +960,7 @@
       "stable_order": "品質相同，按固定檔案順序選取"
     },
     "scanRunning": "掃描完成後會顯示結果。",
+    "scanIncomplete": "掃描提前結束，沒有可用的重複群組。",
     "scanFailed": "掃描失敗，沒有可顯示的結果。",
     "loadFailed": "無法載入重複檔案群組。",
     "retry": "重試",
@@ -983,56 +1104,31 @@
   },
   "folderAutomation": {
     "addTitle": "新增資料夾",
-    "editTitle": "編輯資料夾自動化",
+    "editTitle": "資料夾設定",
     "folder": "資料夾",
     "save": "儲存設定",
     "empty": "尚未設定任何自動化資料夾。",
     "allFolders": "所有資料夾",
-    "scheduleCount": "已啟用 {{count, number}} 個排程",
     "disabled": "已停用",
-    "enable": "啟用「{{action}}」",
-    "automaticTriggers": "關閉後會暫停自動執行，並保留觸發設定。",
-    "watch": "即時監控檔案變更",
-    "watchDescription": "僅在啟用「掃描音樂庫」自動化時，檔案變更才會在寫入穩定後觸發掃描。",
+    "enable": "啟用資料夾自動化",
+    "pauseHint": "暫停會略過新的觸發器。已排入佇列的執行會繼續。",
     "grace": "寫入寬限期（秒）",
     "graceDescription": "外部寫入結束後，等待這段時間再重新命名或取代檔案。預設為 5 分鐘。",
     "graceInvalid": "請輸入介於 0 至 {{max, number}} 的整數秒數。",
     "graceSummary": "寫入寬限期 {{seconds, number}} 秒",
-    "schedule": {
-      "heading": "每日執行時間",
-      "add": "新增時間",
-      "remove": "移除時間",
-      "duplicate": "此時間已在排程中。",
-      "missed": "伺服器離線期間錯過的排程會略過。"
-    },
-    "tagScope": {
-      "label": "定時標籤更新範圍",
-      "incremental": "僅新增或變更的檔案",
-      "whole_directory": "每次檢查整個資料夾"
-    },
-    "tagOnDiscovery": "掃描發現新檔案時立即補全",
-    "tagOnDiscoveryDescription": "手動、排程或檔案監控觸發的掃描首次發現檔案時，會為其寫入標籤。已匯入的檔案會略過。",
-    "organizeOnDiscovery": "掃描發現新檔案時執行",
-    "includeExisting": "同時補全已匯入的音樂",
-    "includeExistingDescription": "儲存時會依此設定提交獨立的一次性標籤更新任務。",
-    "duplicatesManualOnly": "自動搜尋重複檔案已停用，原有設定會保留。請手動啟動搜尋。",
+    "ignore": "忽略的路徑",
+    "ignoreHint": "每行一個模式，相對於此資料夾。此資料夾的所有執行都會略過符合的路徑。",
     "scope": {
       "parentPreview": "儲存後，{{folder}} 將使用本頁規則。{{parent}} 的自動化將略過此資料夾。",
       "parent": "獨立於上層資料夾",
       "childrenPreview": "儲存後，這些子資料夾會保留自己的規則。",
       "children": "單獨管理的子資料夾",
-      "standalonePreview": "本頁規則將套用至此資料夾及未個別設定的子資料夾。"
+      "standalonePreview": "這些設定套用至此資料夾及沒有自身自動化的子資料夾。"
     },
-    "backfillPending": "設定已儲存，正在提交一次性標籤更新任務…",
-    "backfillFailed": "設定已儲存，但無法提交一次性標籤更新任務。",
-    "backfillFailedWithDetail": "設定已儲存，但無法提交一次性標籤更新任務（{{detail}}）。",
-    "remove": "移除",
     "removeTitle": "移除資料夾自動化",
-    "removeConfirm": "移除 {{folder}} 的自動化？已提交的任務會依提交時的設定繼續執行。",
-    "watchQuiet": "變更後的靜默時間（秒）",
-    "watchQuietDescription": "監聽的資料夾在這段時間內沒有新變更後才會啟動工作。預設值為 10 秒。",
-    "watchQuietInvalid": "請輸入 1 到 {{max, number}} 之間的整數秒數。",
-    "watchQuietSummary": "{{seconds, number}} 秒內無變更後開始"
+    "removeConfirm": "移除 {{folder}} 的所有計畫和排程？",
+    "saved": "資料夾設定已儲存。",
+    "deleted": "資料夾自動化已移除。"
   },
   "jobControl": {
     "queue": "任務佇列",
@@ -1110,8 +1206,7 @@
   },
   "trigger": {
     "manual": "手動",
-    "automatic": "排程",
-    "watch": "監聽"
+    "automatic": "排程"
   },
   "folders": {
     "heading": "資料夾",
@@ -1130,35 +1225,30 @@
     "blockedBy_one": "正在等待 {{count, number}} 個其他工作",
     "blockedBy_other": "正在等待 {{count, number}} 個其他工作",
     "conflictingPaths": "衝突路徑",
-    "watchWindow": "檔案數：{{count, number}} · 第一次變更：{{first}} · 最後一次變更：{{last}}",
     "waitingForJob": "等待 <job/>",
     "rateLimited": "{{provider}} 正在限制請求速率",
     "busyFiles": "檔案忙碌（{{count, number}} 個）",
     "sharedBlocker": "已在等待鏈上方列出",
     "waitChain": "等待鏈",
-    "combinedTriggers": "已合併 {{count, number}} 次觸發",
     "showBusySkipped": "查看因檔案忙碌而略過的結果（{{count, number}}）",
     "heading": "佇列",
     "summaryIdle": "沒有正在執行的工作。",
     "cancelling": "正在取消…",
     "cancelJob": "取消{{kind}}",
-    "processed_other": "{{count, number}} 個檔案",
-    "activeCount_other": "{{count, number}} 個進行中的工作",
-    "originOn": "{{trigger}} · {{folder}}",
     "processed_one": "{{count, number}} 個檔案",
-    "activeCount_one": "{{count, number}} 個進行中的工作"
+    "processed_other": "{{count, number}} 個檔案",
+    "activeCount_one": "{{count, number}} 個進行中的工作",
+    "activeCount_other": "{{count, number}} 個進行中的工作",
+    "originOn": "{{trigger}} · {{folder}}"
   },
   "jobState": {
-    "collecting_other": "正在收集變更 · {{count, number}} 個檔案 · 最近變更 {{when}}",
-    "collectingNoFiles": "正在收集變更 · 等待第一個檔案",
     "cancelledResumable": "已取消。目前的結果已保留。",
     "cancelledKept": "已取消。目前的結果已保留。此工作無法繼續。",
     "interrupted": "此工作執行期間服務已重新啟動。目前的結果已保留。",
     "resume": "繼續未完成的檔案",
     "resumeHint": "使用原有設定繼續處理未完成的檔案。",
     "resumeFailed": "無法繼續該工作。",
-    "scanAgain": "重新掃描 {{folder}}",
-    "collecting_one": "正在收集變更 · {{count, number}} 個檔案 · 最近變更 {{when}}"
+    "scanAgain": "重新掃描 {{folder}}"
   },
   "runProgress": {
     "phase": {
@@ -1243,13 +1333,13 @@
     "deleted": "已刪除",
     "cantRead": "暫時打不開 · 標籤來自上次讀取",
     "cantReadHint": "目前無法讀取這個檔案。這裡顯示的是上次讀到的曲名、演出者和專輯。",
+    "matching_one": "{{count, number}} 個檔案",
     "matching_other": "{{count, number}} 個檔案",
     "updatingLive": "隨檔案處理即時更新",
     "noSelected": "清單中沒有已選取的檔案。",
     "noMatches": "沒有符合這些篩選條件的檔案。",
     "resultsAppear": "檔案處理後，結果會顯示在這裡。",
     "noResults": "此工作沒有記錄任何檔案結果。",
-    "matching_one": "{{count, number}} 個檔案",
     "selectableMatching_one": "{{count, number}} 個可選取的檔案符合",
     "selectableMatching_other": "{{count, number}} 個可選取的檔案符合",
     "groupsLabel": "欄位群組"
@@ -1260,6 +1350,7 @@
     "searchPlaceholder": "檔名、路徑、標題、演出者或專輯",
     "removeCondition": "移除條件 {{condition}}",
     "tagFilters": "標籤篩選",
+    "tagFiltersActive_one": "標籤篩選（{{count, number}} 個啟用）",
     "tagFiltersActive_other": "標籤篩選（{{count, number}} 個啟用）",
     "field": "欄位",
     "equals": "等於",
@@ -1267,33 +1358,32 @@
     "removeRow": "移除 {{field}} 的條件",
     "addCondition": "新增條件",
     "apply": "套用",
-    "allMustMatch": "檔案必須符合所有條件。",
-    "tagFiltersActive_one": "標籤篩選（{{count, number}} 個啟用）"
+    "allMustMatch": "檔案必須符合所有條件。"
   },
   "actions": {
-    "scope_other": "已選取 {{count, number}} 個檔案",
-    "scopeWithHidden_other": "已選取 {{count, number}} 個檔案 · 其中 {{hidden, number}} 個被目前篩選條件隱藏",
-    "skippedUnavailable_other": "{{count, number}} 個檔案已無法使用，將被略過。",
     "scope_one": "已選取 {{count, number}} 個檔案",
+    "scope_other": "已選取 {{count, number}} 個檔案",
     "scopeWithHidden_one": "已選取 {{count, number}} 個檔案 · 其中 {{hidden, number}} 個被目前篩選條件隱藏",
-    "skippedUnavailable_one": "{{count, number}} 個檔案已無法使用，將被略過。"
+    "scopeWithHidden_other": "已選取 {{count, number}} 個檔案 · 其中 {{hidden, number}} 個被目前篩選條件隱藏",
+    "skippedUnavailable_one": "{{count, number}} 個檔案已無法使用，將被略過。",
+    "skippedUnavailable_other": "{{count, number}} 個檔案已無法使用，將被略過。"
   },
   "actionTitle": {
-    "cleanup_scan": "音樂庫清理",
     "scan": "掃描檔案",
     "find_duplicates": "尋找重複項目",
     "tag": "從來源標記",
     "archive_music": "音樂歸檔",
+    "cleanup_scan": "音樂庫清理",
     "refine": "編輯標籤"
   },
   "outcome": {
     "all": "所有結果 {{formatted}}",
     "byReason": "依原因篩選",
-    "wholeJob": "數量統計整個工作，不受目前搜尋或標籤篩選影響。",
     "noData": "無資料",
     "noneSelectedHint": "未選擇任何結果類型，因此不顯示任何結果。",
     "showAll": "顯示所有結果",
-    "reset": "還原預設"
+    "reset": "還原預設",
+    "wholeJob": "數量統計整個工作，不受目前搜尋或標籤篩選影響。"
   },
   "observation": {
     "discovered": "新增",
@@ -1308,6 +1398,8 @@
     "title": "結果原因",
     "loading": "正在載入詳細資料",
     "loadFailed": "無法載入此結果的詳細資料。",
+    "noCause": "此失敗結果沒有記錄原因。",
+    "copies": "副本",
     "fileErrors": "檔案錯誤",
     "sources": "來源",
     "stage": {
@@ -1335,8 +1427,6 @@
       "strict": "嚴格比對",
       "relaxed": "寬鬆比對"
     },
-    "noCause": "此失敗結果沒有記錄原因。",
-    "copies": "副本",
     "albumSources": "專輯查詢來源",
     "lookupUsageHint": "計數包含目錄查詢所用輔助服務的活動。",
     "albumLookupHint": "每次查詢都以整張專輯為單位。查詢結果可用於資料夾命名，優先採用線上資料庫時，也可從嚴格比對相符的發行版本取得專輯標籤。",
@@ -1418,6 +1508,7 @@
     "jobDetails": "工作詳細資料",
     "details": "詳細資料",
     "targetFolder": "資料夾 {{folder}}",
+    "targetMissing_one": "{{count, number}} 個缺少標籤的檔案",
     "targetMissing_other": "{{count, number}} 個缺少標籤的檔案",
     "started": "已開始{{kind}}",
     "replacedNotice": "此檔案已被取代，僅顯示工作記錄的內容。",
@@ -1425,8 +1516,7 @@
     "unidentifiedNotice": "工作無法識別此檔案，僅顯示其記錄的內容。",
     "duplicatesView": "重複項目檢視",
     "groups": "群組",
-    "files": "檔案",
-    "targetMissing_one": "{{count, number}} 個缺少標籤的檔案"
+    "files": "檔案"
   },
   "scanFile": {
     "action": "掃描檔案",
@@ -1460,38 +1550,5 @@
     "seek": "播放位置",
     "show": "顯示",
     "close": "停止播放"
-  },
-  "fileOrganization": {
-    "updateCue": "同步更新 CUE 參照",
-    "updateCueHint": "隨曲目移動或重新命名更新 CUE 參照。關閉後會保留 CUE 原始內容，參照可能失效。",
-    "cueOn": "開啟",
-    "cueOff": "關閉",
-    "attachmentPolicy": "同名附件處理方式",
-    "attachmentScope": "適用於封面、內頁等可辨識的附件。未知檔案留在原處，同名 CUE 檔案全部保留。",
-    "policy": {
-      "best": "自動擇優保留",
-      "keep_all": "全部保留"
-    },
-    "policyHint": {
-      "best": "圖片先比較是否能開啟，再比較像素數及檔案大小。其他附件優先保留較大的檔案。條件相同時保留目的地檔案。",
-      "keep_all": "內容不同時加上序號。經驗證內容完全相同的附件只保留一份。"
-    },
-    "reasonCount": "{{reason}}（{{value}}）",
-    "collisionHint": "兩首曲目都已保留。可搜尋重複音樂來確認是否為相同錄音。",
-    "findDuplicatesHere": "在此目的地資料夾搜尋重複音樂…",
-    "partialHint": "已處理的曲目留在目的地。請查看下方路徑與詳細資料以瞭解未完成的部分。",
-    "attachments": "附件",
-    "attachmentSource": "來源路徑",
-    "attachmentTarget": "目的地路徑",
-    "attachmentAction": {
-      "moved": "已移動",
-      "renamed": "已重新命名並保留",
-      "kept_target": "已保留目的地並刪除來源副本",
-      "replaced_target": "已取代並刪除原目的地檔案",
-      "deduplicated": "已刪除相同副本",
-      "updated": "已更新",
-      "retained": "已留在原處",
-      "failed": "失敗"
-    }
   }
 }

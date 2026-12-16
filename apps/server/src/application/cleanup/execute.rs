@@ -22,7 +22,7 @@ use super::{
     Application, queue,
     recovery::{self, RecoveryEvidence},
     root_key,
-    scan::LibraryMount,
+    scan::{IgnorePath, LibraryMount},
 };
 use crate::{
     application::{
@@ -274,6 +274,7 @@ impl Application {
         };
         let mut stopped = cancel_only.then(|| Rejected::new(CleanupReason::Interrupted, &path));
         let mut preflight = !checkpointed;
+        let ignores: IgnorePath = Arc::new(job.automation_ignore());
 
         loop {
             queue::check_cancelled()?;
@@ -337,6 +338,7 @@ impl Application {
             let observe_all_locks = preflight;
             let _permit = self.queue.active_slot().await?;
             let operand = next_path.clone();
+            let ignores = ignores.clone();
             let worked = queue::spawn_publication(move || {
                 let next_path = operand;
                 ensure!(root_key(&root)? == root_binding, conflict(&next_path));
@@ -348,6 +350,7 @@ impl Application {
                     root: &root,
                     evidence: &evidence,
                     protected_dirs: &protected,
+                    ignores: &ignores,
                     effects: &effects,
                     workspace: None,
                     staged: None,
@@ -407,7 +410,13 @@ impl Application {
                                 staged: Some(&next_path),
                                 ..validation
                             })?;
-                            plan.check_orphan(&root, &next_path, Some(&next_path), &evidence)?;
+                            plan.check_orphan(
+                                &root,
+                                &next_path,
+                                Some(&next_path),
+                                &evidence,
+                                &ignores,
+                            )?;
                             if member.snapshot.entry.kind == CleanupEntryKind::Symlink {
                                 checked_link_at(
                                     &root,

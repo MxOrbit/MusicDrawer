@@ -3225,7 +3225,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TaskRule"
+                  "$ref": "#/components/schemas/SavedRule"
                 }
               }
             }
@@ -3297,6 +3297,16 @@
           }
         ],
         "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunImpact"
+                }
+              }
+            }
+          },
           "204": {
             "description": ""
           },
@@ -3380,7 +3390,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/Source"
+                    "$ref": "#/components/schemas/SourceView"
                   }
                 }
               }
@@ -3447,6 +3457,46 @@
         }
       }
     },
+    "/api/sources/preview": {
+      "post": {
+        "tags": [
+          "sources"
+        ],
+        "operationId": "preview_schedule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Schedule"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchedulePreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/sources/{id}": {
       "put": {
         "tags": [
@@ -3467,7 +3517,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SourceConfig"
+                "$ref": "#/components/schemas/UpdateSource"
               }
             }
           },
@@ -3479,7 +3529,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Source"
+                  "$ref": "#/components/schemas/SavedSource"
                 }
               }
             }
@@ -3539,58 +3589,24 @@
             "schema": {
               "type": "string"
             }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Source deleted"
           },
-          "404": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/sources/{id}/backfill": {
-      "post": {
-        "tags": [
-          "sources"
-        ],
-        "operationId": "backfill",
-        "parameters": [
           {
-            "name": "id",
-            "in": "path",
+            "name": "revision",
+            "in": "query",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "integer",
+              "format": "int64"
             }
           }
         ],
         "responses": {
-          "202": {
+          "200": {
             "description": "",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Job"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/RunImpact"
                 }
               }
             }
@@ -3614,21 +3630,11 @@
                 }
               }
             }
-          },
-          "503": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         }
       }
     },
-    "/api/sources/{id}/run/{kind}": {
+    "/api/sources/{id}/plans/{plan_id}/triggers/{trigger_id}/run": {
       "post": {
         "tags": [
           "sources"
@@ -3644,81 +3650,28 @@
             }
           },
           {
-            "name": "kind",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "$ref": "#/components/schemas/JobKind"
-            }
-          }
-        ],
-        "responses": {
-          "202": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Job"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/sources/{id}/scan": {
-      "post": {
-        "tags": [
-          "sources"
-        ],
-        "operationId": "scan",
-        "parameters": [
-          {
-            "name": "id",
+            "name": "plan_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "trigger_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
             }
           }
         ],
@@ -4617,6 +4570,38 @@
           "valid_lyrics",
           "stable_order"
         ]
+      },
+      "AutomationPlan": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "steps"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlanStep"
+            }
+          },
+          "triggers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlanTrigger"
+            }
+          }
+        },
+        "additionalProperties": false
       },
       "BrowseQuery": {
         "type": "object",
@@ -5658,23 +5643,6 @@
         },
         "additionalProperties": false
       },
-      "DailySchedule": {
-        "type": "object",
-        "required": [
-          "time"
-        ],
-        "properties": {
-          "time": {
-            "type": "string",
-            "description": "Local wall time, in HH:MM."
-          },
-          "timezone": {
-            "type": "string",
-            "description": "IANA time zone. Defaults to UTC."
-          }
-        },
-        "additionalProperties": false
-      },
       "DeleteSelection": {
         "type": "object",
         "required": [
@@ -6423,11 +6391,6 @@
           "trigger": {
             "$ref": "#/components/schemas/JobTrigger"
           },
-          "trigger_count": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Number of automatic triggers represented by this run. Omitted for a single trigger."
-          },
           "unchanged": {
             "type": "integer",
             "format": "int64"
@@ -6435,16 +6398,6 @@
           "updated": {
             "type": "integer",
             "format": "int64"
-          },
-          "watch_batch": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/WatchBatch"
-              }
-            ]
           }
         }
       },
@@ -6598,20 +6551,92 @@
         "type": "object",
         "required": [
           "source_id",
-          "trigger"
+          "plan_id",
+          "plan_name",
+          "trigger_id",
+          "trigger",
+          "mode",
+          "ignore",
+          "excluded_directories",
+          "grace_seconds"
         ],
         "properties": {
-          "batch_id": {
+          "excluded_directories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "grace_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "ignore": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "mode": {
+            "$ref": "#/components/schemas/StepMode"
+          },
+          "plan_id": {
+            "type": "string"
+          },
+          "plan_name": {
+            "type": "string"
+          },
+          "rule_id": {
             "type": [
               "string",
               "null"
             ]
           },
+          "rule_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rule_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "schedule": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Schedule"
+              }
+            ]
+          },
           "source_id": {
             "type": "string"
           },
+          "step_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tick": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
           "trigger": {
             "$ref": "#/components/schemas/Trigger"
+          },
+          "trigger_id": {
+            "type": "string"
           }
         }
       },
@@ -6897,7 +6922,6 @@
       "JobStatus": {
         "type": "string",
         "enum": [
-          "waiting_for_writes",
           "queued",
           "running",
           "completed",
@@ -6912,8 +6936,7 @@
         "type": "string",
         "enum": [
           "manual",
-          "automatic",
-          "watch"
+          "automatic"
         ]
       },
       "LibraryAlbum": {
@@ -7238,6 +7261,22 @@
           "online"
         ]
       },
+      "ModeOverride": {
+        "type": "object",
+        "required": [
+          "step_id",
+          "mode"
+        ],
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/StepMode"
+          },
+          "step_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "MusicArchiveOptions": {
         "type": "object",
         "properties": {
@@ -7279,6 +7318,73 @@
           "skip",
           "keep_both"
         ]
+      },
+      "PlanResult": {
+        "type": "object",
+        "required": [
+          "plan_id",
+          "job_id",
+          "status"
+        ],
+        "properties": {
+          "job_id": {
+            "type": "string"
+          },
+          "plan_id": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus"
+          }
+        }
+      },
+      "PlanStep": {
+        "type": "object",
+        "required": [
+          "id",
+          "task",
+          "mode"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "include_target_extras": {
+            "type": "boolean"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/StepMode"
+          },
+          "task": {
+            "$ref": "#/components/schemas/StepTask"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PlanTrigger": {
+        "type": "object",
+        "required": [
+          "id",
+          "schedule"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "overrides": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModeOverride"
+            }
+          },
+          "schedule": {
+            "$ref": "#/components/schemas/Schedule"
+          }
+        },
+        "additionalProperties": false
       },
       "PreviewSelection": {
         "type": "object",
@@ -8016,6 +8122,62 @@
           }
         }
       },
+      "RunImpact": {
+        "type": "object",
+        "required": [
+          "affected_runs"
+        ],
+        "properties": {
+          "affected_runs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "SavedRule": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/TaskRule"
+          },
+          {
+            "type": "object",
+            "required": [
+              "affected_runs"
+            ],
+            "properties": {
+              "affected_runs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "SavedSource": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Source"
+          },
+          {
+            "type": "object",
+            "required": [
+              "affected_runs"
+            ],
+            "properties": {
+              "affected_runs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ]
+      },
       "ScanFileRequest": {
         "type": "object",
         "required": [
@@ -8028,6 +8190,188 @@
           }
         },
         "additionalProperties": false
+      },
+      "Schedule": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "timezone",
+              "minutes",
+              "anchor_ms",
+              "kind"
+            ],
+            "properties": {
+              "anchor_ms": {
+                "type": "integer",
+                "format": "int64",
+                "description": "First tick in UTC epoch milliseconds."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "interval"
+                ]
+              },
+              "minutes": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 1
+              },
+              "timezone": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "timezone",
+              "minute",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "hourly"
+                ]
+              },
+              "minute": {
+                "type": "integer",
+                "format": "int32",
+                "maximum": 59,
+                "minimum": 0
+              },
+              "timezone": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "timezone",
+              "time",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "daily"
+                ]
+              },
+              "time": {
+                "type": "string",
+                "description": "Local time in HH:MM."
+              },
+              "timezone": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "timezone",
+              "time",
+              "weekdays",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "weekly"
+                ]
+              },
+              "time": {
+                "type": "string",
+                "description": "Local time in HH:MM."
+              },
+              "timezone": {
+                "type": "string"
+              },
+              "weekdays": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "ISO weekdays from 1 (Monday) to 7 (Sunday)."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "timezone",
+              "time",
+              "day",
+              "kind"
+            ],
+            "properties": {
+              "day": {
+                "type": "integer",
+                "format": "int32",
+                "description": "A day of the month, with 0 selecting the last day. Missing dates are skipped.",
+                "maximum": 31,
+                "minimum": 0
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "monthly"
+                ]
+              },
+              "time": {
+                "type": "string",
+                "description": "Local time in HH:MM."
+              },
+              "timezone": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "timezone",
+              "expression",
+              "kind"
+            ],
+            "properties": {
+              "expression": {
+                "type": "string",
+                "description": "Minute, hour, day of month, month and weekday."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "cron"
+                ]
+              },
+              "timezone": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "description": "A recurring trigger with a saved IANA time zone."
+      },
+      "SchedulePreview": {
+        "type": "object",
+        "required": [
+          "next_at"
+        ],
+        "properties": {
+          "next_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
       },
       "SearchKind": {
         "type": "string",
@@ -8143,115 +8487,34 @@
           }
         }
       },
-      "SourceAction": {
-        "oneOf": [
-          {
-            "type": "object",
-            "required": [
-              "kind"
-            ],
-            "properties": {
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "scan"
-                ]
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": [
-              "tagging",
-              "kind"
-            ],
-            "properties": {
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "tag"
-                ]
-              },
-              "tagging": {
-                "$ref": "#/components/schemas/TaggingOptions"
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": [
-              "archive_music",
-              "kind"
-            ],
-            "properties": {
-              "archive_music": {
-                "$ref": "#/components/schemas/MusicArchiveOptions"
-              },
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "archive_music"
-                ]
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": [
-              "duplicates",
-              "kind"
-            ],
-            "properties": {
-              "duplicates": {
-                "$ref": "#/components/schemas/DuplicateOptions"
-              },
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "find_duplicates"
-                ]
-              }
-            }
-          }
-        ]
-      },
       "SourceConfig": {
         "type": "object",
         "required": [
           "directory"
         ],
         "properties": {
-          "actions": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/SourceRule"
-            }
-          },
           "directory": {
-            "type": "string",
-            "description": "Directory relative to the library root. Empty selects the root."
+            "type": "string"
           },
-          "disabled_unconfigured_actions": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/JobKind"
-            },
-            "description": "Actions explicitly turned off before any options have been saved. Omitted when empty."
+          "enabled": {
+            "type": "boolean"
           },
           "grace_seconds": {
             "type": "integer",
             "format": "int32",
-            "default": 300,
             "minimum": 0
           },
-          "watch": {
-            "type": "boolean"
+          "ignore": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
-          "watch_quiet_seconds": {
-            "type": "integer",
-            "format": "int32",
-            "default": 10,
-            "minimum": 1
+          "plans": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AutomationPlan"
+            }
           }
         },
         "additionalProperties": false
@@ -8315,41 +8578,6 @@
           }
         }
       },
-      "SourceRule": {
-        "type": "object",
-        "required": [
-          "action"
-        ],
-        "properties": {
-          "action": {
-            "$ref": "#/components/schemas/SourceAction"
-          },
-          "enabled": {
-            "type": "boolean",
-            "default": true
-          },
-          "on_discovery": {
-            "type": "boolean"
-          },
-          "schedules": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/DailySchedule"
-            }
-          },
-          "scope": {
-            "$ref": "#/components/schemas/SourceScope"
-          }
-        },
-        "additionalProperties": false
-      },
-      "SourceScope": {
-        "type": "string",
-        "enum": [
-          "incremental",
-          "whole_directory"
-        ]
-      },
       "SourceUsage": {
         "type": "object",
         "description": "Activity attributed to a lookup, including attempts that fail. Using a\nknown ID can lead to a hit, a joined request, or an independent refresh.",
@@ -8382,6 +8610,27 @@
           }
         }
       },
+      "SourceView": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Source"
+          },
+          {
+            "type": "object",
+            "required": [
+              "latest_runs"
+            ],
+            "properties": {
+              "latest_runs": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PlanResult"
+                }
+              }
+            }
+          }
+        ]
+      },
       "StageTimings": {
         "type": "object",
         "description": "Cumulative across files. Several files may be in a stage simultaneously.",
@@ -8404,6 +8653,75 @@
             "format": "int64"
           }
         }
+      },
+      "StepMode": {
+        "type": "string",
+        "enum": [
+          "incremental",
+          "whole_directory",
+          "imported",
+          "full",
+          "database",
+          "scan"
+        ]
+      },
+      "StepTask": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "scan"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "config",
+              "kind"
+            ],
+            "properties": {
+              "config": {
+                "$ref": "#/components/schemas/RuleConfig"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "inline"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "rule_id",
+              "task_kind",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "rule"
+                ]
+              },
+              "rule_id": {
+                "type": "string"
+              },
+              "task_kind": {
+                "$ref": "#/components/schemas/JobKind"
+              }
+            }
+          }
+        ]
       },
       "TagField": {
         "type": "string",
@@ -8611,9 +8929,7 @@
         "type": "string",
         "enum": [
           "manual",
-          "watch",
-          "schedule",
-          "discovery"
+          "schedule"
         ]
       },
       "UnitSelection": {
@@ -8657,6 +8973,23 @@
             "type": "string"
           },
           "version": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpdateSource": {
+        "type": "object",
+        "required": [
+          "revision",
+          "config"
+        ],
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/SourceConfig"
+          },
+          "revision": {
             "type": "integer",
             "format": "int64"
           }
@@ -8758,30 +9091,6 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
-          }
-        }
-      },
-      "WatchBatch": {
-        "type": "object",
-        "required": [
-          "first_event_at",
-          "last_event_at",
-          "file_count"
-        ],
-        "properties": {
-          "file_count": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "first_event_at": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Wall-clock time of the first observed change, in UTC epoch milliseconds."
-          },
-          "last_event_at": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Wall-clock time of the latest observed change, in UTC epoch milliseconds."
           }
         }
       },

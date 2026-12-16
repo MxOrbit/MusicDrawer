@@ -56,9 +56,6 @@ function useWaitNotes(node: QueueNode | undefined): WaitNote[] {
   const providerName = useProviderName();
   if (!node) return [];
   const notes: WaitNote[] = [];
-  if (node.status === 'waiting_for_writes') {
-    notes.push({ key: 'collecting', text: t('jobStatus.waiting_for_writes'), count: 0, paths: [] });
-  }
   for (const { provider, count, resume_at, paths } of node.provider_waiting) {
     if (count <= 0) continue;
     const name = providerName(provider);
@@ -138,7 +135,7 @@ export function QueueWaits({ node, compact = false, onNavigate, className }: { n
   const [expanded, setExpanded] = useState(false);
   const contentId = useId();
   const blockers = graph.blockers.get(node.id) ?? [];
-  const own = useWaitNotes(node.status === 'waiting_for_writes' ? undefined : node);
+  const own = useWaitNotes(node);
   const inherited = useWaitNotes(graph.upstreamWait.get(node.id));
   const primary = own[0] ?? inherited[0];
   const count = blockers.length;

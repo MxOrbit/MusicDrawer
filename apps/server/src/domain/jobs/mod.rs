@@ -80,7 +80,6 @@ pub enum TagSelection {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum JobStatus {
-    WaitingForWrites,
     Queued,
     Running,
     Completed,
@@ -198,24 +197,6 @@ pub enum JobTrigger {
     #[default]
     Manual,
     Automatic,
-    Watch,
-}
-
-fn one_trigger() -> i64 {
-    1
-}
-
-fn is_single_trigger(count: &i64) -> bool {
-    *count == 1
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct WatchBatch {
-    /// Wall-clock time of the first observed change, in UTC epoch milliseconds.
-    pub first_event_at: i64,
-    /// Wall-clock time of the latest observed change, in UTC epoch milliseconds.
-    pub last_event_at: i64,
-    pub file_count: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -243,10 +224,6 @@ pub struct Job {
     #[serde(default)]
     pub origin: Option<crate::domain::sources::JobOrigin>,
     pub trigger: JobTrigger,
-    /// Number of automatic triggers represented by this run. Omitted for a single trigger.
-    #[serde(default = "one_trigger", skip_serializing_if = "is_single_trigger")]
-    pub trigger_count: i64,
-    pub watch_batch: Option<WatchBatch>,
     pub can_resume: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<JobRecovery>,

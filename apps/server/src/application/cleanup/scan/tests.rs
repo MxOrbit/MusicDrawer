@@ -25,7 +25,7 @@ fn input(root: &Path, categories: &[CleanupCategory]) -> ScanInput {
             ..CleanupOptions::default()
         },
         protected_dirs: Vec::new(),
-        ignored_paths: Vec::new(),
+        ignores: Arc::new(|_| false),
         busy_timeout: Duration::from_millis(1),
         active_files: None,
         live_activity: None,
@@ -587,7 +587,7 @@ fn ordinary_child_keeps_album_protection_for_each_selected_category() -> Result<
 
     let mut job = input(&root, &[OrphanLyrics]);
     job.directory = "Top/Outer/Ordinary".into();
-    job.ignored_paths.push("Top/Outer/Denied".into());
+    job.ignores = Arc::new(|path| in_scope("Top/Outer/Denied", path));
     let ordinary = collect(job)?;
     assert_eq!(ordinary.len(), 1);
     assert_eq!(
@@ -667,7 +667,7 @@ fn unavailable_ancestor_context_keeps_only_verified_members_for_review() -> Resu
 
     let mut job = input(&root, &[SystemClutter]);
     job.directory = "Album/ordinary".into();
-    job.ignored_paths.push("Album/hidden".into());
+    job.ignores = Arc::new(|path| in_scope("Album/hidden", path));
     let records = collect(job)?;
     assert_eq!(records.len(), 1);
     let record = find(&records, "Album/ordinary");
@@ -701,7 +701,7 @@ fn private_and_ignored_scopes_protect_groups_and_their_ancestors() -> Result<()>
     fs::create_dir_all(root.join("other/.musicdrawer-cue-foreign.tmp"))?;
 
     let mut job = input(&root, &[EmptyDirectory, SystemClutter]);
-    job.ignored_paths.push("album/hidden".into());
+    job.ignores = Arc::new(|path| in_scope("album/hidden", path));
     let records = collect(job)?;
     assert_eq!(records.len(), 1, "{records:?}");
     let issue = find(&records, "album");
@@ -941,18 +941,19 @@ fn live_album_probe_detects_a_newly_protected_ancestor() -> Result<()> {
     fs::write(root.join("album/ordinary/.DS_Store"), b"clutter")?;
     let evidence = RecoveryEvidence::default();
     let path = "album/ordinary/.DS_Store";
+    let ignores: super::IgnorePath = std::sync::Arc::new(|_| false);
     assert_eq!(
-        super::protected_album_now(&root, path, &evidence, None, || Ok(()))?,
+        super::protected_album_now(&root, path, &evidence, ignores.clone(), None, || Ok(()))?,
         None
     );
     fs::write(root.join("album/cover.jpg"), b"cover")?;
     assert_eq!(
-        super::protected_album_now(&root, path, &evidence, None, || Ok(()))?,
+        super::protected_album_now(&root, path, &evidence, ignores.clone(), None, || Ok(()))?,
         Some("album".into())
     );
     fs::write(root.join("album/single.flac"), b"audio entry")?;
     assert_eq!(
-        super::protected_album_now(&root, path, &evidence, None, || Ok(()))?,
+        super::protected_album_now(&root, path, &evidence, ignores, None, || Ok(()))?,
         None
     );
     Ok(())

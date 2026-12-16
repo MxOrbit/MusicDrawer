@@ -15,7 +15,6 @@ export type CancelPreview = components['schemas']['CancelPreview'];
 export type CancelJob = components['schemas']['CancelJob'];
 export type QueueBlocker = components['schemas']['QueueBlocker'];
 export type JobTrigger = components['schemas']['JobTrigger'];
-export type WatchBatch = components['schemas']['WatchBatch'];
 export type JobOrigin = NonNullable<Job['origin']>;
 export type FileRecord = components['schemas']['FileRecord'];
 export type FileResult = components['schemas']['FileResult'];
@@ -59,7 +58,7 @@ export type TaggingPreferences = components['schemas']['TaggingPreferences'];
 export type ReasonCounts = Record<string, number>;
 export type MediaSummary = components['schemas']['Media'];
 
-export const ACTIVE_JOB_STATUSES: readonly JobStatus[] = ['waiting_for_writes', 'queued', 'running'];
+export const ACTIVE_JOB_STATUSES: readonly JobStatus[] = ['queued', 'running'];
 
 export function isJobActive(job: Pick<Job, 'status'>): boolean {
   return ACTIVE_JOB_STATUSES.includes(job.status);
@@ -75,8 +74,14 @@ export function processedCount(job: Job): number {
 
 export type Source = components['schemas']['Source'];
 export type SourceConfig = components['schemas']['SourceConfig'];
-export type SourceAction = Extract<components['schemas']['SourceAction'], { kind: FileJobKind }>;
-export type SourceActionKind = SourceAction['kind'];
+export type AutomationPlan = components['schemas']['AutomationPlan'];
+export type PlanStep = components['schemas']['PlanStep'];
+export type PlanTrigger = components['schemas']['PlanTrigger'];
+export type StepTask = components['schemas']['StepTask'];
+export type StepMode = components['schemas']['StepMode'];
+export type Schedule = components['schemas']['Schedule'];
+export type SourceView = components['schemas']['SourceView'];
+export type AffectedRuns = components['schemas']['RunImpact'];
 
 export function hasMetadata(media: MediaSummary | null | undefined): media is MediaSummary {
   if (media === null || media === undefined) {

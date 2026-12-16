@@ -8,12 +8,13 @@ CREATE TABLE task_rules (
 );
 
 CREATE TABLE task_rule_references (
+    source_id TEXT NOT NULL REFERENCES sources (id) ON DELETE CASCADE,
     directory TEXT NOT NULL,
     plan_id TEXT NOT NULL,
     step_id TEXT NOT NULL,
     rule_id TEXT NOT NULL,
     kind TEXT NOT NULL,
-    PRIMARY KEY (directory, plan_id, step_id),
+    PRIMARY KEY (source_id, plan_id, step_id),
     FOREIGN KEY (rule_id, kind) REFERENCES task_rules (id, kind) ON DELETE NO ACTION
 );
 
