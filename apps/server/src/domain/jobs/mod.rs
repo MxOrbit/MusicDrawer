@@ -5,6 +5,7 @@ use crate::domain::organization::MusicArchiveOptions;
 use crate::domain::refinement::Catalog;
 use crate::domain::tagging::{MatchMode, TagField, TaggingOptions};
 use serde::{Deserialize, Serialize};
+use task_engine::Predecessor;
 use utoipa::ToSchema;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -92,15 +93,19 @@ pub enum JobStatus {
 
 impl JobStatus {
     pub fn is_terminal(self) -> bool {
-        matches!(
-            self,
-            Self::Completed
-                | Self::PartiallyCompleted
-                | Self::PartiallyFailed
-                | Self::Failed
-                | Self::Cancelled
-                | Self::Interrupted
-        )
+        Predecessor::from(self).is_terminal()
+    }
+}
+
+impl From<JobStatus> for Predecessor {
+    fn from(status: JobStatus) -> Self {
+        match status {
+            JobStatus::Queued | JobStatus::Running => Self::Active,
+            JobStatus::Completed | JobStatus::PartiallyCompleted => Self::Succeeded,
+            JobStatus::Failed | JobStatus::PartiallyFailed => Self::Failed,
+            JobStatus::Cancelled => Self::Cancelled,
+            JobStatus::Interrupted => Self::Interrupted,
+        }
     }
 }
 

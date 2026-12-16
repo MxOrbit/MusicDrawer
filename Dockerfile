@@ -41,6 +41,7 @@ SETUP
 COPY rust-toolchain.toml Cargo.toml Cargo.lock ./
 COPY .cargo/config.toml .cargo/config.toml
 COPY apps/server/ apps/server/
+COPY crates/task-engine/ crates/task-engine/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target <<'BUILD'
 set -eu

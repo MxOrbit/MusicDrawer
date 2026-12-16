@@ -1,5 +1,6 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail};
 use futures_util::FutureExt;
+use task_engine::{DependencyDecision, Requirement};
 
 use super::{Application, queue, root_key};
 use crate::domain::{
@@ -35,24 +36,24 @@ impl Application {
                     .context("workflow step disappeared")?
             };
             self.wake.notify_one();
-            if status.status == JobStatus::Interrupted {
-                let failure = status.failure.unwrap_or_else(|| FileError {
-                    stage: FileErrorStage::Verify,
-                    message:
-                        "The interrupted step has no evidence that permits a safe continuation."
-                            .into(),
-                });
-                return self
-                    .store
-                    .interrupt_job(&run.id, "workflow_step_interrupted", &failure)
-                    .await;
+            match Requirement::Completion.check(status.status.into()) {
+                DependencyDecision::Satisfied => {}
+                DependencyDecision::Blocked => {
+                    let failure = status.failure.unwrap_or_else(|| FileError {
+                        stage: FileErrorStage::Verify,
+                        message:
+                            "The interrupted step has no evidence that permits a safe continuation."
+                                .into(),
+                    });
+                    return self
+                        .store
+                        .interrupt_job(&run.id, "workflow_step_interrupted", &failure)
+                        .await;
+                }
+                DependencyDecision::Pending => {
+                    bail!("workflow step did not reach a durable result")
+                }
             }
-            // Operational errors retry the same step. Only a durable result can
-            // release its range and let the following step start.
-            ensure!(
-                status.status.is_terminal(),
-                "workflow step did not reach a durable result"
-            );
         }
     }
 
