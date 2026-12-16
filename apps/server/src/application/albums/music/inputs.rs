@@ -5,8 +5,11 @@ use futures_util::{FutureExt, StreamExt, stream};
 use tokio::task::spawn_blocking;
 
 use super::{
-    Evidence, Input, MusicRun, NamingMember, failures::Issue, groups,
-    selection::ranks_above_without_lyrics,
+    Evidence, Input, MusicRun, NamingMember, checkpoints,
+    failures::Issue,
+    groups,
+    selection::{Selections, published_selections, ranks_above_without_lyrics},
+    waiting::WaitingObservation,
 };
 use crate::{
     application::{
@@ -32,6 +35,7 @@ use crate::{
             FileIdentity,
             activity::{self, GuardResult},
         },
+        storage::ArchiveCheckpoint,
     },
 };
 
@@ -153,6 +157,7 @@ impl Application {
         let inputs = if let Some(TagSelection::Paths { paths: selected }) = &job.selection {
             paths.clone_from(selected);
             self.inspect_music_inputs(job, options, &paths, true)
+                .boxed()
                 .await?
         } else if capturing {
             let Some(batch) = self
@@ -187,14 +192,70 @@ impl Application {
             self.telemetry
                 .set_progress(&job.id, JobPhase::ComputingScope, Some(0), None);
             self.inspect_music_inputs(job, options, &paths, true)
+                .boxed()
                 .await?
         };
         let ignored = job.automation_ignore();
         paths.retain(|path| !ignored(path));
+        let mut selections = published_selections(self, job).await?;
         let mut inputs = inputs;
-        self.resolve_comparison_inputs(job, options, &paths, &mut inputs)
-            .boxed()
-            .await?;
+        let mut waiting_versions = self.saved_wait_versions(job).await?;
+        for (path, version) in &waiting_versions {
+            if let Some(input) = inputs.get(path)
+                && !self.wait_version_current(job, path, input, version).await?
+            {
+                inputs.remove(path);
+            }
+        }
+        if capturing {
+            let rows = evidence
+                .iter()
+                .map(|(path, proof)| Ok((path.clone(), serde_json::to_string(proof)?)))
+                .collect::<Result<Vec<_>>>()?;
+            self.store.save_music_evidence(&job.id, &rows).await?;
+            queue::check_cancelled()?;
+            self.store.seal_job_inputs(&job.id).await?;
+        }
+        let early = if waiting_versions.is_empty() && evidence.is_empty() {
+            self.early_archive_groups(job, options, &paths, &inputs, &selections)
+                .boxed()
+                .await?
+        } else {
+            Vec::new()
+        };
+        if !early.is_empty() {
+            self.telemetry.set_progress(
+                &job.id,
+                JobPhase::Executing,
+                Some(0),
+                Some(paths.len() as i64),
+            );
+            let done = self
+                .publish_ready_archive_groups(job, options, &early, &inputs, &known)
+                .boxed()
+                .await?;
+            paths.retain(|path| !done.contains(path));
+            inputs.retain(|path, _| !done.contains(path));
+            selections = published_selections(self, job).await?;
+            waiting_versions = self.saved_wait_versions(job).await?;
+        }
+        self.resolve_comparison_inputs(
+            job,
+            options,
+            &paths,
+            &mut inputs,
+            &selections,
+            &waiting_versions,
+        )
+        .boxed()
+        .await?;
+        for group in waiting_versions.values() {
+            for path in &group.members {
+                if inputs.contains_key(path) && self.store.has_input_item(&job.id, path).await? {
+                    inputs.remove(path);
+                }
+            }
+        }
         let mut hints = self.unsettled_releases(job, &paths, &inputs).await?;
         for (path, proof) in &evidence {
             queue::check_cancelled()?;
@@ -219,16 +280,8 @@ impl Application {
             hints,
             &self.telemetry,
         );
+        *run.selections.get_mut().unwrap() = selections;
         run.known = known;
-        run.save_evidence(self, job).await?;
-        if capturing {
-            queue::check_cancelled()?;
-            self.store.seal_job_inputs(&job.id).await?;
-        }
-        queue::check_cancelled()?;
-        self.telemetry
-            .set_progress(&job.id, JobPhase::PlanningArchive, Some(0), None);
-        run.freeze_selections(self, job).boxed().await?;
         queue::check_cancelled()?;
         // A recovered job may still replay deferred paths outside this input
         // batch, including a path whose primary result was already recorded.
@@ -238,16 +291,14 @@ impl Application {
             .await
             .is_ok_and(|pending| pending.is_none())
             .then(|| run.pending_count());
-        self.telemetry
-            .set_progress(&job.id, JobPhase::Executing, Some(0), total);
-        self.dispatch_paths(job, Some(&run), |sender| async move {
-            for path in paths {
-                if sender.send(path).await.is_err() {
-                    break;
-                }
-            }
-            Ok(())
+        if early.is_empty() {
+            self.telemetry
+                .set_progress(&job.id, JobPhase::Executing, Some(0), total);
+        }
+        self.dispatch_paths(job, Some(&run), |sender| {
+            run.feed_ready_groups(self, job, &paths, sender).boxed()
         })
+        .boxed()
         .await?;
         queue::check_cancelled()?;
         self.telemetry
@@ -256,30 +307,59 @@ impl Application {
         Ok(())
     }
 
+    async fn publish_ready_archive_groups(
+        &self,
+        job: &Job,
+        options: &MusicArchiveOptions,
+        paths: &[String],
+        inputs: &BTreeMap<String, Arc<Input>>,
+        known: &super::scope::Known,
+    ) -> Result<std::collections::BTreeSet<String>> {
+        let inputs = paths
+            .iter()
+            .filter_map(|path| Some((path.clone(), inputs.get(path)?.clone())))
+            .collect();
+        let mut run = MusicRun::new(
+            inputs,
+            paths,
+            job,
+            options,
+            BTreeMap::new(),
+            BTreeMap::new(),
+            &self.telemetry,
+        );
+        run.known = known.clone();
+        self.dispatch_path_batch(job, Some(&run), false, |sender| {
+            run.feed_ready_groups(self, job, paths, sender).boxed()
+        })
+        .boxed()
+        .await?;
+        let state = run.state.lock().unwrap();
+        Ok(paths
+            .iter()
+            .filter(|path| !state.pending.contains(*path))
+            .cloned()
+            .collect())
+    }
+
     async fn resolve_comparison_inputs(
         &self,
         job: &Job,
         options: &MusicArchiveOptions,
         paths: &[String],
         inputs: &mut BTreeMap<String, Arc<Input>>,
+        selections: &Selections,
+        waiting_versions: &BTreeMap<String, WaitingObservation>,
     ) -> Result<()> {
         if [MusicBranch::Album, MusicBranch::Track]
             .into_iter()
             .all(|branch| !compares_copies(options, branch))
-            || !self.store.archive_selections(&job.id).await?.is_empty()
         {
             return Ok(());
         }
-        let mut pending = Vec::new();
-        for path in paths.iter().filter(|path| !inputs.contains_key(*path)) {
-            if self.source_path_owned(job, path).await?
-                && !self.store.has_input_item(&job.id, path).await?
-                && self.store.file_intent(&job.id, path).await?.is_none()
-                && (job.origin.is_none() || !self.store.deferred_file(&job.id, path).await?)
-            {
-                pending.push(path.clone());
-            }
-        }
+        let mut pending = self
+            .unresolved_comparisons(job, paths, inputs, selections)
+            .await?;
         let start = std::time::Instant::now();
         let timeout = self.queue.file_busy_timeout;
         let mut unreadable = BTreeMap::new();
@@ -293,6 +373,9 @@ impl Application {
                 let resolved = match self.resolve_job_path(job, &path).await {
                     Ok(Ok(resolved)) => resolved,
                     Ok(Err(issue)) => {
+                        if let Some(observation) = waiting_versions.get(&path) {
+                            self.block_waiting_peers(job, &path, observation).await?;
+                        }
                         let item = crate::application::changed_input_with(path.clone(), issue);
                         self.put_input_item(&job.id, &path, item).await?;
                         continue;
@@ -313,10 +396,23 @@ impl Application {
                     .await
                 {
                     Ok(Ok(input)) => {
+                        if let Some(version) = waiting_versions.get(&path)
+                            && !self
+                                .wait_version_current(job, &path, &input, version)
+                                .await?
+                        {
+                            continue;
+                        }
                         inputs.insert(path, Arc::new(input));
                     }
                     Ok(Err(failure)) => {
-                        unreadable.insert(path, failure);
+                        if let Some(observation) = waiting_versions.get(&path) {
+                            self.block_waiting_peers(job, &path, observation).await?;
+                            self.record_archive_read_failure(job, &path, failure)
+                                .await?;
+                        } else {
+                            unreadable.insert(path, failure);
+                        }
                     }
                     Err(error) if error.is::<Deferred>() => retry.push(path),
                     Err(error) => return Err(error),
@@ -335,6 +431,11 @@ impl Application {
         }
         if unreadable.is_empty() && timed_out.is_empty() {
             return Ok(());
+        }
+        for path in &timed_out {
+            if let Some(observation) = waiting_versions.get(path) {
+                self.block_waiting_peers(job, path, observation).await?;
+            }
         }
 
         let assignments = groups::group(inputs, &job.directory, options);
@@ -398,7 +499,11 @@ impl Application {
                 .chain(
                     timed_out
                         .iter()
-                        .filter(|name| (slot.is_some() || unify) && possible(name))
+                        .filter(|name| {
+                            !waiting_versions.contains_key(*name)
+                                && (slot.is_some() || unify)
+                                && possible(name)
+                        })
                         .cloned(),
                 )
                 .collect::<Vec<_>>();
@@ -587,50 +692,149 @@ impl Application {
         report_progress: bool,
     ) -> Result<BTreeMap<String, Arc<Input>>> {
         let mut inputs = BTreeMap::new();
-        let mut pending = stream::iter(paths.iter().cloned())
-            .map(|original| async move {
-                let _permit = self.queue.active_slot().await?;
-                if self.store.has_input_item(&job.id, &original).await?
-                    || self.store.file_intent(&job.id, &original).await?.is_some()
-                    || (job.origin.is_some()
-                        && self.store.deferred_file(&job.id, &original).await?)
-                    || !self.source_path_owned(job, &original).await?
-                {
-                    return Ok(None);
-                }
-                let resolved = match self.resolve_job_path(job, &original).await {
-                    Ok(Ok(resolved)) => resolved,
-                    Ok(Err(_)) => return Ok(None),
-                    Err(e) if e.is::<Deferred>() => return Ok(None),
-                    Err(e) => return Err(e),
-                };
-                let result = self
-                    .read_music_input(
-                        job,
-                        options,
-                        &original,
-                        resolved.path,
-                        resolved.identity,
-                        false,
+        let mut paths = paths.iter().map(String::as_str).collect::<Vec<_>>();
+        paths.sort_unstable();
+        paths.dedup();
+        let mut saved = BTreeMap::<String, ArchiveCheckpoint>::new();
+        let mut cursor = None;
+        let mut exhausted = false;
+        for page in paths.chunks(checkpoints::PAGE) {
+            queue::check_cancelled()?;
+            while !exhausted && cursor.as_deref() < page.last().copied() {
+                let rows = self
+                    .store
+                    .archive_checkpoint_page(
+                        &job.id,
+                        checkpoints::INPUT,
+                        cursor.as_deref(),
+                        checkpoints::PAGE as i64,
                     )
-                    .await;
-                match result {
-                    Ok(Some(input)) => Ok(Some((original, Arc::new(input)))),
-                    Ok(None) => Ok(None),
-                    Err(e) if e.is::<Deferred>() => Ok(None),
-                    Err(e) => Err(e),
+                    .await?;
+                cursor = rows.last().map(|row| row.key.clone());
+                exhausted = rows.len() < checkpoints::PAGE;
+                saved.extend(
+                    rows.into_iter()
+                        .filter(|row| row.key.as_str() >= page[0])
+                        .map(|row| (row.key.clone(), row)),
+                );
+            }
+            let batch = page
+                .iter()
+                .map(|&original| (original.to_owned(), saved.remove(original)))
+                .collect::<Vec<_>>();
+            let mut pending = stream::iter(batch)
+                .map(|(original, checkpoint): (String, _)| async move {
+                    let result = self
+                        .inspect_music_path(job, options, &original, checkpoint)
+                        .boxed()
+                        .await;
+                    (original, result)
+                })
+                .buffer_unordered(queue::ACTIVE_FILES);
+            let mut writes = Vec::new();
+            while let Some((original, entry)) = queue::interruptible(pending.next()).await? {
+                match entry {
+                    Ok(Some((input, checkpoint))) => {
+                        inputs.insert(original, Arc::new(input));
+                        writes.extend(checkpoint);
+                    }
+                    Ok(None) => {}
+                    Err(error) if error.is::<Deferred>() => {}
+                    Err(error) => return Err(error),
                 }
-            })
-            .buffer_unordered(queue::ACTIVE_FILES);
-        while let Some(entry) = queue::interruptible(pending.next()).await? {
-            if let Some((path, input)) = entry? {
-                inputs.insert(path, input);
+                if report_progress {
+                    self.telemetry.advance_progress(&job.id, 1);
+                }
             }
-            if report_progress {
-                self.telemetry.advance_progress(&job.id, 1);
-            }
+            self.store
+                .save_archive_checkpoint_page(&job.id, checkpoints::INPUT, &writes)
+                .await?;
+            saved.retain(|path, _| path.as_str() > page[page.len() - 1]);
         }
         Ok(inputs)
+    }
+
+    async fn inspect_music_path(
+        &self,
+        job: &Job,
+        options: &MusicArchiveOptions,
+        original: &str,
+        checkpoint: Option<ArchiveCheckpoint>,
+    ) -> Result<Option<(Input, Option<ArchiveCheckpoint>)>> {
+        let _permit = self.queue.active_slot().await?;
+        if self.store.has_input_item(&job.id, original).await?
+            || self.store.file_intent(&job.id, original).await?.is_some()
+            || (job.origin.is_some() && self.store.deferred_file(&job.id, original).await?)
+            || !self.source_path_owned(job, original).await?
+        {
+            return Ok(None);
+        }
+        let Ok(resolved) = self.resolve_job_path(job, original).await? else {
+            return Ok(None);
+        };
+        let root = self.root.clone();
+        let path = resolved.path.clone();
+        let expected = resolved.identity.clone();
+        let ignored = job.output_ignore();
+        let version =
+            spawn_blocking(move || checkpoints::version(&root, &path, &expected, &ignored))
+                .await?
+                .ok();
+        if let Some(checkpoint) = checkpoint
+            && version.as_ref() == Some(&checkpoint.version)
+        {
+            let input = checkpoints::ObservedInput::decode(&checkpoint.payload)?;
+            if input.member.path == resolved.path && input.member.identity == resolved.identity {
+                tracing::trace!(job=%job.id, path=original, "reused archive input");
+                // Registration can change as another edition is published.
+                let member = input.member;
+                let input = self
+                    .describe_music_input(
+                        options,
+                        member.path,
+                        member.identity,
+                        member.media,
+                        member.observed,
+                        member.file_id,
+                    )
+                    .await?;
+                return Ok(Some((input, None)));
+            }
+        }
+        tracing::trace!(job=%job.id, path=original, "reading archive input");
+        let Some(input) = self
+            .read_music_input(
+                job,
+                options,
+                original,
+                resolved.path,
+                resolved.identity,
+                false,
+            )
+            .await?
+        else {
+            return Ok(None);
+        };
+        let checkpoint = if let Some(version) = version {
+            let root = self.root.clone();
+            let observed = input.clone();
+            let ignored = job.output_ignore();
+            let after =
+                spawn_blocking(move || checkpoints::input_version(&root, &observed, &ignored))
+                    .await?;
+            if after.as_ref().ok() == Some(&version) {
+                Some(ArchiveCheckpoint {
+                    key: original.to_owned(),
+                    version,
+                    payload: checkpoints::ObservedInput::encode(input.clone())?,
+                })
+            } else {
+                return Err(Deferred::busy_path(&input.member.path));
+            }
+        } else {
+            None
+        };
+        Ok(Some((input, checkpoint)))
     }
 
     pub(super) async fn read_music_input(

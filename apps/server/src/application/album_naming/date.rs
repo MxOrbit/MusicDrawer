@@ -201,7 +201,7 @@ impl Application {
                 });
             let query = self.providers.lookup_scope(
                 rule.prefer_cache,
-                self.providers.album_info(
+                Box::pin(self.providers.album_info(
                     catalog,
                     AlbumQuery {
                         title: album.title,
@@ -217,7 +217,7 @@ impl Application {
                             rule.match_mode
                         },
                     },
-                ),
+                )),
             );
             let (response, usage) = queue::interruptible(Box::pin(query)).await?;
             let mut source = SourceLookup {

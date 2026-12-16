@@ -536,6 +536,20 @@ impl Application {
         F: Future<Output = Result<()>> + Send,
         Feed: FnOnce(mpsc::Sender<String>) -> F,
     {
+        self.dispatch_path_batch(job, archive, true, feed).await
+    }
+
+    pub(super) async fn dispatch_path_batch<F, Feed>(
+        &self,
+        job: &Job,
+        archive: Option<&MusicRun>,
+        drain_deferred: bool,
+        feed: Feed,
+    ) -> Result<()>
+    where
+        F: Future<Output = Result<()>> + Send,
+        Feed: FnOnce(mpsc::Sender<String>) -> F,
+    {
         let (sender, receiver) = mpsc::channel(64);
         let (abort, signal) = watch::channel(false);
         let (waiting, pressure) = watch::channel(0);
@@ -547,16 +561,19 @@ impl Application {
             result
         };
         let (produced, processed) = tokio::join!(
-            produce,
+            DISPATCH_ABORT.scope(signal.clone(), produce),
             DISPATCH_ABORT.scope(
                 signal,
                 telemetry::INTERVAL_WAITS.scope(
                     waiting,
-                    self.finish_files(job, receiver, &abort, pressure, archive),
+                    self.finish_files(job, receiver, &abort, pressure, archive, drain_deferred),
                 )
             )
         );
-        produced.and(processed)
+        match (produced, processed) {
+            (Err(cancelled), Err(error)) if cancelled.is::<Cancelled>() => Err(error),
+            (produced, processed) => produced.and(processed),
+        }
     }
 
     async fn work_file(
@@ -619,7 +636,7 @@ impl Application {
         match result {
             Ok(()) => {
                 if let Some(run) = archive {
-                    run.finish(&path);
+                    Box::pin(self.complete_archive_path(job, run, &path)).await?;
                 }
                 self.activity.forget_path(&job.id, &path, false);
                 track.finish().await?;
@@ -632,10 +649,23 @@ impl Application {
                 if let Some(run) = archive
                     && self.store.has_input_item(&job.id, &path).await?
                 {
-                    run.finish(&path);
+                    Box::pin(self.complete_archive_path(job, run, &path)).await?;
                 }
             }
             Err(e) => return Err(e),
+        }
+        Ok(())
+    }
+
+    async fn complete_archive_path(&self, job: &Job, run: &MusicRun, path: &str) -> Result<()> {
+        run.finish(path);
+        if run.has_sidecar_dependency(path)
+            && self.store.file_intent(&job.id, path).await?.is_none()
+            && let Some(paths) = run.confirm_publication_path(path)
+        {
+            // The attachment operation admits its own file reads.
+            telemetry::DispatchSlot::release_current();
+            Box::pin(self.finish_ready_archive_sidecars(job, &paths)).await?;
         }
         Ok(())
     }
@@ -713,6 +743,7 @@ impl Application {
         abort: &watch::Sender<bool>,
         mut interval_waits: watch::Receiver<usize>,
         archive: Option<&MusicRun>,
+        drain_deferred: bool,
     ) -> Result<()> {
         const RETRY_PAGE: u32 = 128;
         let parallel = matches!(
@@ -761,8 +792,11 @@ impl Application {
             }
             let input_drained =
                 !input_open && next.is_none() && retries.is_empty() && error.is_none();
+            if input_drained && !drain_deferred && running.is_empty() {
+                break;
+            }
             let retry_delayed = retry_poll > Instant::now();
-            let check_retries = input_drained && !retry_on_progress;
+            let check_retries = drain_deferred && input_drained && !retry_on_progress;
             let report_pause = |pause: &mut Option<_>, workers_pending: bool| {
                 let waiting_for_deferred = deferred_wait && retry_poll > Instant::now();
                 let paused = input_drained

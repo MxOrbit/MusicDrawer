@@ -402,59 +402,14 @@ impl Application {
             else {
                 continue;
             };
-            let mut snapshot: Snapshot = serde_json::from_str(&payload)?;
+            let snapshot: Snapshot = serde_json::from_str(&payload)?;
             if snapshot.files.is_empty() && snapshot.notices.is_empty() {
                 continue;
             }
             let departures = moves.get(&directory);
-            let excluded_audio = snapshot.separate_excluded_audio(job);
-            let mut work = Work {
-                job: job.id.clone(),
-                owners: members
-                    .iter()
-                    .map(|receipt| receipt.member.original.clone())
-                    .collect(),
-                source: directory,
-                target,
-                anchor: anchor.to_owned(),
-                policy: AttachmentPolicy::KeepAll,
-                update_cue: update_cue(job),
-                paths: members
-                    .iter()
-                    .map(|receipt| (receipt.member.source.clone(), receipt.member.target.clone()))
-                    .collect(),
-                proofs: snapshot.audio,
-                excluded_audio,
-                files: snapshot.files,
-                notices: snapshot.notices,
-                cleanup: None,
-                source_directory: snapshot.source_directory,
-                target_directory: Some(members[0].destination.clone()),
-                music: None,
-                sheet_scope: None,
-                output: None,
-                contribution: None,
-            };
-            // A physical move in this source folder belongs to the other rule.
-            // It still makes shared attachments ambiguous if it preceded capture.
-            if let Some(departures) = departures {
-                work.proofs.retain(|(path, identity)| {
-                    work.paths.contains_key(path)
-                        || departures
-                            .get(path)
-                            .is_none_or(|movement| movement.identity != *identity)
-                });
-            }
-            if let Some(mut inputs) = snapshot.music {
-                inputs.folder = members[0].folder.clone().map(Box::new);
-                let root = self.root.clone();
-                let mixed = departures.is_some();
-                work = spawn_blocking(move || {
-                    work.plan_protected(&root, inputs, rule, members, mixed);
-                    work
-                })
+            let work = self
+                .plan_output_sidecars(job, directory, target, members, snapshot, departures)
                 .await?;
-            }
             if work.files.is_empty() {
                 self.report_output_notices(job, &work).await?;
                 continue;
@@ -466,6 +421,265 @@ impl Application {
             result?;
         }
         Ok(())
+    }
+
+    async fn plan_output_sidecars(
+        &self,
+        job: &Job,
+        directory: String,
+        target: String,
+        members: Vec<Confirmation>,
+        mut snapshot: Snapshot,
+        departures: Option<&BTreeMap<String, Movement>>,
+    ) -> Result<Work> {
+        let rule = members[0].policy;
+        let anchor = &members[0].anchor;
+        let excluded_audio = snapshot.separate_excluded_audio(job);
+        let mut work = Work {
+            job: job.id.clone(),
+            owners: members
+                .iter()
+                .map(|receipt| receipt.member.original.clone())
+                .collect(),
+            source: directory,
+            target,
+            anchor: anchor.to_owned(),
+            policy: AttachmentPolicy::KeepAll,
+            update_cue: update_cue(job),
+            paths: members
+                .iter()
+                .map(|receipt| (receipt.member.source.clone(), receipt.member.target.clone()))
+                .collect(),
+            proofs: snapshot.audio,
+            excluded_audio,
+            files: snapshot.files,
+            notices: snapshot.notices,
+            cleanup: None,
+            source_directory: snapshot.source_directory,
+            target_directory: Some(members[0].destination.clone()),
+            music: None,
+            sheet_scope: None,
+            output: None,
+            contribution: None,
+        };
+        // A physical move in this source folder belongs to the other rule.
+        // It still makes shared attachments ambiguous if it preceded capture.
+        if let Some(departures) = departures {
+            work.proofs.retain(|(path, identity)| {
+                work.paths.contains_key(path)
+                    || departures
+                        .get(path)
+                        .is_none_or(|movement| movement.identity != *identity)
+            });
+        }
+        if let Some(mut inputs) = snapshot.music {
+            inputs.folder = members[0].folder.clone().map(Box::new);
+            let root = self.root.clone();
+            let mixed = departures.is_some();
+            work = spawn_blocking(move || {
+                work.plan_protected(&root, inputs, rule, members, mixed);
+                work
+            })
+            .await?;
+        }
+        Ok(work)
+    }
+
+    pub(super) async fn finish_ready_output_sidecars(
+        &self,
+        job: &Job,
+        originals: &[String],
+    ) -> Result<()> {
+        let Some(options) = &job.archive_music else {
+            return Ok(());
+        };
+        if options
+            .albums
+            .as_ref()
+            .is_none_or(|rule| rule.output == ArchiveOutput::Move)
+            && options
+                .tracks
+                .as_ref()
+                .is_none_or(|rule| rule.output == ArchiveOutput::Move)
+        {
+            return Ok(());
+        }
+        let may_move = options
+            .albums
+            .as_ref()
+            .is_some_and(|rule| rule.output == ArchiveOutput::Move)
+            || options
+                .tracks
+                .as_ref()
+                .is_some_and(|rule| rule.output == ArchiveOutput::Move);
+        let mut groups = BTreeMap::<String, BTreeMap<String, Vec<Confirmation>>>::new();
+        for original in originals {
+            check_cancelled()?;
+            for receipt in self.completed_sidecar_outputs(job, original).await? {
+                groups
+                    .entry(receipt.directory.clone())
+                    .or_default()
+                    .entry(receipt.destination.path().to_owned())
+                    .or_default()
+                    .push(receipt);
+            }
+        }
+        let active = FuturesUnordered::new();
+        for (directory, targets) in groups {
+            active.push(Box::pin(async move {
+                // Alternate outputs from the same source share its reservation.
+                for (target, members) in targets {
+                    if let Some((work, saved)) = Box::pin(self.prepare_ready_output_sidecars(
+                        job,
+                        directory.clone(),
+                        target,
+                        members,
+                        may_move,
+                    ))
+                    .await?
+                    {
+                        Box::pin(self.process_track_sidecars(job, work, Some(saved))).await?;
+                    }
+                }
+                Ok::<(), anyhow::Error>(())
+            }));
+        }
+        active
+            .fold(Ok(()), |result, next| std::future::ready(result.and(next)))
+            .await
+    }
+
+    async fn completed_sidecar_outputs(
+        &self,
+        job: &Job,
+        original: &str,
+    ) -> Result<Vec<Confirmation>> {
+        let mut receipts = Vec::new();
+        for target in self
+            .store
+            .completed_sidecar_output_paths(&job.id, original)
+            .await?
+        {
+            let key = format!("{CONFIRMED}{target}");
+            let Some((payload, None)) = self.store.job_sidecars(&job.id, &key).await? else {
+                continue;
+            };
+            let receipt: Confirmation = serde_json::from_str(&payload)?;
+            if receipt.member.original == original && receipt.member.target == target {
+                receipts.push(receipt);
+            }
+        }
+        Ok(receipts)
+    }
+
+    async fn prepare_ready_output_sidecars(
+        &self,
+        job: &Job,
+        directory: String,
+        target: String,
+        mut members: Vec<Confirmation>,
+        may_move: bool,
+    ) -> Result<Option<(Work, String)>> {
+        let _guard = self.mutation.lock().await;
+        check_cancelled()?;
+        let rule = members[0].policy;
+        let anchor = members[0].anchor.clone();
+        let branch = rule.sidecars.context("Missing attachment owner")?;
+        if !permits_output(job, rule, &anchor)
+            || !contains_path(&anchor, &target)
+            || job.output_ignored(&target)
+            || !self
+                .source_archive_directory_allowed(job, &directory)
+                .await?
+            || self
+                .store
+                .album_work(self.inventory_root_key()?, OUTPUTS, &directory, &target)
+                .await?
+                .is_some()
+        {
+            return Ok(None);
+        }
+        let Some((payload, _)) = self
+            .store
+            .job_sidecars(&job.id, &output_key(branch, &directory))
+            .await?
+        else {
+            return Ok(None);
+        };
+        let snapshot: Snapshot = serde_json::from_str(&payload)?;
+        if snapshot.music.is_none() || snapshot.files.is_empty() {
+            return Ok(None);
+        }
+        // Close the original source set. A preceding attempt can already
+        // have confirmed some members that are absent from this partition.
+        let mut confirmed = members
+            .iter()
+            .map(|receipt| receipt.member.source.clone())
+            .collect::<BTreeSet<_>>();
+        for (path, _) in &snapshot.audio {
+            if snapshot.requested(path) && !confirmed.contains(path) {
+                let Some(receipt) = self
+                    .completed_sidecar_outputs(job, path)
+                    .await?
+                    .into_iter()
+                    .find(|receipt| {
+                        receipt.member.source == *path
+                            && receipt.directory == directory
+                            && receipt.destination.path() == target
+                    })
+                else {
+                    return Ok(None);
+                };
+                confirmed.insert(receipt.member.source.clone());
+                members.push(receipt);
+            }
+        }
+        if members.iter().any(|receipt| {
+            receipt.directory != directory
+                || receipt.policy != rule
+                || receipt.anchor != anchor
+                || receipt.destination.path() != target
+                || !snapshot.requested(&receipt.member.source)
+        }) || snapshot
+            .audio
+            .iter()
+            .any(|(path, _)| snapshot.requested(path) && !confirmed.contains(path))
+        {
+            return Ok(None);
+        }
+        let mut departures = BTreeMap::new();
+        if may_move {
+            // A source may already have departed before this output captured
+            // its snapshot. Its move still makes the shared files ambiguous.
+            let Some(moves) = self
+                .store
+                .settled_sidecar_departures(&job.id, &directory)
+                .await?
+            else {
+                return Ok(None);
+            };
+            for movement in moves {
+                if self.captured_directory(job, &movement.source).await? == directory {
+                    departures.insert(
+                        movement.source,
+                        Movement {
+                            original: movement.original,
+                            target: movement.target,
+                            identity: movement.identity,
+                        },
+                    );
+                }
+            }
+        }
+        let departures = (!departures.is_empty()).then_some(&departures);
+        let work = self
+            .plan_output_sidecars(job, directory, target, members, snapshot, departures)
+            .await?;
+        if work.files.is_empty() {
+            return Ok(None);
+        }
+        let saved = self.save_track_sidecars(job, &work, None).await?;
+        Ok(Some((work, saved)))
     }
 
     async fn report_output_notices(&self, job: &Job, work: &Work) -> Result<()> {

@@ -501,6 +501,8 @@ impl Application {
         frozen: &GroupSource,
         receipt: &PublishedPrimary,
     ) -> Result<()> {
+        self.record_album_naming_publication(job, item, source, frozen, receipt)
+            .await?;
         let Some(options) = job
             .archive_music
             .as_ref()

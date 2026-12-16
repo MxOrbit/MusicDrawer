@@ -52,6 +52,8 @@ macro_rules! with_fixture {
     };
 }
 
+#[path = "storage/archive_checkpoints.rs"]
+mod archive_checkpoints;
 #[path = "storage/archive_scope.rs"]
 mod archive_scope;
 mod automation {
@@ -3948,6 +3950,7 @@ async fn storage_contract() -> Result<()> {
         None => Fixture::Sqlite(SqliteConnection::connect(url).await?),
     };
     let store = initialization_contract(url, &mut fixture).await?;
+    archive_checkpoints::contract(&mut fixture).await?;
     archive_output_contract(url, &store).await?;
     source_cache::contract(url, &store, &mut fixture).await?;
     // The two retired files from the cache contract have no history. Their

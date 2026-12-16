@@ -1,3 +1,4 @@
+mod checkpoints;
 pub(super) mod content;
 mod dependencies;
 pub(super) mod disposition;
@@ -6,15 +7,20 @@ mod groups;
 mod inputs;
 mod occupants;
 mod peers;
+mod pipeline;
 mod plan;
 mod progress;
 mod scope;
 mod selection;
 mod strict;
+mod waiting;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -45,7 +51,10 @@ pub(in crate::application) struct MusicRun {
     known: scope::Known,
     state: Arc<Mutex<State>>,
     evidence: BTreeMap<String, Evidence>,
-    selections: selection::Selections,
+    selections: Mutex<selection::Selections>,
+    selection_planned: AtomicBool,
+    sidecar_dependencies: Mutex<SidecarDependencies>,
+    track_sidecars: bool,
     telemetry: Telemetry,
     job_id: String,
 }
@@ -97,7 +106,19 @@ struct State {
     graph: dependencies::Dependencies,
 }
 
-#[derive(Clone)]
+#[derive(Default)]
+struct SidecarDependencies {
+    by_path: HashMap<String, usize>,
+    groups: HashMap<usize, SidecarGroup>,
+    next: usize,
+}
+
+struct SidecarGroup {
+    paths: Vec<String>,
+    remaining: usize,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 struct Input {
     member: NamingMember,
     branch: Option<MusicBranch>,
@@ -376,7 +397,13 @@ impl MusicRun {
             state: Arc::new(Mutex::new(state)),
             known: scope::Known::default(),
             evidence,
-            selections: selection::Selections::default(),
+            selections: Mutex::new(selection::Selections::default()),
+            selection_planned: AtomicBool::new(false),
+            sidecar_dependencies: Mutex::default(),
+            track_sidecars: options
+                .tracks
+                .as_ref()
+                .is_some_and(|rule| rule.primary_output().sidecars.is_some()),
             telemetry: telemetry.clone(),
             job_id: job.id.clone(),
         }
@@ -386,13 +413,57 @@ impl MusicRun {
         self.state.lock().unwrap().pending.len() as i64
     }
 
-    async fn save_evidence(&self, app: &Application, job: &Job) -> Result<()> {
-        let rows = self
-            .evidence
-            .iter()
-            .map(|(path, proof)| Ok((path.clone(), serde_json::to_string(proof)?)))
-            .collect::<Result<Vec<_>>>()?;
-        app.store.save_music_evidence(&job.id, &rows).await
+    fn register_publication_partition(&self, paths: &[String]) {
+        let has_sidecars = {
+            let state = self.state.lock().unwrap();
+            paths.iter().any(|path| {
+                state.inputs.get(path).is_some_and(|input| {
+                    input.branch == Some(MusicBranch::Album)
+                        || self.track_sidecars && input.branch == Some(MusicBranch::Track)
+                })
+            })
+        };
+        if !has_sidecars {
+            return;
+        }
+        let mut dependencies = self.sidecar_dependencies.lock().unwrap();
+        let group = dependencies.next;
+        dependencies.next += 1;
+        dependencies
+            .by_path
+            .extend(paths.iter().cloned().map(|path| (path, group)));
+        dependencies.groups.insert(
+            group,
+            SidecarGroup {
+                paths: paths.to_vec(),
+                remaining: paths.len(),
+            },
+        );
+    }
+
+    pub(in crate::application) fn has_sidecar_dependency(&self, original: &str) -> bool {
+        self.sidecar_dependencies
+            .lock()
+            .unwrap()
+            .by_path
+            .contains_key(original)
+    }
+
+    pub(in crate::application) fn confirm_publication_path(
+        &self,
+        original: &str,
+    ) -> Option<Vec<String>> {
+        let mut dependencies = self.sidecar_dependencies.lock().unwrap();
+        let group = dependencies.by_path.remove(original)?;
+        let pending = dependencies
+            .groups
+            .get_mut(&group)
+            .expect("registered publication partition");
+        pending.remaining -= 1;
+        if pending.remaining == 0 {
+            return dependencies.groups.remove(&group).map(|group| group.paths);
+        }
+        None
     }
 
     pub(in crate::application) fn finish(&self, original: &str) {
@@ -432,6 +503,12 @@ impl MusicRun {
             if observed.as_ref().ok() == Some(&saved.member.observed) {
                 return Ok(Some(saved));
             }
+        }
+        // Re-reading a changed route can widen its possible destinations.
+        // Wait for the other sealed groups to finish planning before a
+        // changed input starts a new route.
+        if !self.selection_planned.load(Ordering::Acquire) {
+            return Err(wait());
         }
         let options = job
             .archive_music
@@ -501,7 +578,7 @@ impl MusicRun {
         };
         queue::check_cancelled()?;
         let member = &input.member;
-        if let Some(issue) = self.selections.issue(&original) {
+        if let Some(issue) = self.selection_issue(&original) {
             return app
                 .put_observed_item(
                     &job.id,
@@ -537,7 +614,7 @@ impl MusicRun {
             }
         }
         let invalid = self.selection_current(app, job, &original).await?;
-        if !self.selections.matches_winner(&original, &input) || !invalid.is_empty() {
+        if !self.selection_matches_winner(&original, &input) || !invalid.is_empty() {
             let mut item = if !invalid.is_empty() && !invalid.contains(&member.path) {
                 failures::Issue::blocked(invalid).item(member.path.clone())
             } else {
@@ -546,8 +623,10 @@ impl MusicRun {
                     "A candidate changed after comparison".into(),
                 )
             };
-            let mut report = Report::default();
-            report.selection = self.selections.report(&original);
+            let report = Report {
+                selection: self.selection_report(&original),
+                ..Default::default()
+            };
             report.annotate(&mut item);
             return app
                 .put_observed_item(&job.id, &original, input.member.file_id.as_deref(), item)
@@ -572,9 +651,11 @@ impl MusicRun {
             }),
             _ => None,
         };
-        let mut report = Report::default();
-        report.selection = self.selections.report(&original);
-        report.content = self.selections.content(&original);
+        let mut report = Report {
+            selection: self.selection_report(&original),
+            content: self.selection_content(&original),
+            ..Default::default()
+        };
         if let Some(Assignment::Album(edition)) = &assignment {
             let current = matches!(
                 self.state.lock().unwrap().assignments.get(&original),
@@ -644,7 +725,7 @@ impl MusicRun {
                         state: self.state.clone(),
                         original: original.clone(),
                         edition,
-                        cohort: self.selections.stamps(&original),
+                        cohort: self.selection_stamps(&original),
                     }),
                     disposition,
                 };

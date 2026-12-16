@@ -2,6 +2,7 @@ mod contributions;
 mod handover;
 mod music;
 mod outputs;
+mod ready;
 
 pub(in crate::application) use contributions::ContributionPeer;
 

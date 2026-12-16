@@ -8,7 +8,7 @@ use anyhow::Result;
 use tokio::task::spawn_blocking;
 
 use super::{
-    Application, Evidence, Input, ItemStatus, Job, JobItem, failures::Issue,
+    Application, Evidence, Input, ItemStatus, Job, JobItem, checkpoints, failures::Issue,
     inputs::compares_copies, progress, queue, strict,
 };
 use crate::{
@@ -24,14 +24,16 @@ use crate::{
     infrastructure::{
         discovery::{self, ScanPath, ScanRoot},
         filesystem::activity::{self, GuardResult},
-        storage::ArchiveScopeTarget,
+        storage::{ArchiveCheckpoint, ArchiveScopeTarget},
     },
 };
 
 type Inputs = BTreeMap<String, Arc<Input>>;
 type Frozen = (String, String, Option<String>);
+const ENUMERATION: &str = "enumeration";
+const SEAL: &str = "enumeration_seal";
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Known {
     pub(super) targets: BTreeMap<String, String>,
 }
@@ -215,13 +217,8 @@ impl Application {
         let mut known = Known::collect(&rows);
         let mut sources = Vec::new();
         let mut targets = Vec::new();
-        let entries = if options.mode == ArchiveMode::Database {
-            self.archive_database_changes(job, options, &rows).await?
-        } else {
-            let Some(entries) = self.archive_walk(job, options).await? else {
-                return Ok(None);
-            };
-            entries
+        let Some(entries) = self.archive_entries(job, options, &rows).await? else {
+            return Ok(None);
         };
         self.telemetry
             .set_progress(&job.id, JobPhase::ComputingScope, Some(0), None);
@@ -240,9 +237,8 @@ impl Application {
                 targets.push(entry);
             }
         }
-        let (mut paths, mut inputs) = self
-            .freeze_music_batch(job, options, &sources, true)
-            .await?;
+        let (mut paths, mut inputs) =
+            Box::pin(self.freeze_music_batch(job, options, &sources, true)).await?;
         if options.mode == ArchiveMode::Scan {
             let mut mapped = BTreeMap::<String, Vec<_>>::new();
             for row in &rows {
@@ -363,9 +359,8 @@ impl Application {
                 selected.extend(candidates.keys().cloned());
             }
             targets.retain(|entry| selected.contains(&entry.0));
-            let (extra, extra_inputs) = self
-                .freeze_music_batch(job, options, &targets, false)
-                .await?;
+            let (extra, extra_inputs) =
+                Box::pin(self.freeze_music_batch(job, options, &targets, false)).await?;
             paths.extend(extra);
             inputs.extend(extra_inputs);
         }
@@ -389,20 +384,102 @@ impl Application {
             self.store.freeze_manual_inputs(&job.id, root, page).await?;
         }
         let paths: Vec<_> = entries.iter().map(|entry| entry.0.clone()).collect();
-        let inputs = self
-            .inspect_music_inputs(job, options, &paths, report_progress)
-            .await?;
+        let inputs =
+            Box::pin(self.inspect_music_inputs(job, options, &paths, report_progress)).await?;
         Ok((paths, inputs))
+    }
+
+    async fn archive_entries(
+        &self,
+        job: &Job,
+        options: &MusicArchiveOptions,
+        mappings: &[ArchiveScopeTarget],
+    ) -> Result<Option<Vec<Frozen>>> {
+        let mut entries = BTreeMap::new();
+        let mut after = None;
+        loop {
+            queue::check_cancelled()?;
+            let page = self
+                .store
+                .archive_checkpoint_page(
+                    &job.id,
+                    ENUMERATION,
+                    after.as_deref(),
+                    checkpoints::PAGE as i64,
+                )
+                .await?;
+            let Some(last) = page.last() else { break };
+            after = Some(last.key.clone());
+            for row in page {
+                let entry: Frozen = serde_json::from_str(&row.payload)?;
+                entries.insert(row.key, entry);
+            }
+        }
+        if self
+            .store
+            .archive_checkpoint(&job.id, SEAL, "scope")
+            .await?
+            .is_none()
+        {
+            self.telemetry.set_progress(
+                &job.id,
+                JobPhase::Enumerating,
+                Some(entries.len() as i64),
+                None,
+            );
+            if options.mode == ArchiveMode::Database {
+                self.archive_database_changes(job, options, mappings, &mut entries)
+                    .await?;
+            } else if !self.archive_walk(job, options, &mut entries).await? {
+                return Ok(None);
+            }
+            queue::check_cancelled()?;
+            self.store
+                .save_archive_checkpoint_page(
+                    &job.id,
+                    SEAL,
+                    &[ArchiveCheckpoint {
+                        key: "scope".into(),
+                        version: "sealed".into(),
+                        payload: String::new(),
+                    }],
+                )
+                .await?;
+        }
+        Ok(Some(entries.into_values().collect()))
+    }
+
+    async fn save_archive_entries(
+        &self,
+        job: &Job,
+        entries: &mut BTreeMap<String, Frozen>,
+        page: &mut Vec<Frozen>,
+    ) -> Result<()> {
+        let rows = page
+            .iter()
+            .map(|entry| {
+                Ok(ArchiveCheckpoint {
+                    key: entry.0.clone(),
+                    version: "frozen".into(),
+                    payload: serde_json::to_string(entry)?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.store
+            .save_archive_checkpoint_page(&job.id, ENUMERATION, &rows)
+            .await?;
+        self.telemetry.advance_progress(&job.id, page.len() as i64);
+        entries.extend(page.drain(..).map(|entry| (entry.0.clone(), entry)));
+        Ok(())
     }
 
     async fn archive_walk(
         &self,
         job: &Job,
         options: &MusicArchiveOptions,
-    ) -> Result<Option<Vec<Frozen>>> {
+        entries: &mut BTreeMap<String, Frozen>,
+    ) -> Result<bool> {
         queue::check_cancelled()?;
-        self.telemetry
-            .set_progress(&job.id, JobPhase::Enumerating, Some(0), None);
         let mut directories = vec![job.directory.clone()];
         if job.event_scope().is_none() {
             directories.extend(options.destinations().map(str::to_owned));
@@ -416,6 +493,7 @@ impl Application {
         }
         let root = self.root.clone();
         let ignored = job.automation_walk_ignore();
+        let saved = entries.keys().cloned().collect::<BTreeSet<_>>();
         let (tx, mut rx) = tokio::sync::mpsc::channel(128);
         let walk = spawn_blocking(move || {
             let scan = ScanRoot::open(&root)?;
@@ -423,19 +501,28 @@ impl Application {
                 if tx.is_closed() {
                     break;
                 }
-                discovery::walk_scoped(&root, &directory, &ignored, |entry| {
-                    tx.blocking_send(entry.and_then(|path| freeze_manual_input(&scan, path)))
-                        .is_ok()
-                })?;
+                discovery::walk_scoped(
+                    &root,
+                    &directory,
+                    |path, is_directory| {
+                        ignored(path, is_directory) || (!is_directory && saved.contains(path))
+                    },
+                    |entry| {
+                        tx.blocking_send(entry.and_then(|path| freeze_manual_input(&scan, path)))
+                            .is_ok()
+                    },
+                )?;
             }
             anyhow::Ok(())
         });
-        let mut entries = Vec::new();
+        let mut page = Vec::with_capacity(checkpoints::PAGE);
         while let Some(entry) = queue::interruptible(rx.recv()).await? {
             match entry {
                 Ok(entry) => {
-                    entries.push(entry);
-                    self.telemetry.advance_progress(&job.id, 1);
+                    page.push(entry);
+                    if page.len() == checkpoints::PAGE {
+                        self.save_archive_entries(job, entries, &mut page).await?;
+                    }
                 }
                 Err(error)
                     if self
@@ -455,9 +542,10 @@ impl Application {
                 &error,
             )
             .await?;
-            return Ok(None);
+            return Ok(false);
         }
-        Ok(Some(entries))
+        self.save_archive_entries(job, entries, &mut page).await?;
+        Ok(true)
     }
 
     async fn archive_database_changes(
@@ -465,14 +553,17 @@ impl Application {
         job: &Job,
         options: &MusicArchiveOptions,
         rows: &[ArchiveScopeTarget],
-    ) -> Result<Vec<Frozen>> {
+        entries: &mut BTreeMap<String, Frozen>,
+    ) -> Result<()> {
         queue::check_cancelled()?;
-        self.telemetry
-            .set_progress(&job.id, JobPhase::Enumerating, Some(0), None);
         let root = self.inventory_root_key()?;
         let scope = progress::scope_key(job, options)?;
         let ignored = job.automation_ignore();
-        let mut candidates = BTreeMap::new();
+        let mapped = rows
+            .iter()
+            .map(|row| row.target_path.as_str())
+            .collect::<BTreeSet<_>>();
+        let scan = ScanRoot::open(&self.root)?;
         let mut after = None;
         loop {
             queue::check_cancelled()?;
@@ -482,42 +573,38 @@ impl Application {
                 .await?;
             let Some(last) = page.last() else { break };
             after = Some(last.path.clone());
-            let before = candidates.len();
+            let mut frozen_page = Vec::with_capacity(page.len());
             for input in page {
-                if !ignored(&input.path)
-                    && (is_source(job, options, &input.path)
-                        || rows.iter().any(|r| r.target_path == input.path))
+                queue::check_cancelled()?;
+                let path = input.path;
+                let expected = input.file;
+                if ignored(&path)
+                    || entries.contains_key(&path)
+                    || !(is_source(job, options, &path) || mapped.contains(path.as_str()))
+                    || !self.source_archive_candidate_allowed(job, &path).await?
                 {
-                    candidates.insert(input.path.clone(), input.file);
+                    continue;
+                }
+                match freeze_manual_input(&scan, path.clone()) {
+                    Ok(frozen)
+                        if frozen.1 == expected.identity
+                            && (!frozen.1.ends_with(":-")
+                                || matches!(scan.exact(&path)?,ScanPath::Audio(stamp) if scan.observe(&path,&stamp).is_ok_and(|seen|seen.version==expected.version))) =>
+                    {
+                        frozen_page.push(frozen);
+                    }
+                    Ok(_) => {
+                        let item=JobItem::failed(path.clone(),"source_file_changed").with_file_error(FileErrorStage::Verify,format!("The library record for {path:?} now points to a different file. Scan it again."));
+                        self.put_observed_item(&job.id, &path, Some(&expected.id), item)
+                            .await?;
+                    }
+                    Err(error) => self.record_walk_error(job, error).await?,
                 }
             }
-            self.telemetry
-                .advance_progress(&job.id, (candidates.len() - before) as i64);
+            self.save_archive_entries(job, entries, &mut frozen_page)
+                .await?;
         }
-        let mut entries = Vec::new();
-        let scan = ScanRoot::open(&self.root)?;
-        for (path, expected) in candidates {
-            queue::check_cancelled()?;
-            if !self.source_archive_candidate_allowed(job, &path).await? {
-                continue;
-            }
-            match freeze_manual_input(&scan, path.clone()) {
-                Ok(frozen)
-                    if frozen.1 == expected.identity
-                        && (!frozen.1.ends_with(":-")
-                            || matches!(scan.exact(&path)?,ScanPath::Audio(stamp) if scan.observe(&path,&stamp).is_ok_and(|seen|seen.version==expected.version))) =>
-                {
-                    entries.push(frozen)
-                }
-                Ok(_) => {
-                    let item=JobItem::failed(path.clone(),"source_file_changed").with_file_error(FileErrorStage::Verify,format!("The library record for {path:?} now points to a different file. Scan it again."));
-                    self.put_observed_item(&job.id, &path, Some(&expected.id), item)
-                        .await?;
-                }
-                Err(error) => self.record_walk_error(job, error).await?,
-            }
-        }
-        Ok(entries)
+        Ok(())
     }
 
     // Reading a target for comparison does not enroll it in this job. Only

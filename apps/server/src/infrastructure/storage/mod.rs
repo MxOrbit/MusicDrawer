@@ -14,6 +14,7 @@ use crate::domain::{
 
 pub use admission::AdmissionEntry;
 pub use album_directories::AlbumDirectory;
+pub(crate) use archive_checkpoints::ArchiveCheckpoint;
 pub use archive_outputs::ArchiveOutputRecord;
 pub use archive_scope::ArchiveScopeTarget;
 pub use inventory::InventorySelectionChanged;
@@ -460,6 +461,7 @@ mod admission;
 mod admission_deletions;
 mod album_directories;
 mod album_work;
+mod archive_checkpoints;
 mod archive_disposition;
 mod archive_outputs;
 mod archive_scope;

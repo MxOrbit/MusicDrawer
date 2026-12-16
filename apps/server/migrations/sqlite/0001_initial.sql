@@ -491,11 +491,13 @@ CREATE INDEX archive_scope_targets_by_input ON archive_scope_targets (input_id);
 CREATE INDEX archive_scope_targets_by_target ON archive_scope_targets (target_id)
     WHERE target_id IS NOT NULL;
 
-CREATE TABLE job_archive_selection (
+CREATE TABLE job_archive_checkpoints (
     job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
-    path TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    checkpoint_key TEXT NOT NULL,
+    version TEXT NOT NULL,
     payload TEXT NOT NULL,
-    PRIMARY KEY (job_id, path)
+    PRIMARY KEY (job_id, stage, checkpoint_key)
 );
 
 CREATE TABLE cleanup_candidates (

@@ -63,9 +63,6 @@ pub(super) const RECOVERY_EVIDENCE: &str = "
                 SELECT 1 FROM job_items i WHERE i.job_id = j.id AND i.status = 'updated'
              )) THEN 'unexpected_writes'
         WHEN j.kind IN ('tag', 'archive_music') AND j.selection IS NOT NULL THEN 'unsealed_selection'
-        WHEN j.kind = 'archive_music' AND EXISTS (
-                SELECT 1 FROM job_archive_selection s WHERE s.job_id = j.id
-             ) THEN 'unsealed_selection'
         ELSE 'restart' END,
         o.error, o.id IS NOT NULL
     FROM jobs j LEFT JOIN cleanup_operations o ON o.id = j.id AND o.position IS NULL

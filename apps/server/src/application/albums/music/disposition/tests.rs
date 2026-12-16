@@ -14,7 +14,11 @@ use super::*;
 use crate::{
     application::{queued, root_key},
     domain::{jobs::JobStatus, sources::FileScope},
-    infrastructure::{filesystem, providers::Providers, storage::Store},
+    infrastructure::{
+        filesystem,
+        providers::Providers,
+        storage::{ArchiveCheckpoint, Store},
+    },
 };
 
 fn write_wav(path: &Path, fill: u8) -> Result<()> {
@@ -313,12 +317,35 @@ async fn terminal_repair_acknowledges_unlink_or_restores_loser_without_deleting_
                 }
             }
         });
+        let key = "group/test";
+        let version = "test";
+        let group = serde_json::json!({
+            "members": ["original-loser.wav", "winner.wav"],
+            "decisions": { "winner.wav": { "selection": frozen } },
+        });
         archive
             .app
             .store
-            .save_archive_selections(
+            .save_archive_checkpoint_page(
                 &archive.job.id,
-                &[("winner.wav".into(), frozen.to_string())],
+                "selection",
+                &[
+                    ArchiveCheckpoint {
+                        key: key.into(),
+                        version: version.into(),
+                        payload: group.to_string(),
+                    },
+                    ArchiveCheckpoint {
+                        key: "path/winner.wav".into(),
+                        version: version.into(),
+                        payload: serde_json::to_string(key)?,
+                    },
+                    ArchiveCheckpoint {
+                        key: "path/original-loser.wav".into(),
+                        version: version.into(),
+                        payload: serde_json::to_string(key)?,
+                    },
+                ],
             )
             .await?;
         let plan = archive.plan(
@@ -377,6 +404,17 @@ async fn terminal_repair_acknowledges_unlink_or_restores_loser_without_deleting_
             .set_status(&archive.job.id, JobStatus::Cancelled, None)
             .await?;
         archive.restart().await?;
+        let selections =
+            super::super::selection::published_selections(&archive.app, &archive.job).await?;
+        assert!(selections.protects_path("winner.wav"));
+        assert!(selections.protects_path("original-loser.wav"));
+        assert!(
+            !archive
+                .app
+                .store
+                .has_input_item(&archive.job.id, "original-loser.wav")
+                .await?
+        );
         for _ in 0..2 {
             archive.app.repair_archive_dispositions(None).await?;
         }

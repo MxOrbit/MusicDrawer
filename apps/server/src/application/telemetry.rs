@@ -355,6 +355,14 @@ impl DispatchSlot {
         state.active_http == 0 && state.parked_http >= branches && state.permit.is_none()
     }
 
+    pub(super) fn release_current() {
+        let _ = DISPATCH_SLOT.try_with(|slot| {
+            let mut state = slot.state.lock().unwrap();
+            debug_assert_eq!(state.active_http, 0);
+            state.permit = None;
+        });
+    }
+
     async fn acquire(&self) {
         loop {
             let acquired = self.acquired.notified();

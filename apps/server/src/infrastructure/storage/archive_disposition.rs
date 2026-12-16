@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, ensure};
 use serde::Deserialize;
@@ -16,6 +16,22 @@ struct DeletionPreviews {
 }
 
 impl Store {
+    pub(crate) async fn archive_selection_anchors(&self, job: &str) -> Result<BTreeSet<String>> {
+        with_pool!(&self.pool, pool, {
+            let paths: Vec<String> = sqlx::query_scalar(
+                "SELECT path FROM file_intents WHERE job_id = $1
+                 UNION SELECT original_path FROM job_move_receipts WHERE job_id = $1
+                 UNION SELECT winner FROM archive_disposition_work WHERE job_id = $1
+                 UNION SELECT path FROM job_items
+                     WHERE job_id = $1 AND status IN ('updated', 'unchanged')",
+            )
+            .bind(job)
+            .fetch_all(pool)
+            .await?;
+            Ok(paths.into_iter().collect())
+        })
+    }
+
     pub(crate) async fn archive_disposition_repairs(
         &self,
         root: &str,
@@ -33,22 +49,6 @@ impl Store {
             .bind(root)
             .bind(cancelled)
             .fetch_all(pool)
-            .await?)
-        })
-    }
-
-    pub(crate) async fn archived_selection(
-        &self,
-        job: &str,
-        winner: &str,
-    ) -> Result<Option<String>> {
-        with_pool!(&self.pool, pool, {
-            Ok(sqlx::query_scalar(
-                "SELECT payload FROM job_archive_selection WHERE job_id = $1 AND path = $2",
-            )
-            .bind(job)
-            .bind(winner)
-            .fetch_optional(pool)
             .await?)
         })
     }
@@ -97,15 +97,18 @@ impl Store {
         winner: &str,
     ) -> Result<Option<(String, String, bool)>> {
         with_pool!(&self.pool, pool, {
-            Ok(sqlx::query_as(
+            let mut tx = pool.begin().await?;
+            let result = sqlx::query_as(
                 "SELECT actual_path, status,
                         EXISTS (SELECT 1 FROM file_intents WHERE job_id = $1 AND path = $2)
                  FROM job_items WHERE job_id = $1 AND path = $2",
             )
             .bind(job)
             .bind(winner)
-            .fetch_optional(pool)
-            .await?)
+            .fetch_optional(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(result)
         })
     }
 

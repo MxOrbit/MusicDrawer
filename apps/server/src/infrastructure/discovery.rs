@@ -201,7 +201,7 @@ fn join_entry(directory: &str, name: &str) -> String {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct FileObservation {
     pub identity: String,
     pub version: String,

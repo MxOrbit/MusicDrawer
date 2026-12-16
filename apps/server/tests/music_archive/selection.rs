@@ -496,6 +496,8 @@ async fn waiting_for_a_locked_newest_candidate_cannot_publish_or_delete_the_othe
         fs::File::open(library.root.join(path))?
             .set_times(fs::FileTimes::new().set_modified(time))?;
     }
+    let independent = "Inbox/Other/Independent.wav";
+    Song::loose("Independent").write(&library, independent)?;
     let writer = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -514,14 +516,33 @@ async fn waiting_for_a_locked_newest_candidate_cannot_publish_or_delete_the_othe
             }),
         ))
         .await?;
-    tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+    until(
+        "independent track published while a candidate is locked",
+        || async {
+            let job = app.job(&job.id).await?;
+            Ok((job.updated == 1).then_some(()))
+        },
+    )
+    .await?;
     for path in candidates {
         assert!(library.root.join(path).is_file(), "{path}");
     }
-    assert!(fs::read_dir(library.root.join("Singles"))?.next().is_none());
+    assert!(
+        !library
+            .root
+            .join("Singles/Singer/Shared title.wav")
+            .exists()
+    );
+    assert!(
+        library
+            .root
+            .join("Singles/Singer/Independent.wav")
+            .is_file()
+    );
     flock(writer, FlockOperation::Unlock)?;
     let job = app.finished(&job, JobStatus::Completed).await?;
     let rows = app.rows(&job).await?;
+    assert_eq!(job.updated, 4);
     assert_eq!(
         super::moved(&rows, candidates[2])?,
         "Singles/Singer/Shared title.wav"

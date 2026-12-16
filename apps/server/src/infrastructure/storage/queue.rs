@@ -43,59 +43,6 @@ macro_rules! history_fenced {
 }
 
 impl Store {
-    pub(crate) async fn archive_selections(&self, job: &str) -> Result<Vec<(String, String)>> {
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
-            let entries = sqlx::query_as(
-                "SELECT path, payload FROM job_archive_selection WHERE job_id = $1 ORDER BY path",
-            )
-            .bind(job)
-            .fetch_all(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            Ok(entries)
-        })
-    }
-
-    pub(crate) async fn save_archive_selections(
-        &self,
-        job: &str,
-        rows: &[(String, String)],
-    ) -> Result<()> {
-        let insert = match &self.pool {
-            Pool::Sqlite(_) => {
-                "INSERT INTO job_archive_selection (job_id, path, payload)
-                 SELECT $1, value ->> 0, value ->> 1 FROM json_each($2) WHERE TRUE
-                 ON CONFLICT (job_id, path) DO NOTHING"
-            }
-            Pool::Postgres(_) => {
-                "INSERT INTO job_archive_selection (job_id, path, payload)
-                 SELECT $1, value ->> 0, value ->> 1 FROM jsonb_array_elements(CAST($2 AS jsonb))
-                 ON CONFLICT (job_id, path) DO NOTHING"
-            }
-        };
-        begin_write!(&self.pool, pool, tx, {
-            let changed = sqlx::query(
-                "INSERT INTO job_archive_selection (job_id, path, payload) VALUES ($1, '', '')
-                 ON CONFLICT (job_id, path) DO NOTHING",
-            )
-            .bind(job)
-            .execute(&mut *tx)
-            .await?;
-            if changed.rows_affected() != 0 {
-                for page in rows.chunks(256) {
-                    sqlx::query(insert)
-                        .bind(job)
-                        .bind(serde_json::to_string(page)?)
-                        .execute(&mut *tx)
-                        .await?;
-                }
-            }
-            tx.commit().await?;
-            Ok(())
-        })
-    }
-
     pub async fn save_music_evidence(&self, job_id: &str, rows: &[(String, String)]) -> Result<()> {
         if rows.is_empty() {
             return Ok(());

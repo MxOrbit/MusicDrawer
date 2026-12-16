@@ -20,7 +20,7 @@ use crate::{
     infrastructure::discovery,
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(in crate::application) struct NamingMember {
     pub path: String,
     pub identity: FileIdentity,
@@ -30,7 +30,7 @@ pub(in crate::application) struct NamingMember {
     pub slot: usize,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(in crate::application) struct MusicNaming {
     pub release: ReleaseIdentity,
     pub date: Option<String>,

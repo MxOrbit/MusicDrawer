@@ -186,7 +186,7 @@ impl FileIdentity {
     }
 
     #[allow(clippy::unnecessary_cast)] // Stat field widths vary by platform.
-    pub(super) fn of(stat: &Stat) -> Option<Self> {
+    pub(crate) fn of(stat: &Stat) -> Option<Self> {
         (FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile).then_some(Self {
             device: stat.st_dev as u64,
             inode: stat.st_ino as u64,
