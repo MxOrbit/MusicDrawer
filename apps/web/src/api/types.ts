@@ -50,6 +50,9 @@ export type DuplicateMatchLevel = components['schemas']['MatchLevel'];
 type ApiTaggingOptions = NonNullable<Job['tagging']>;
 export type MatchMode = NonNullable<ApiTaggingOptions['match_mode']>;
 export type CreateJobRequest = components['schemas']['CreateJob'] & { kind: ConsoleJobKind };
+export type TaskRule = components['schemas']['TaskRule'];
+export type RuleConfig = components['schemas']['RuleConfig'];
+export type RuleReference = components['schemas']['RuleReference'];
 export type ArchivePreferences = components['schemas']['ArchivePreferences'];
 export type TaggingPreferences = components['schemas']['TaggingPreferences'];
 /** Files of a job per stable reason code. A reason that is absent from the map has no files. */

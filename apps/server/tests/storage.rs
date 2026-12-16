@@ -284,6 +284,23 @@ async fn initialization_contract(url: &str, fixture: &mut Fixture) -> Result<Sto
         tx.rollback().await?;
     });
     fixture.execute("DROP TABLE cleanup_members").await?;
+    fixture
+        .execute("CREATE INDEX task_rule_references_by_rule ON unrelated_table (probe)")
+        .await?;
+    let rejected = Store::connect(url)
+        .await
+        .err()
+        .context("a conflicting index should abort the task rule migration")?;
+    assert!(format!("{rejected:#}").contains("initializing task rules"));
+    for query in [
+        "SELECT config FROM task_rules",
+        "SELECT rule_id FROM task_rule_references",
+    ] {
+        assert!(fixture.execute(query).await.is_err(), "{query}");
+    }
+    fixture
+        .execute("DROP INDEX task_rule_references_by_rule")
+        .await?;
     let store = competing_starters(url).await?;
     assert!(store.list_job_page(0, 1).await?.is_empty());
     with_fixture!(fixture, conn, {
@@ -3790,6 +3807,249 @@ async fn archive_output_contract(url: &str, store: &Store) -> Result<()> {
     Ok(())
 }
 
+fn assert_rule_foreign_key_violation(error: anyhow::Error) -> Result<()> {
+    let error = error.downcast::<sqlx::Error>()?;
+    assert!(
+        error
+            .as_database_error()
+            .is_some_and(|error| error.is_foreign_key_violation()),
+        "{error}"
+    );
+    Ok(())
+}
+
+async fn task_rules_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result<()> {
+    use musicdrawer::{
+        domain::{
+            cleanup::CleanupOptions,
+            rules::{RuleConfig, RuleReference, TaskRule},
+        },
+        infrastructure::storage::{RuleConflict, RuleInUse},
+    };
+
+    let tagging = TaggingOptions::default();
+    let tag = TaskRule {
+        id: "t09-tag".into(),
+        version: 1,
+        name: "共享规则".into(),
+        config: RuleConfig::Tag {
+            tagging: tagging.clone(),
+        },
+    };
+    let cleanup = TaskRule {
+        id: "t09-cleanup".into(),
+        version: 1,
+        name: tag.name.clone(),
+        config: RuleConfig::CleanupScan {
+            cleanup_scan: CleanupOptions::default(),
+        },
+    };
+    assert!(store.task_rules().await?.is_empty());
+    store.create_task_rule(&tag).await?;
+    store.create_task_rule(&cleanup).await?;
+    let duplicated = store.create_task_rule(&tag).await.unwrap_err();
+    assert!(duplicated.is::<RuleConflict>(), "{duplicated:#}");
+    assert_eq!(store.task_rules().await?, [cleanup.clone(), tag.clone()]);
+    assert!(store.task_rule("t09-unknown").await?.is_none());
+
+    let loaded = store
+        .task_rule(&tag.id)
+        .await?
+        .context("missing tag rule")?;
+    assert_eq!(loaded, tag);
+    let RuleConfig::Tag { tagging: frozen } = loaded.config else {
+        anyhow::bail!("expected a tagging rule");
+    };
+    let mut queued = job("t09-frozen-job", 1);
+    queued.tagging = frozen.clone();
+    store.create(&queued).await?;
+
+    for script in [
+        "INSERT INTO task_rule_references (directory, plan_id, step_id, rule_id, kind)
+         VALUES ('Downloads/A', 'daily', 'tag-step', 't09-unknown', 'tag')",
+        "INSERT INTO task_rule_references (directory, plan_id, step_id, rule_id, kind)
+         VALUES ('Downloads/A', 'daily', 'tag-step', 't09-cleanup', 'tag')",
+    ] {
+        assert_rule_foreign_key_violation(fixture.execute(script).await.unwrap_err())?;
+    }
+    fixture
+        .execute(
+            "INSERT INTO task_rule_references (directory, plan_id, step_id, rule_id, kind)
+             VALUES ('Downloads/B', 'weekly', 'second-step', 't09-tag', 'tag'),
+                    ('Downloads/A', 'daily', 'tag-step', 't09-tag', 'tag')",
+        )
+        .await?;
+    let references = [
+        RuleReference {
+            directory: "Downloads/A".into(),
+            plan_id: "daily".into(),
+            step_id: "tag-step".into(),
+        },
+        RuleReference {
+            directory: "Downloads/B".into(),
+            plan_id: "weekly".into(),
+            step_id: "second-step".into(),
+        },
+    ];
+    assert_eq!(store.task_rule_references(&tag.id).await?, references);
+    assert!(store.task_rule_references(&cleanup.id).await?.is_empty());
+    assert_rule_foreign_key_violation(
+        fixture
+            .execute("DELETE FROM task_rules WHERE id = 't09-tag'")
+            .await
+            .unwrap_err(),
+    )?;
+
+    let wrong_kind = TaskRule {
+        version: 2,
+        config: cleanup.config.clone(),
+        ..tag.clone()
+    };
+    let skipped_version = TaskRule {
+        version: 3,
+        ..tag.clone()
+    };
+    for invalid in [&wrong_kind, &skipped_version] {
+        let error = store.update_task_rule(invalid).await.unwrap_err();
+        assert!(error.is::<RuleConflict>(), "{error:#}");
+    }
+    assert_eq!(store.task_rule(&tag.id).await?, Some(tag.clone()));
+
+    let reopened = Store::connect(url).await?;
+    assert_eq!(reopened.task_rule_references(&tag.id).await?, references);
+    let blocked = reopened
+        .delete_task_rule(&tag.id, tag.version)
+        .await
+        .unwrap_err()
+        .downcast::<RuleInUse>()?;
+    assert_eq!(blocked.references, references);
+
+    let first_edit = TaskRule {
+        version: 2,
+        name: "first writer".into(),
+        config: RuleConfig::Tag {
+            tagging: TaggingOptions {
+                overwrite: true,
+                ..tagging.clone()
+            },
+        },
+        ..tag.clone()
+    };
+    let second_edit = TaskRule {
+        name: "second writer".into(),
+        config: RuleConfig::Tag {
+            tagging: TaggingOptions {
+                match_mode: MatchMode::Relaxed,
+                ..tagging
+            },
+        },
+        ..first_edit.clone()
+    };
+    let (first, second) = tokio::join!(
+        store.update_task_rule(&first_edit),
+        reopened.update_task_rule(&second_edit),
+    );
+    let (winner, conflict) = match (first, second) {
+        (Ok(()), Err(conflict)) => (first_edit, conflict),
+        (Err(conflict), Ok(())) => (second_edit, conflict),
+        (first, second) => anyhow::bail!("concurrent edits returned {first:?} and {second:?}"),
+    };
+    assert!(conflict.is::<RuleConflict>(), "{conflict:#}");
+    assert_eq!(store.task_rule(&tag.id).await?.as_ref(), Some(&winner));
+    let stale_delete = store
+        .delete_task_rule(&tag.id, tag.version)
+        .await
+        .unwrap_err();
+    assert!(stale_delete.is::<RuleConflict>(), "{stale_delete:#}");
+
+    fixture
+        .execute("DELETE FROM task_rule_references WHERE plan_id = 'daily' AND rule_id = 't09-tag'")
+        .await?;
+    with_fixture!(fixture, conn, {
+        let mut tx = conn.begin().await?;
+        sqlx::raw_sql("DELETE FROM task_rule_references WHERE rule_id = 't09-tag'")
+            .execute(&mut *tx)
+            .await?;
+        tx.rollback().await?;
+    });
+    let blocked = store
+        .delete_task_rule(&tag.id, winner.version)
+        .await
+        .unwrap_err()
+        .downcast::<RuleInUse>()?;
+    assert_eq!(blocked.references, &references[1..]);
+    fixture
+        .execute("DELETE FROM task_rule_references WHERE rule_id = 't09-tag'")
+        .await?;
+
+    let next = TaskRule {
+        version: 3,
+        name: "after unlinking".into(),
+        ..winner.clone()
+    };
+    let (edited, deleted) = tokio::join!(
+        store.update_task_rule(&next),
+        reopened.delete_task_rule(&tag.id, winner.version),
+    );
+    match (edited, deleted) {
+        (Ok(()), Err(error)) => {
+            assert!(error.is::<RuleConflict>(), "{error:#}");
+            assert_eq!(store.task_rule(&tag.id).await?.as_ref(), Some(&next));
+            store.delete_task_rule(&tag.id, next.version).await?;
+        }
+        (Err(error), Ok(())) => assert!(error.is::<RuleConflict>(), "{error:#}"),
+        (edited, deleted) => anyhow::bail!("edit and delete returned {edited:?} and {deleted:?}"),
+    }
+    let missing = store
+        .delete_task_rule(&tag.id, next.version)
+        .await
+        .unwrap_err();
+    assert!(missing.is::<RuleConflict>(), "{missing:#}");
+    let missing = store.update_task_rule(&next).await.unwrap_err();
+    assert!(missing.is::<RuleConflict>(), "{missing:#}");
+
+    let (referenced, deleted) = tokio::join!(
+        fixture.execute(
+            "INSERT INTO task_rule_references (directory, plan_id, step_id, rule_id, kind)
+             VALUES ('Downloads/B', 'cleanup', 'cleanup-step', 't09-cleanup', 'cleanup_scan')",
+        ),
+        store.delete_task_rule(&cleanup.id, cleanup.version),
+    );
+    match (referenced, deleted) {
+        (Ok(()), Err(error)) => {
+            let blocked = error.downcast::<RuleInUse>()?;
+            assert_eq!(
+                blocked.references,
+                [RuleReference {
+                    directory: "Downloads/B".into(),
+                    plan_id: "cleanup".into(),
+                    step_id: "cleanup-step".into(),
+                }]
+            );
+            fixture
+                .execute("DELETE FROM task_rule_references WHERE rule_id = 't09-cleanup'")
+                .await?;
+            store.delete_task_rule(&cleanup.id, cleanup.version).await?;
+        }
+        (Err(error), Ok(())) => assert_rule_foreign_key_violation(error)?,
+        (referenced, deleted) => {
+            anyhow::bail!("reference and delete returned {referenced:?} and {deleted:?}");
+        }
+    }
+
+    let reopened = Store::connect(url).await?;
+    assert!(reopened.task_rules().await?.is_empty());
+    assert!(reopened.task_rule_references(&tag.id).await?.is_empty());
+    assert!(reopened.task_rule_references(&cleanup.id).await?.is_empty());
+    let persisted = reopened
+        .get(&queued.id)
+        .await?
+        .context("missing queued job")?;
+    assert_eq!(persisted.status, JobStatus::Queued);
+    assert_eq!(persisted.tagging, frozen);
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn storage_contract() -> Result<()> {
     let tmp = tempfile::tempdir()?;
@@ -3842,9 +4102,20 @@ async fn storage_contract() -> Result<()> {
     job_failure_contract(url, &store).await?;
     album_work_contract(url, &store, &mut fixture).await?;
     album_result_contract(&store).await?;
-    matching_preferences_contract(&store).await?;
+    if matches!(fixture, Fixture::Postgres(_)) {
+        matching_preferences_contract(&store).await?;
+    }
     archive_scope::contract(url, &store, &mut fixture).await?;
+    task_rules_contract(url, &store, &mut fixture).await?;
     Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_matching_preferences_contract() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let url = format!("sqlite://{}?mode=rwc", tmp.path().join("jobs.db").display());
+    let store = Store::connect(&url).await?;
+    matching_preferences_contract(&store).await
 }
 
 async fn matching_preferences_contract(store: &Store) -> Result<()> {
@@ -3892,16 +4163,20 @@ async fn matching_preferences_contract(store: &Store) -> Result<()> {
         Application::start(
             root.clone(),
             store.clone(),
-            Providers::with_endpoints(endpoint, endpoint, endpoint)?,
+            Providers::with_endpoints(endpoint, endpoint, endpoint)?.with_netease(endpoint)?,
         ),
         root.join("web"),
     );
-    let tagging = request(&app, "POST", "/api/jobs", json!({"kind":"tag", "directory":"Inbox",
+    let tagging = json!({"kind":"tag", "directory":"Inbox", "remember_match_mode":true,
         "remember_sources":true, "tagging":{"catalogs":["musicbrainz"],"fields":["title"],"match_mode":"relaxed"}
-    }), StatusCode::ACCEPTED).await?;
-    let archive = request(&app, "POST", "/api/jobs", json!({"kind":"archive_music", "directory":"Inbox",
+    });
+    let archive = json!({"kind":"archive_music", "directory":"Inbox", "remember_match_mode":true,
         "archive_music":{"albums":{"destination":"Library", "directory_template":"{album_artist}/{album}"}}
-    }), StatusCode::ACCEPTED).await?;
+    });
+    let (tagging, archive) = tokio::try_join!(
+        request(&app, "POST", "/api/jobs", tagging, StatusCode::ACCEPTED),
+        request(&app, "POST", "/api/jobs", archive, StatusCode::ACCEPTED),
+    )?;
     assert_eq!(tagging["tagging"]["match_mode"], "relaxed");
     assert_eq!(archive["archive_music"]["albums"]["match_mode"], "strict");
     assert_eq!(
@@ -3928,7 +4203,7 @@ async fn matching_preferences_contract(store: &Store) -> Result<()> {
             "track_filename_template":null, "match_mode":"strict"})
     );
     let music = json!({
-        "kind":"archive_music", "directory":"Inbox", "remember_sources":true,
+        "kind":"archive_music", "directory":"Inbox", "remember_sources":true, "remember_match_mode":true,
         "remember_album_directory_template":true, "remember_album_filename_template":true,
         "remember_track_directory_template":true, "remember_track_filename_template":true,
         "archive_music":{
@@ -4033,8 +4308,15 @@ async fn matching_preferences_contract(store: &Store) -> Result<()> {
     );
     assert_eq!(preferences().await?, remembered);
     assert_eq!(
-        store.remembered_tagging_catalogs().await?,
-        Some(vec![Catalog::Netease, Catalog::Musicbrainz])
+        request(
+            &app,
+            "GET",
+            "/api/tagging/preferences",
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await?,
+        json!({"catalogs":["netease","musicbrainz"], "match_mode":"relaxed"})
     );
     let offline = request(
         &app,
@@ -4042,7 +4324,7 @@ async fn matching_preferences_contract(store: &Store) -> Result<()> {
         "/api/jobs",
         json!({
             "kind":"archive_music","directory":"Inbox",
-            "archive_music":{"albums":{"destination":null,"filename_template":"{title}",
+            "archive_music":{"albums":{"destination":null,"filename_template":"{title}","custom_filename":true,
                 "additional_directory":"DoesNotExist","catalogs":[],"merge_albums":true}},
             "remember_album_filename_template":false
         }),
@@ -4079,8 +4361,11 @@ async fn matching_preferences_contract(store: &Store) -> Result<()> {
     }
     let mut explicit = music;
     explicit["selection"] = json!({"mode":"files", "ids":selected});
+    explicit["archive_music"]["tracks"]["fallback_directory"] = Value::Null;
     let accepted = request(&app, "POST", "/api/jobs", explicit, StatusCode::ACCEPTED).await?;
     assert_eq!(accepted["selected_count"], 2);
+    let current = preferences().await?;
+    assert!(current.get("track_fallback_directory").is_none());
     let id = accepted["id"].as_str().unwrap();
     let detail = request(
         &app,
@@ -4586,6 +4871,22 @@ async fn job_failure_contract(url: &str, store: &Store) -> Result<()> {
     assert_eq!(cancelled.status, JobStatus::Cancelled);
     assert!(cancelled.failure.is_none());
     Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_task_rule_storage() -> Result<()> {
+    let fresh = Store::connect("sqlite::memory:").await?;
+    assert!(fresh.task_rules().await?.is_empty());
+    assert!(fresh.task_rule_references("unknown").await?.is_empty());
+
+    let tmp = tempfile::tempdir()?;
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        tmp.path().join("rules.db").display()
+    );
+    let mut fixture = Fixture::Sqlite(SqliteConnection::connect(&url).await?);
+    let store = initialization_contract(&url, &mut fixture).await?;
+    task_rules_contract(&url, &store, &mut fixture).await
 }
 
 #[tokio::test]

@@ -1,0 +1,160 @@
+import { Alert, Button, Group, Loader, Modal, Stack, Text } from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
+import { useMutation } from '@tanstack/react-query';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { useApi } from '../../api/ApiProvider';
+import { ApiError } from '../../api/errors';
+import type { TaskRule } from '../../api/types';
+import { useFormatters } from '../../i18n/format';
+import { useDeleteRule, useRuleReferences, useRules } from './queries';
+import { RuleEditor } from './RuleEditor';
+import { isStaleRuleError, RuleEditorError, type RuleReload } from './RuleEditorError';
+import { RuleReferences } from './RulesPanelReferences';
+import { RuleSummary } from './RuleSummary';
+import classes from './RulesPanel.module.css';
+
+type Dialog = { action: 'create' } | { action: 'edit' | 'delete'; rule: TaskRule };
+
+export function RulesPanel() {
+  const { t } = useTranslation();
+  const format = useFormatters();
+  const api = useApi();
+  const rules = useRules();
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [notice, setNotice] = useState<'saved' | 'deleted' | null>(null);
+  const createButton = useRef<HTMLButtonElement>(null);
+  const dialogTrigger = useRef<HTMLButtonElement>(null);
+  const reload = useMutation({
+    mutationFn: (id: string) => api.getRule(id),
+    onSuccess: (rule) => {
+      setDialog((current) => current && current.action !== 'create' && current.rule.id === rule.id ? { ...current, rule } : current);
+      void rules.refetch();
+    },
+  });
+
+  useLayoutEffect(() => {
+    if (dialog !== null || dialogTrigger.current === null) return;
+    const trigger = dialogTrigger.current.isConnected ? dialogTrigger.current : createButton.current;
+    dialogTrigger.current = null;
+    trigger?.focus({ preventScroll: true });
+  }, [dialog]);
+
+  function open(next: Dialog, trigger: HTMLButtonElement) {
+    dialogTrigger.current = trigger;
+    reload.reset();
+    setNotice(null);
+    setDialog(next);
+  }
+
+  function finish(result: 'saved' | 'deleted') {
+    if (result === 'deleted') dialogTrigger.current = createButton.current;
+    setNotice(result);
+    setDialog(null);
+  }
+
+  const original = dialog && dialog.action !== 'create' ? dialog.rule : undefined;
+  const versionKey = original ? `${original.id}/${original.version}` : 'new';
+
+  return (
+    <Stack className={classes.panel} gap="md">
+      <Group justify="flex-end">
+        <Button ref={createButton} aria-haspopup="dialog" onClick={(event) => open({ action: 'create' }, event.currentTarget)}>
+          {t('rules.create')}
+        </Button>
+      </Group>
+      {notice ? (
+        <Alert color="teal" role="status" withCloseButton closeButtonLabel={t('rules.dismiss')} onClose={() => setNotice(null)}>
+          {t(`rules.${notice}`)}
+        </Alert>
+      ) : null}
+      {rules.isPending ? <Group justify="center"><Loader size="sm" role="status" aria-label={t('rules.title')} /></Group> : null}
+      {rules.isError ? (
+        <Alert color="red" role="alert">
+          <Group justify="space-between" gap="xs">
+            <Text size="sm">{t('rules.loadFailed')}</Text>
+            <Button size="compact-sm" variant="default" loading={rules.isFetching} onClick={() => void rules.refetch()}>
+              {t('sources.retry')}
+            </Button>
+          </Group>
+        </Alert>
+      ) : null}
+      {rules.isSuccess && rules.data.length === 0 ? <Text c="var(--md-ink-muted)" size="sm">{t('rules.empty')}</Text> : null}
+      {rules.data && rules.data.length > 0 ? (
+        <ul className={classes.list} role="list" aria-label={t('rules.title')}>
+          {rules.data.map((rule) => (
+            <li className={classes.row} key={rule.id}>
+              <Stack className={classes.identity} gap={2} id={`rule-${rule.id}`}>
+                <Text fw={600}><bdi>{rule.name}</bdi></Text>
+                <Text size="xs" c="var(--md-ink-muted)">{t(`jobKind.${rule.config.kind}`)} · {t('rules.version', { version: format.number(rule.version) })}</Text>
+              </Stack>
+              <RuleSummary config={rule.config} />
+              <Group className={classes.actions} gap="xs">
+                <Button size="compact-sm" variant="default" aria-haspopup="dialog" aria-describedby={`rule-${rule.id}`}
+                  onClick={(event) => open({ action: 'edit', rule }, event.currentTarget)}>
+                  {t('rules.edit')}
+                </Button>
+                <Button size="compact-sm" variant="subtle" color="red" aria-haspopup="dialog" aria-describedby={`rule-${rule.id}`}
+                  onClick={(event) => open({ action: 'delete', rule }, event.currentTarget)}>
+                  {t('rules.delete')}
+                </Button>
+              </Group>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {dialog?.action === 'delete' ? (
+        <DeleteRuleDialog key={versionKey} rule={dialog.rule} reload={reload} onClose={() => setDialog(null)} onDeleted={() => finish('deleted')} />
+      ) : dialog ? (
+        <RuleEditor key={versionKey} original={original} reload={reload} onClose={() => setDialog(null)} onSaved={() => finish('saved')} />
+      ) : null}
+    </Stack>
+  );
+}
+
+function DeleteRuleDialog({ rule, reload, onClose, onDeleted }: {
+  rule: TaskRule;
+  reload: RuleReload;
+  onClose: () => void;
+  onDeleted: () => void;
+}) {
+  const { t } = useTranslation();
+  const format = useFormatters();
+  const fullScreen = useMediaQuery('(width < 48em)', false, { getInitialValueInEffect: false });
+  const references = useRuleReferences(rule.id);
+  const remove = useDeleteRule();
+  const busy = remove.isPending || reload.isPending;
+  const inUse = references.isSuccess && references.data.length > 0;
+  const wasInUse = remove.error instanceof ApiError && remove.error.code === 'rule_in_use';
+  const blocked = busy || inUse || isStaleRuleError(remove.error);
+
+  function confirm() {
+    if (blocked) return;
+    remove.mutate(rule, {
+      onSuccess: onDeleted,
+      onError: (error) => {
+        if (error instanceof ApiError && error.code === 'rule_in_use') void references.refetch({ cancelRefetch: false });
+      },
+    });
+  }
+
+  return (
+    <Modal opened onClose={onClose} centered fullScreen={fullScreen} size="lg" returnFocus={false}
+      title={t('rules.delete')} closeButtonProps={{ 'aria-label': t('controls.closeDialog'), disabled: busy }}
+      closeOnEscape={!busy} closeOnClickOutside={!busy}>
+      <Stack gap="md">
+        <div className={classes.deletePrompt}>
+          <Text>{t('rules.deleteConfirm', { name: rule.name })}</Text>
+          <Text size="xs" c="var(--md-ink-muted)">{t(`jobKind.${rule.config.kind}`)} · {t('rules.version', { version: format.number(rule.version) })}</Text>
+        </div>
+        {inUse && !wasInUse ? <Alert color="yellow" role="alert">{t('rules.inUse')}</Alert> : null}
+        <RuleReferences query={references} />
+        {remove.error ? <RuleEditorError error={remove.error} reload={reload} original={rule} /> : null}
+        <Group justify="flex-end" gap="xs">
+          <Button variant="default" data-autofocus disabled={busy} onClick={onClose}>{t('controls.cancel')}</Button>
+          <Button color="red" disabled={blocked} loading={remove.isPending} onClick={confirm}>{t('rules.delete')}</Button>
+        </Group>
+      </Stack>
+    </Modal>
+  );
+}

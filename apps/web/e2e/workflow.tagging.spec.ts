@@ -55,13 +55,21 @@ test('tags a whole folder with the chosen match mode', async ({ page, request })
     && entry.postDataJSON().kind === 'tag');
   const tagJobId = await startFolderJob(page, request, SINGLES_DIRECTORY, 'tag', async (panel) => {
     await expect(panel.getByRole('checkbox', { name: text('tagging.overwrite') })).not.toBeChecked();
+    const remember = panel.getByRole('checkbox', { name: text('rules.rememberMode'), exact: true });
+    await expect(remember).toBeEnabled();
+    await expect(remember).not.toBeChecked();
     await panel.getByRole('radiogroup', { name: text('tagging.matchMode') }).getByText(text('tagging.matchModes.relaxed'), { exact: true }).click();
     const cache = panel.getByRole('checkbox', { name: text('sourceCache.prefer'), exact: true });
     await expect(cache).toBeChecked();
     await cache.uncheck();
   });
-  expect((await submitted).postDataJSON()).toMatchObject({ tagging: { match_mode: 'relaxed', prefer_cache: false } });
+  const payload = (await submitted).postDataJSON();
+  expect(payload).toMatchObject({ tagging: { match_mode: 'relaxed', prefer_cache: false } });
+  expect(payload).not.toHaveProperty('remember_match_mode');
   await expectJobCounts(request, tagJobId, { failed: 0 });
+  const preferences = await request.get('/api/tagging/preferences');
+  await expect(preferences).toBeOK();
+  expect((await preferences.json()).match_mode ?? null).toBeNull();
 
   await openJob(page, tagJobId);
   await page.getByRole('button', { name: text('inspector.details') }).click();

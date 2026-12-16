@@ -2,8 +2,6 @@ import { useInfiniteQuery, useMutation, useMutationState, useQuery, useQueryClie
 import { useEffect } from 'react';
 import { useApi } from '../../api/ApiProvider';
 import { isJobActive, isMainQueueNode, type CancelJob, type CreateJobRequest, type Job, type QueueNode } from '../../api/types';
-import { archivePreferenceKey } from '../archive/preferences';
-import { taggingPreferenceKey } from '../tagging/preferences';
 
 export const JOBS_PAGE_SIZE = 100;
 const ACTIVE_POLL_MS = 3_000;
@@ -206,15 +204,9 @@ export function useCreateJob(onCreated: (job: Job) => void) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (request: CreateJobRequest) => api.createJob(request),
-    onSuccess: (job, request) => {
+    onSuccess: (job) => {
       applyJobSnapshot(queryClient, job);
       void queryClient.invalidateQueries({ queryKey: jobKeys.list });
-      if (job.kind === 'tag' || request.remember_sources != null) {
-        void queryClient.invalidateQueries({ queryKey: taggingPreferenceKey });
-      }
-      if (job.kind === 'archive_music') {
-        void queryClient.invalidateQueries({ queryKey: archivePreferenceKey });
-      }
       onCreated(job);
     },
   });

@@ -137,7 +137,7 @@ function JobFrame({ job, run = job, step, children }: { job: Job; run?: Job; ste
               onClick={() => open({
                 mode: 'action',
                 kind: cleanup ? 'cleanup_scan' : 'scan',
-                target: { kind: 'folder', directory: job.directory, cleanupCategories: job.cleanup_scan?.categories ?? undefined },
+                target: { kind: 'folder', directory: job.directory },
               })}
             >
               {cleanup ? t('cleanup.scanAgain') : t('jobState.scanAgain', { folder })}

@@ -1,6 +1,7 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import type { ArchivePreferences, MusicArchiveOptions } from '../../api/types';
 import { Providers } from '../../app/Providers';
 import { appI18n } from '../../i18n';
 import { createFakeApi, makeJob } from '../../test/fakeApi';
@@ -11,6 +12,7 @@ import { ActionPanel } from '../shell/ActionPanel';
 import type { ActionTarget } from '../shell/inspectorRequest';
 import { musicArchive as copy } from './en';
 import { defaultMusicArchiveForm, toMusicArchiveOptions } from './options';
+import { useMusicArchiveForm } from './useMusicArchiveForm';
 
 function setup(target: ActionTarget = { kind: 'folder', directory: 'Inbox' }) {
   const fake = createFakeApi({
@@ -79,6 +81,66 @@ it('opens the normal form for a frozen selection and submits only effective reme
   expect(created[0]).not.toHaveProperty('archive_music.include_target_extras');
   expect(created[0]).not.toHaveProperty('remember_album_directory_template');
   expect(created[0]).not.toHaveProperty('remember_sources');
+  expect(created[0]).not.toHaveProperty('remember_match_mode');
+});
+
+it('keeps the shared source preference but omits the mode preference when metadata forces strict matching', async () => {
+  const { user, created } = setup();
+  const albums = within(await screen.findByRole('group', { name: copy.albums }));
+  const remember = { name: appI18n.t('rules.rememberMode') };
+  await user.click(albums.getByRole('button', { name: copy.online }));
+  expect(albums.getByRole('checkbox', remember)).toBeChecked();
+  expect(albums.getByRole('radio', { name: appI18n.t('tagging.matchModes.relaxed') })).toBeChecked();
+  await user.click(albums.getByRole('radio', { name: copy.selection.strategy.merge }));
+  await user.click(albums.getByRole('checkbox', { name: copy.selection.unify }));
+  await user.click(albums.getByRole('radio', { name: copy.selection.preference.online }));
+  expect(albums.queryByRole('checkbox', remember)).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: copy.submit }));
+  await waitFor(() => expect(created[0]).toMatchObject({
+    remember_sources: true, archive_music: { albums: { match_mode: 'strict' } },
+  }));
+  expect(created[0]).not.toHaveProperty('remember_match_mode');
+});
+
+it('loads archive options independently of pending preferences and preserves only the current execution mode', async () => {
+  const saved: ArchivePreferences = {
+    album_directory_template: 'Saved/{album}', album_filename_template: null,
+    track_directory_template: null, track_filename_template: null, match_mode: 'relaxed',
+  };
+  let respond!: (preferences: ArchivePreferences) => void;
+  const delayed = new Promise<ArchivePreferences>((resolve) => { respond = resolve; });
+  const { api } = createFakeApi({ jobs: [], items: {}, taggingPreference: ['musicbrainz'] });
+  vi.spyOn(api, 'getArchivePreferences').mockReturnValueOnce(delayed).mockResolvedValue(saved);
+  const { result } = renderHook(() => useMusicArchiveForm(true, 'Inbox'), {
+    wrapper: ({ children }) => <Providers api={api}>{children}</Providers>,
+  });
+  expect(result.current.pending).toBe(true);
+  act(() => result.current.setForm({ ...result.current.form, includeTargetExtras: true }));
+  const options: MusicArchiveOptions = {
+    mode: 'full', include_target_extras: true,
+    albums: {
+      destination: 'Shelf', directory_template: 'Copied/{album_artist}/{album}', custom_directory: true,
+      catalogs: ['discogs'], match_mode: 'strict',
+    },
+    tracks: null,
+  };
+  act(() => result.current.load(options));
+  await act(async () => respond(saved));
+  await waitFor(() => expect(result.current.ready).toBe(true));
+  expect(result.current.valid).toBe(false);
+  expect(result.current.options).toMatchObject({
+    mode: 'scan', include_target_extras: false, albums: options.albums, tracks: null,
+  });
+  expect(Object.values(result.current.remember).every((control) => !control.checked)).toBe(true);
+  expect(result.current.rememberRequest).toEqual({});
+  act(() => result.current.remember.album_directory_template.onChange(true));
+  expect(result.current.rememberRequest).toEqual({ remember_album_directory_template: true });
+
+  act(() => result.current.load(undefined));
+  await waitFor(() => expect(result.current.ready).toBe(true));
+  expect(result.current.valid).toBe(true);
+  expect(result.current.form.albums).toMatchObject({ customFolder: 'Saved/{album}', catalogs: ['musicbrainz'], matchMode: 'relaxed' });
+  expect(result.current.rememberRequest).toEqual({ remember_sources: true, remember_match_mode: true });
 });
 
 it('uses independent output and conflict settings above the fold and activates submission explicitly', async () => {

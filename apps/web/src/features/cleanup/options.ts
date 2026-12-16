@@ -30,8 +30,12 @@ export interface CleanupForm {
   forceInvalidSymlinks: boolean;
 }
 
-export function newCleanupForm(saved?: readonly CleanupCategory[]): CleanupForm {
-  return { categories: cleanupCategories(saved), autoClean: [], forceInvalidSymlinks: false };
+export function newCleanupForm(saved?: CleanupOptions): CleanupForm {
+  return {
+    categories: cleanupCategories(saved?.categories),
+    autoClean: saved?.auto_clean ?? [],
+    forceInvalidSymlinks: saved?.force_invalid_symlinks ?? false,
+  };
 }
 
 export function cleanupOptions(form: CleanupForm): CleanupOptions {

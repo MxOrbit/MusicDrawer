@@ -1,22 +1,33 @@
 import { useState } from 'react';
+import type { CreateJobRequest } from '../../api/types';
+import { resolveRemember, type RememberControl } from '../archive/preferences';
 import { useCatalogs } from '../refinement/queries';
 import { isTaggingValid, normalizeTagging, type TaggingOptions } from './options';
 import { useTaggingPreferences } from './preferences';
 
-/** What the user changed in this form. Nothing reaches the server until a job is submitted. */
-interface Draft extends Partial<TaggingOptions> {
-  remember?: boolean;
-}
+type RememberKey = 'sources' | 'match_mode';
 
 export function useTaggingOptions(enabled: boolean) {
+  const [draft, setDraft] = useState<Partial<TaggingOptions>>({});
+  const [choices, setChoices] = useState<Partial<Record<RememberKey, boolean>>>({});
+  const [loaded, setLoaded] = useState(false);
   const catalogs = useCatalogs();
-  const preferences = useTaggingPreferences(enabled);
-  const [draft, setDraft] = useState<Draft>({});
-  const saved = preferences.data?.catalogs ?? undefined;
-  const value = normalizeTagging({ catalogs: saved, match_mode: preferences.data?.match_mode ?? undefined, ...draft }, catalogs.data);
-  const rememberSources = draft.remember ?? (saved !== undefined);
-  // If the saved source order is unavailable, only send an explicit opt-in or opt-out.
-  const rememberRequest = draft.remember ?? (saved === undefined ? undefined : true);
+  const { data: saved, pending } = useTaggingPreferences(enabled && !loaded);
+  const value = normalizeTagging({ catalogs: saved?.catalogs ?? undefined, match_mode: saved?.match_mode ?? undefined, ...draft }, catalogs.data);
+  const rememberRequest: Partial<CreateJobRequest> = {};
+
+  function control(key: RememberKey, hasSaved: boolean): RememberControl {
+    const request = resolveRemember(choices[key], hasSaved);
+    if (enabled && !pending && request !== undefined) rememberRequest[`remember_${key}`] = request;
+    return {
+      checked: request ?? false,
+      disabled: pending,
+      onChange: (checked) => setChoices((current) => ({ ...current, [key]: checked })),
+    };
+  }
+
+  const sources = control('sources', saved?.catalogs != null);
+  const rememberMode = control('match_mode', saved?.match_mode != null);
 
   function onChange(next: TaggingOptions) {
     setDraft((current) => ({
@@ -29,13 +40,17 @@ export function useTaggingOptions(enabled: boolean) {
     }));
   }
 
-  function onRememberSourcesChange(remember: boolean) {
-    setDraft((current) => ({ ...current, remember }));
+  function load(options: TaggingOptions | undefined) {
+    setDraft(options === undefined ? {} : { ...options, catalogs: [...options.catalogs], fields: [...options.fields] });
+    setChoices({});
+    setLoaded(options !== undefined);
   }
 
   return {
-    value, onChange, rememberSources, onRememberSourcesChange, rememberRequest,
-    rememberPending: preferences.isPending,
-    isValid: catalogs.isSuccess && !preferences.isPending && isTaggingValid(value, catalogs.data),
+    value, onChange, load, rememberMode, rememberRequest,
+    rememberSources: sources.checked,
+    onRememberSourcesChange: sources.onChange,
+    rememberPending: pending,
+    isValid: enabled && catalogs.isSuccess && !pending && isTaggingValid(value, catalogs.data),
   };
 }

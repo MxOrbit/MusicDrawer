@@ -754,6 +754,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_task_rules"];
+        put?: never;
+        post: operations["create_task_rule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/rules/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["detail_task_rule"];
+        put: operations["update_task_rule"];
+        post?: never;
+        delete: operations["delete_task_rule"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/rules/{id}/references": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["references_task_rule"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sources": {
         parameters: {
             query?: never;
@@ -973,6 +1021,12 @@ export interface components {
             track_fallback_directory?: string | null;
             track_filename_template: string | null;
             track_skip_missing_filename?: boolean | null;
+        };
+        /** @description The caller chooses the input scope and mode for each run. */
+        ArchiveRuleOptions: {
+            albums?: null | components["schemas"]["AlbumRule"];
+            tracks?: null | components["schemas"]["TrackRule"];
+            update_cue?: boolean;
         };
         ArchiveSelectionDifference: {
             difference: string;
@@ -1246,6 +1300,8 @@ export interface components {
             kind: components["schemas"]["JobKind"];
             remember_album_directory_template?: boolean | null;
             remember_album_filename_template?: boolean | null;
+            /** @description Remember or clear the matching mode for this task only. Omit to preserve it. */
+            remember_match_mode?: boolean | null;
             /**
              * @description For `tag` jobs and archive jobs with online album information enabled for the template.
              *     True remembers the chosen source order, false clears it and omission keeps it.
@@ -1259,6 +1315,10 @@ export interface components {
         };
         CreateRefinementJob: {
             confirmation_id: string;
+        };
+        CreateRule: {
+            config: components["schemas"]["RuleConfig"];
+            name: string;
         };
         DailySchedule: {
             /** @description Local wall time, in HH:MM. */
@@ -1841,6 +1901,24 @@ export interface components {
             /** Format: int64 */
             updated: number;
         };
+        RuleConfig: {
+            /** @enum {string} */
+            kind: "tag";
+            tagging: components["schemas"]["TaggingOptions"];
+        } | {
+            archive_music: components["schemas"]["ArchiveRuleOptions"];
+            /** @enum {string} */
+            kind: "archive_music";
+        } | {
+            cleanup_scan: components["schemas"]["CleanupOptions"];
+            /** @enum {string} */
+            kind: "cleanup_scan";
+        };
+        RuleReference: {
+            directory: string;
+            plan_id: string;
+            step_id: string;
+        };
         ScanFileRequest: {
             /** @description Path of the music file relative to the configured music root. */
             path: string;
@@ -2014,6 +2092,13 @@ export interface components {
             catalogs: components["schemas"]["Catalog"][] | null;
             match_mode?: null | components["schemas"]["MatchMode"];
         };
+        TaskRule: {
+            config: components["schemas"]["RuleConfig"];
+            id: string;
+            name: string;
+            /** Format: int64 */
+            version: number;
+        };
         TrackRule: {
             conflict?: components["schemas"]["OutputConflict"];
             custom_directory?: boolean;
@@ -2036,6 +2121,12 @@ export interface components {
         };
         /** @enum {string} */
         UnitStrategy: "independent" | "best" | "merge";
+        UpdateRule: {
+            config: components["schemas"]["RuleConfig"];
+            name: string;
+            /** Format: int64 */
+            version: number;
+        };
         VersionedRelease: {
             release: components["schemas"]["ReleaseSummary"];
             revision: string;
@@ -4022,6 +4113,216 @@ export interface operations {
                 };
             };
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_task_rules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskRule"][];
+                };
+            };
+        };
+    };
+    create_task_rule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateRule"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskRule"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    detail_task_rule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskRule"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    update_task_rule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateRule"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskRule"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_task_rule: {
+        parameters: {
+            query: {
+                version: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    references_task_rule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuleReference"][];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -72,14 +72,18 @@ test('moves a full and a partial album selection while preserving the unselected
   const cache = albums.getByRole('checkbox', { name: text('sourceCache.prefer'), exact: true });
   const sources = albums.getByRole('combobox', { name: text('tagging.catalogs'), exact: true });
   const mode = albums.getByRole('radiogroup', { name: text('tagging.matchMode'), exact: true });
+  const rememberMode = albums.getByRole('checkbox', { name: text('rules.rememberMode'), exact: true });
   await expect(lookup).toBeChecked();
   await expect(sources).toBeVisible();
+  await expect(rememberMode).toBeVisible();
+  await expect(rememberMode).not.toBeChecked();
   await expect(cache).toBeChecked();
   await cache.uncheck();
   await lookup.uncheck();
   await expect(sources).toBeHidden();
   await expect(cache).toBeHidden();
   await expect(mode).toBeHidden();
+  await expect(rememberMode).toBeHidden();
   await lookup.check();
   await expect(sources).toBeVisible();
   await expect(cache).not.toBeChecked();
@@ -96,8 +100,12 @@ test('moves a full and a partial album selection while preserving the unselected
   expectIdSelection(body);
   expect([...body.selection.ids].sort()).toEqual(expectedIds.sort());
   expect(body).toMatchObject({ archive_music: { albums: { lookup_release_date: true, prefer_cache: false, match_mode: 'relaxed' } } });
+  expect(body).not.toHaveProperty('remember_match_mode');
   const jobId = await newJobSince(request, before, 'archive_music');
   await expectJobCounts(request, jobId, { updated: 3, skipped: 0, failed: 0 });
+  const preferences = await request.get('/api/archive/preferences');
+  await expect(preferences).toBeOK();
+  expect((await preferences.json()).match_mode ?? null).toBeNull();
 
   await openJob(page, jobId);
   await page.getByRole('button', { name: text('inspector.details'), exact: true }).click();

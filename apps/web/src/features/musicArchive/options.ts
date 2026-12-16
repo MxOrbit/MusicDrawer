@@ -136,7 +136,7 @@ export function toMusicArchiveForm(options: MusicArchiveOptions): MusicArchiveFo
       additional: albums?.additional_directory ?? null,
       attachments: albums?.attachment_policy ?? 'best',
       lookup: albums?.lookup_release_date ?? true,
-      catalogs: albums?.catalogs ?? null,
+      catalogs: albums?.catalogs?.slice() ?? null,
       matchMode: albums?.match_mode ?? 'strict',
       preferCache: albums?.prefer_cache ?? true,
     }),

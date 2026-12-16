@@ -111,7 +111,7 @@ async fn archive_preferences_follow_accepted_job_submissions() -> Result<()> {
             "selection_changed",
             json!({"kind":"archive_music", "selection":{"mode":"files", "ids":[uuid::Uuid::nil().to_string()]},
             "remember_track_directory_template":true, "remember_track_filename_template":false,
-            "archive_music":{"tracks":{"destination":"Library", "directory_template":"Replacement/{artist}"}}}),
+            "archive_music":{"tracks":{"destination":"Library", "directory_template":"Replacement/{artist}", "filename_template":NAME}}}),
         ),
     ];
     for (expected_status, code, body) in cases {
@@ -122,6 +122,26 @@ async fn archive_preferences_follow_accepted_job_submissions() -> Result<()> {
             "{body}: {value}"
         );
         assert_preferences(&app, remembered).await?;
+    }
+
+    for branch in ["album", "track"] {
+        for field in ["directory", "filename"] {
+            for save in [true, false] {
+                let mut body = json!({
+                    "kind":"archive_music", "directory":"Inbox",
+                    "archive_music":{
+                        "albums":{"destination":"Library", "directory_template":"{album_artist}/{album}", "filename_template":"{title}"},
+                        "tracks":{"destination":"Library", "directory_template":"{artist}", "filename_template":"{title}"}
+                    }
+                });
+                body[format!("remember_{branch}_{field}_template")] = save.into();
+                assert_eq!(
+                    request(&app, "POST", "/api/jobs", body).await?,
+                    (StatusCode::BAD_REQUEST, json!({"code":"invalid_template"}))
+                );
+                assert_preferences(&app, remembered).await?;
+            }
+        }
     }
 
     for body in [
@@ -215,7 +235,7 @@ async fn online_archive_and_manual_tagging_share_sources_and_remember_modes_inde
     assert_eq!(defaults["lookup_release_date"], true);
     assert_eq!(defaults["catalogs"], json!(["musicbrainz"]));
     assert_eq!(defaults["match_mode"], "strict");
-    assert_eq!(read_archive().await?.1["match_mode"], "strict");
+    assert_preferences(&app, [None; 3]).await?;
     assert_eq!(read_tagging().await?, empty);
 
     options["directory_template"] = "Artists/{album_artist}/{album}".into();
@@ -223,6 +243,7 @@ async fn online_archive_and_manual_tagging_share_sources_and_remember_modes_inde
     options["match_mode"] = "relaxed".into();
     let mut job = manual(options.clone());
     job["remember_sources"] = true.into();
+    job["remember_match_mode"] = true.into();
     let (status, accepted) = request(&app, "POST", "/api/jobs", job).await?;
     assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
     assert_eq!(accepted["archive_music"]["albums"]["catalogs"], ordered);
@@ -253,6 +274,7 @@ async fn online_archive_and_manual_tagging_share_sources_and_remember_modes_inde
         invalid["match_mode"] = "strict".into();
         let mut job = manual(invalid.clone());
         job["remember_sources"] = true.into();
+        job["remember_match_mode"] = true.into();
         for (path, body) in [("/api/jobs", job), ("/api/sources", automation(invalid))] {
             assert_eq!(
                 request(&app, "POST", path, body).await?,
@@ -285,6 +307,7 @@ async fn online_archive_and_manual_tagging_share_sources_and_remember_modes_inde
     let mut rejected = manual(options.clone());
     rejected["archive_music"]["albums"]["match_mode"] = "strict".into();
     rejected["remember_sources"] = false.into();
+    rejected["remember_match_mode"] = false.into();
     rejected["selection"] = json!({"mode":"files", "ids":[uuid::Uuid::nil().to_string()]});
     assert_eq!(
         request(&app, "POST", "/api/jobs", rejected).await?,
@@ -295,7 +318,7 @@ async fn online_archive_and_manual_tagging_share_sources_and_remember_modes_inde
 
     submit_job(
         &app,
-        json!({"kind":"tag", "directory":"Inbox", "tagging":{
+        json!({"kind":"tag", "directory":"Inbox", "remember_match_mode":true, "tagging":{
             "catalogs":["musicbrainz"], "fields":["title"]
         }}),
     )
@@ -310,6 +333,10 @@ async fn online_archive_and_manual_tagging_share_sources_and_remember_modes_inde
     let rules = json!({"destination":"Library", "directory_template":"{album_artist}/{album}",
         "catalogs":["musicbrainz"]});
     submit_job(&app, manual(rules.clone())).await?;
+    assert_eq!(read_archive().await?.1["match_mode"], "relaxed");
+    let mut remember = manual(rules.clone());
+    remember["remember_match_mode"] = true.into();
+    submit_job(&app, remember).await?;
     assert_eq!(read_archive().await?.1["match_mode"], "strict");
     assert_eq!(read_tagging().await?, tagged);
     let (status, source) = request(&app, "POST", "/api/sources", automation(rules.clone())).await?;
@@ -385,6 +412,7 @@ async fn online_archive_and_manual_tagging_share_sources_and_remember_modes_inde
     let mut clear = manual(options);
     clear["directory"] = "Selected".into();
     clear["remember_sources"] = false.into();
+    clear["remember_match_mode"] = false.into();
     clear["selection"] = json!({"mode":"files", "ids":ids});
     let selected = submit_job(&app, clear).await?;
     let (status, rows) = request(
@@ -402,7 +430,7 @@ async fn online_archive_and_manual_tagging_share_sources_and_remember_modes_inde
         json!(selected.archive_music.unwrap().albums.unwrap().match_mode),
         "relaxed"
     );
-    assert_eq!(read_archive().await?.1["match_mode"], "relaxed");
+    assert_preferences(&app, [None; 3]).await?;
     assert_eq!(
         read_tagging().await?,
         (

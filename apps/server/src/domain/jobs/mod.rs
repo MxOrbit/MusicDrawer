@@ -27,7 +27,7 @@ pub(crate) struct PreferenceUpdate {
     pub album_filename_template: Option<bool>,
     pub track_directory_template: Option<bool>,
     pub track_filename_template: Option<bool>,
-    pub remember_match_mode: bool,
+    pub remember_match_mode: Option<bool>,
 }
 
 #[derive(Default, Serialize, ToSchema)]
@@ -35,7 +35,7 @@ pub(crate) struct TaggingPreferences {
     /// Shared source order for manual tagging and online album archiving. Null uses the defaults.
     #[schema(required = true)]
     pub catalogs: Option<Vec<Catalog>>,
-    /// Last accepted manual tagging mode. Omitted until a job has set it.
+    /// Remembered manual tagging mode. Omitted when using the default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub match_mode: Option<MatchMode>,
 }
@@ -66,7 +66,7 @@ pub(crate) struct ArchivePreferences {
     pub track_custom_filename: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub track_skip_missing_filename: Option<bool>,
-    /// Last accepted manual archive mode for a template that uses online album information.
+    /// Remembered manual archive mode for a template that uses online album information.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub match_mode: Option<MatchMode>,
 }

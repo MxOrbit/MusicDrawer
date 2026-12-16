@@ -11,6 +11,7 @@ pub mod music_unit;
 pub mod organization;
 pub mod quality;
 pub mod refinement;
+pub mod rules;
 pub mod source_cache;
 pub mod sources;
 pub mod stats;

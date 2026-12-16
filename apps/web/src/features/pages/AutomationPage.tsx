@@ -1,13 +1,38 @@
-import { useNavigate } from 'react-router';
+import { Tabs } from '@mantine/core';
+import { useTranslation } from 'react-i18next';
+import { useNavigate, useSearchParams } from 'react-router';
+import { RulesPanel } from '../rules/RulesPanel';
 import { SourcesPanel } from '../sources/SourcesPanel';
 import classes from './Page.module.css';
 
-/** Folder Automation inside the shell. Starting a job from here shows that job. */
 export function AutomationPage() {
+  const { t } = useTranslation();
   const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+  const tab = params.get('tab') === 'rules' ? 'rules' : 'directories';
+
+  function selectTab(value: string | null) {
+    if (value === null || value === tab) return;
+    const next = new URLSearchParams(params);
+    if (value === 'rules') next.set('tab', 'rules');
+    else next.delete('tab');
+    setParams(next, { preventScrollReset: true });
+  }
+
   return (
     <div className={classes.page}>
-      <SourcesPanel onJobStarted={(job) => navigate(`/jobs/${encodeURIComponent(job.id)}`)} />
+      <Tabs value={tab} onChange={selectTab} keepMounted={false}>
+        <Tabs.List aria-label={t('nav.sources')} mb="sm">
+          <Tabs.Tab value="directories">{t('rules.directories')}</Tabs.Tab>
+          <Tabs.Tab value="rules">{t('rules.title')}</Tabs.Tab>
+        </Tabs.List>
+        <Tabs.Panel value="directories">
+          <SourcesPanel onJobStarted={(job) => navigate(`/jobs/${encodeURIComponent(job.id)}`)} />
+        </Tabs.Panel>
+        <Tabs.Panel value="rules">
+          <RulesPanel />
+        </Tabs.Panel>
+      </Tabs>
     </div>
   );
 }

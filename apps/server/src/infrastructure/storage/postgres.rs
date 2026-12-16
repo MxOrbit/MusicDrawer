@@ -163,6 +163,17 @@ pub(super) async fn connect(url: &str) -> Result<PgPool> {
         .await
         .context("initializing library deletion jobs")?;
     }
+    let task_rules: bool = sqlx::query_scalar("SELECT to_regclass('task_rules') IS NOT NULL")
+        .fetch_one(&mut *tx)
+        .await?;
+    if !task_rules {
+        sqlx::raw_sql(include_str!(
+            "../../../migrations/postgres/0014_task_rules.sql"
+        ))
+        .execute(&mut *tx)
+        .await
+        .context("initializing task rules")?;
+    }
     tx.commit().await?;
     Ok(pool)
 }

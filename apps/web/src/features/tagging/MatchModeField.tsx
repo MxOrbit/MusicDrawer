@@ -1,16 +1,18 @@
-import { SegmentedControl, Stack, Text } from '@mantine/core';
+import { Checkbox, SegmentedControl, Stack, Text } from '@mantine/core';
 import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { MatchMode } from '../../api/types';
+import type { RememberControl } from '../archive/preferences';
 import { MATCH_MODES } from './options';
 
 interface MatchModeFieldProps {
   value: MatchMode;
   onChange: (mode: MatchMode) => void;
   context: 'tagging' | 'archiveAlbums';
+  remember?: RememberControl;
 }
 
-export function MatchModeField({ value, onChange, context }: MatchModeFieldProps) {
+export function MatchModeField({ value, onChange, context, remember }: MatchModeFieldProps) {
   const { t } = useTranslation();
   const labelId = useId();
   const descriptionId = useId();
@@ -30,6 +32,15 @@ export function MatchModeField({ value, onChange, context }: MatchModeFieldProps
         <Text size="xs" c="dimmed">{t(`${context}.matchModeDescription.${value}`)}</Text>
         <Text size="xs" c="dimmed">{t('tagging.matchingPolicy')}</Text>
       </Stack>
+      {remember && (
+        <Checkbox
+          size="sm"
+          label={t('rules.rememberMode')}
+          checked={remember.checked}
+          disabled={remember.disabled}
+          onChange={(event) => remember.onChange(event.currentTarget.checked)}
+        />
+      )}
     </Stack>
   );
 }

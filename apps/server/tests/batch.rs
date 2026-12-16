@@ -761,8 +761,11 @@ async fn remembers_tagging_preferences_only_on_accepted_job_submission() -> Resu
     let root = root.canonicalize()?;
     write_wav(&root.join("track.wav"), Some("Track"))?;
     let url = format!("sqlite://{}", temp.path().join("jobs.db").display());
+    let endpoint = "http://127.0.0.1:1";
+    let providers =
+        Providers::with_endpoints(endpoint, endpoint, endpoint)?.with_netease(endpoint)?;
     let app = router(
-        Application::start(root.clone(), Store::connect(&url).await?, Providers::new()?),
+        Application::start(root.clone(), Store::connect(&url).await?, providers.clone()),
         root.join("web"),
     );
     let read_preferences = |app: &Router| {
@@ -777,7 +780,7 @@ async fn remembers_tagging_preferences_only_on_accepted_job_submission() -> Resu
         &app,
         "POST",
         "/api/jobs",
-        json!({"kind":"tag", "remember_sources":true,
+        json!({"kind":"tag", "remember_sources":true, "remember_match_mode":true,
             "tagging":{"catalogs":ordered,"fields":["title"],"match_mode":"relaxed"}}),
     )
     .await?;
@@ -797,7 +800,7 @@ async fn remembers_tagging_preferences_only_on_accepted_job_submission() -> Resu
             StatusCode::BAD_REQUEST,
         ),
         (
-            json!({"kind":"tag", "remember_sources":false,
+            json!({"kind":"tag", "remember_sources":false, "remember_match_mode":false,
                 "selection":{"mode":"files", "ids":[uuid::Uuid::nil().to_string()]}}),
             StatusCode::CONFLICT,
         ),
@@ -805,36 +808,34 @@ async fn remembers_tagging_preferences_only_on_accepted_job_submission() -> Resu
         assert_eq!(request(&app, "POST", "/api/jobs", body).await?.0, expected);
         assert_eq!(read_preferences(&app).await?, remembered);
     }
-    submit_job(
+    let temporary = submit_job(
         &app,
         json!({"kind":"tag", "tagging":{"catalogs":["musicbrainz"], "fields":["title"]}}),
     )
     .await?;
-    let strict = (
-        StatusCode::OK,
-        json!({"catalogs":ordered,"match_mode":"strict"}),
-    );
-    assert_eq!(read_preferences(&app).await?, strict);
+    assert_eq!(json!(temporary.tagging.match_mode), "strict");
+    assert_eq!(read_preferences(&app).await?, remembered);
 
     let reopened = router(
-        Application::start(root.clone(), Store::connect(&url).await?, Providers::new()?),
+        Application::start(root.clone(), Store::connect(&url).await?, providers),
         root.join("web"),
     );
-    assert_eq!(read_preferences(&reopened).await?, strict);
+    assert_eq!(read_preferences(&reopened).await?, remembered);
 
     submit_job(&reopened, json!({"kind":"scan"})).await?;
-    assert_eq!(read_preferences(&reopened).await?, strict);
+    assert_eq!(read_preferences(&reopened).await?, remembered);
     let ids = library_ids(&reopened, json!({})).await?;
     assert_eq!(ids.len(), 1);
     let selected = submit_job(
         &reopened,
-        json!({"kind":"tag", "remember_sources":false, "selection":{"mode":"files","ids":ids},
-            "tagging":{"catalogs":ordered, "fields":["title"], "match_mode":"relaxed"}}),
+        json!({"kind":"tag", "remember_sources":false, "remember_match_mode":null,
+            "selection":{"mode":"files","ids":ids},
+            "tagging":{"catalogs":ordered, "fields":["title"], "match_mode":"strict"}}),
     )
     .await?;
     assert_eq!(selected.unchanged, 1);
     assert_eq!(json!(selected.tagging.catalogs), ordered);
-    assert_eq!(json!(selected.tagging.match_mode), "relaxed");
+    assert_eq!(json!(selected.tagging.match_mode), "strict");
     assert_eq!(
         read_preferences(&app).await?,
         (
@@ -842,6 +843,13 @@ async fn remembers_tagging_preferences_only_on_accepted_job_submission() -> Resu
             json!({"catalogs":null, "match_mode":"relaxed"})
         )
     );
+    submit_job(
+        &reopened,
+        json!({"kind":"tag", "remember_match_mode":false,
+            "tagging":{"catalogs":["musicbrainz"], "fields":["title"]}}),
+    )
+    .await?;
+    assert_eq!(read_preferences(&app).await?, defaults);
     Ok(())
 }
 

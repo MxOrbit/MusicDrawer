@@ -134,6 +134,31 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       return unwrap(await client.POST('/api/jobs', { body: body as components['schemas']['CreateJob'] }));
     },
 
+    async listRules(signal?: AbortSignal) {
+      return unwrap(await client.GET('/api/rules', { signal, cache: 'no-store' }));
+    },
+
+    async getRule(id: string, signal?: AbortSignal) {
+      return unwrap(await client.GET('/api/rules/{id}', { params: { path: { id } }, signal, cache: 'no-store' }));
+    },
+
+    async getRuleReferences(id: string, signal?: AbortSignal) {
+      return unwrap(await client.GET('/api/rules/{id}/references', { params: { path: { id } }, signal, cache: 'no-store' }));
+    },
+
+    async createRule(body: components['schemas']['CreateRule']) {
+      return unwrap(await client.POST('/api/rules', { body }));
+    },
+
+    async updateRule(id: string, body: components['schemas']['UpdateRule']) {
+      return unwrap(await client.PUT('/api/rules/{id}', { params: { path: { id } }, body }));
+    },
+
+    async deleteRule(id: string, version: number) {
+      const result = await client.DELETE('/api/rules/{id}', { params: { path: { id }, query: { version } } });
+      if (!result.response.ok) throw apiErrorFrom(result.response.status, result.error);
+    },
+
     async listCleanupCandidates(id: string, query: CleanupFilters & { offset: number; limit: number }, signal?: AbortSignal) {
       return unwrap(await client.GET('/api/jobs/{id}/cleanup/candidates', { params: { path: { id }, query }, signal, cache: 'no-store' }));
     },

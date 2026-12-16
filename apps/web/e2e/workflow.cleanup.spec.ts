@@ -139,11 +139,8 @@ test('reviews read-only cleanup results across pages and confirms a protected fo
 
   await page.getByRole('button', { name: text('cleanup.scanAgain'), exact: true }).click();
   await expect(inspector(page).getByRole('textbox', { name: text('newJob.directory') })).toHaveValue(`/${directory}`);
-  for (const category of CLEANUP_CATEGORIES) {
-    if (categories.includes(category)) await expect(categorySwitch(category)).toBeChecked();
-    else await expect(categorySwitch(category)).not.toBeChecked();
-  }
-  const nextJob = await submitScan(page, panel, directory, categories);
+  for (const category of CLEANUP_CATEGORIES) await expect(categorySwitch(category)).toBeChecked();
+  const nextJob = await submitScan(page, panel, directory, CLEANUP_CATEGORIES);
   expect(nextJob).not.toBe(jobId);
   await waitForCompletion(request, nextJob);
   await openJob(page, nextJob);

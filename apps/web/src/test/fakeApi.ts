@@ -36,6 +36,7 @@ import {
   type SourceActionKind,
   type SourceConfig,
   type TaggingPreferences,
+  type TaskRule,
   type WorkflowSummary,
 } from '../api/types';
 import { isUnresolvedTimeout, pairQualifies } from '../features/duplicates/groups';
@@ -216,6 +217,7 @@ export interface FakeApiState {
   /** The sources the server remembers for one-off tag jobs. Without them none are remembered. */
   taggingPreference?: Catalog[] | null;
   taggingMatchMode?: TaggingPreferences['match_mode'];
+  rules?: TaskRule[];
   /** Makes reading the remembered sources fail. */
   taggingPreferenceFailure?: Error;
   archivePreferences?: Partial<ArchivePreferences>;
@@ -321,6 +323,7 @@ export function createFakeApi(state: FakeApiState) {
   const created: unknown[] = [];
   let taggingPreference: Catalog[] | null = state.taggingPreference ?? null;
   let taggingMatchMode = state.taggingMatchMode;
+  const rules = [...(state.rules ?? [])];
   let taggingPreferenceReads = 0;
   const archivePreferences: ArchivePreferences = {
     album_directory_template: null,
@@ -737,6 +740,34 @@ export function createFakeApi(state: FakeApiState) {
       state.jobs = state.jobs.map((candidate) => candidate.id === id ? continued : candidate);
       return continued;
     },
+    async listRules() {
+      return [...rules];
+    },
+    async getRule(id) {
+      const rule = rules.find((rule) => rule.id === id);
+      if (!rule) throw new ApiError(404, 'rule_not_found', 'Rule not found');
+      return rule;
+    },
+    async getRuleReferences() {
+      return [];
+    },
+    async createRule(body) {
+      const rule = { ...body, id: crypto.randomUUID(), version: 1 };
+      rules.push(rule);
+      return rule;
+    },
+    async updateRule(id, body) {
+      const index = rules.findIndex((rule) => rule.id === id && rule.version === body.version);
+      if (index < 0) throw new ApiError(409, 'rule_changed', 'Rule changed');
+      const rule = { ...body, id, version: body.version + 1 };
+      rules[index] = rule;
+      return rule;
+    },
+    async deleteRule(id, version) {
+      const index = rules.findIndex((rule) => rule.id === id && rule.version === version);
+      if (index < 0) throw new ApiError(409, 'rule_changed', 'Rule changed');
+      rules.splice(index, 1);
+    },
     async createJob(body) {
       created.push(body);
       if (state.createFailure !== undefined) {
@@ -752,7 +783,9 @@ export function createFakeApi(state: FakeApiState) {
         duplicates: body.duplicates ?? null,
       });
       if (body.kind === 'tag') {
-        taggingMatchMode = tagging.match_mode;
+        if (body.remember_match_mode != null) {
+          taggingMatchMode = body.remember_match_mode ? tagging.match_mode : null;
+        }
         if (body.remember_sources != null) {
           taggingPreference = body.remember_sources ? [...tagging.catalogs] : null;
         }
@@ -760,7 +793,9 @@ export function createFakeApi(state: FakeApiState) {
       if (body.kind === 'archive_music' && body.archive_music) {
         const form = toMusicArchiveForm(body.archive_music);
         if (needsArchiveCatalogs(form)) {
-          archivePreferences.match_mode = form.albums.matchMode;
+          if (body.remember_match_mode != null) {
+            archivePreferences.match_mode = body.remember_match_mode ? form.albums.matchMode : null;
+          }
           if (form.albums.catalogs && body.remember_sources != null) {
             taggingPreference = body.remember_sources ? [...form.albums.catalogs] : null;
           }

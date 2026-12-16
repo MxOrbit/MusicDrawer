@@ -24,6 +24,7 @@ pub use source_cache::{SourceCacheEntry, SourceCacheKind};
 pub use source_links::SourceAlbumCandidate;
 pub(crate) use statistics::RequestOutcome;
 pub use statistics::Stage;
+pub use task_rules::{RuleConflict, RuleInUse};
 
 #[derive(Clone)]
 pub struct Store {
@@ -341,6 +342,7 @@ mod source_cache;
 mod source_links;
 mod sources;
 mod statistics;
+mod task_rules;
 mod timeouts;
 mod workflows;
 

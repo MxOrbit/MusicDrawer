@@ -1,20 +1,25 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, type QueryKey } from '@tanstack/react-query';
 import { useApi } from '../../api/ApiProvider';
-
-export const archivePreferenceKey = ['archive', 'preferences'] as const;
 
 export function useArchivePreferences(enabled: boolean) {
   const api = useApi();
-  return useQuery({
-    queryKey: archivePreferenceKey,
-    queryFn: ({ signal }) => api.getArchivePreferences(signal),
+  return useJobPreferences(['archive', 'preferences'], (signal) => api.getArchivePreferences(signal), enabled);
+}
+
+export function useJobPreferences<T>(queryKey: QueryKey, read: (signal: AbortSignal) => Promise<T>, enabled: boolean) {
+  const query = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => read(signal),
     enabled,
+    subscribed: enabled,
     gcTime: 0,
     staleTime: 0,
-    refetchOnMount: 'always',
     refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     retry: false,
   });
+  const pending = enabled && (query.isPending || query.isFetching);
+  return { pending, data: enabled && !pending && query.isSuccess ? query.data : undefined };
 }
 
 export interface RememberControl {
@@ -25,10 +30,6 @@ export interface RememberControl {
   label?: string;
 }
 
-export function resolveRemember(choice: boolean | undefined, saved: string | null | undefined) {
-  const hasSaved = typeof saved === 'string';
-  return {
-    checked: choice ?? hasSaved,
-    request: choice ?? (hasSaved ? true : undefined),
-  };
+export function resolveRemember(choice: boolean | undefined, hasSaved: boolean) {
+  return choice ?? (hasSaved ? true : undefined);
 }

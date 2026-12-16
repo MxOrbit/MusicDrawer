@@ -3,6 +3,7 @@ mod duplicates;
 mod library;
 mod library_delete;
 mod refinement;
+mod rules;
 mod sources;
 mod viewer;
 
@@ -69,6 +70,8 @@ struct CreateJob {
     /// True remembers the chosen source order, false clears it and omission keeps it.
     /// The change takes effect when the job is accepted.
     remember_sources: Option<bool>,
+    /// Remember or clear the matching mode for this task only. Omit to preserve it.
+    remember_match_mode: Option<bool>,
     remember_album_directory_template: Option<bool>,
     remember_album_filename_template: Option<bool>,
     remember_track_directory_template: Option<bool>,
@@ -214,7 +217,13 @@ async fn create_job(
         input.kind,
         JobKind::Refine | JobKind::Workflow | JobKind::LibraryDelete
     ) || input.kind != JobKind::Tag && input.tagging.is_some()
-        || input.remember_sources.is_some() && !uses_matching
+        || (input.remember_sources.is_some() || input.remember_match_mode.is_some())
+            && !uses_matching
+        || input.remember_match_mode.is_some()
+            && albums.is_some_and(|rule| {
+                rule.album_metadata_preference
+                    == crate::domain::organization::MetadataPreference::Online
+            })
         || (input.kind == JobKind::ArchiveMusic) != input.archive_music.is_some()
         || albums.is_none()
             && (input.remember_album_directory_template.is_some()
@@ -244,10 +253,7 @@ async fn create_job(
         let options = input
             .cleanup_scan
             .get_or_insert_with(CleanupOptions::default);
-        options.normalize();
-        if !options.valid() {
-            return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_job"));
-        }
+        validate_cleanup(options)?;
         app.normalize_directory_paths([&mut input.directory])
             .await
             .map_err(internal)?;
@@ -257,15 +263,11 @@ async fn create_job(
     }
     if let Some(options) = &input.archive_music {
         if albums.is_some_and(|rule| {
-            input.remember_album_directory_template == Some(true)
-                && (rule.destination.is_none() || rule.directory_template.is_empty())
-                || input.remember_album_filename_template == Some(true)
-                    && rule.filename_template.is_none()
+            input.remember_album_directory_template.is_some() && !rule.custom_directory
+                || input.remember_album_filename_template.is_some() && !rule.custom_filename
         }) || tracks.is_some_and(|rule| {
-            input.remember_track_directory_template == Some(true)
-                && (rule.destination.is_none() || rule.directory_template.is_empty())
-                || input.remember_track_filename_template == Some(true)
-                    && rule.filename_template.is_none()
+            input.remember_track_directory_template.is_some() && !rule.custom_directory
+                || input.remember_track_filename_template.is_some() && !rule.custom_filename
         }) {
             return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_template"));
         }
@@ -290,7 +292,7 @@ async fn create_job(
         album_filename_template: input.remember_album_filename_template,
         track_directory_template: input.remember_track_directory_template,
         track_filename_template: input.remember_track_filename_template,
-        remember_match_mode: uses_matching,
+        remember_match_mode: input.remember_match_mode,
     };
     let job = app
         .submit_manual(job, selected.as_deref(), preferences)
@@ -302,6 +304,14 @@ async fn create_job(
             duplicates::error(error)
         })?;
     Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+fn validate_cleanup(options: &mut CleanupOptions) -> Result<(), ApiError> {
+    options.normalize();
+    if !options.valid() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_job"));
+    }
+    Ok(())
 }
 
 fn validate_catalog(app: &Application, options: &TaggingOptions) -> Result<(), ApiError> {
@@ -723,6 +733,12 @@ async fn resume(
         library_delete::items,
         tagging_preferences,
         archive_preferences,
+        rules::list,
+        rules::detail,
+        rules::references,
+        rules::create,
+        rules::update,
+        rules::delete,
         create_job,
         queue,
         cancel_deletion,
@@ -822,6 +838,7 @@ pub fn router(app: Application, assets: PathBuf) -> Router {
         .merge(library::routes())
         .merge(library_delete::routes())
         .merge(refinement::routes())
+        .merge(rules::routes())
         .merge(sources::routes())
         .merge(viewer::routes())
         .route("/jobs/{id}/stats", get(stats))

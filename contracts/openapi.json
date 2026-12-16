@@ -3084,6 +3084,288 @@
         }
       }
     },
+    "/api/rules": {
+      "get": {
+        "tags": [
+          "rules"
+        ],
+        "operationId": "list_task_rules",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TaskRule"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "rules"
+        ],
+        "operationId": "create_task_rule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRule"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskRule"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/rules/{id}": {
+      "get": {
+        "tags": [
+          "rules"
+        ],
+        "operationId": "detail_task_rule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskRule"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "rules"
+        ],
+        "operationId": "update_task_rule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateRule"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskRule"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "rules"
+        ],
+        "operationId": "delete_task_rule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/rules/{id}/references": {
+      "get": {
+        "tags": [
+          "rules"
+        ],
+        "operationId": "references_task_rule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RuleReference"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/sources": {
       "get": {
         "tags": [
@@ -4107,7 +4389,7 @@
               },
               {
                 "$ref": "#/components/schemas/MatchMode",
-                "description": "Last accepted manual archive mode for a template that uses online album information."
+                "description": "Remembered manual archive mode for a template that uses online album information."
               }
             ]
           },
@@ -4148,6 +4430,36 @@
             ]
           }
         }
+      },
+      "ArchiveRuleOptions": {
+        "type": "object",
+        "description": "The caller chooses the input scope and mode for each run.",
+        "properties": {
+          "albums": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AlbumRule"
+              }
+            ]
+          },
+          "tracks": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TrackRule"
+              }
+            ]
+          },
+          "update_cue": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       },
       "ArchiveSelectionDifference": {
         "type": "object",
@@ -5269,6 +5581,13 @@
               "null"
             ]
           },
+          "remember_match_mode": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Remember or clear the matching mode for this task only. Omit to preserve it."
+          },
           "remember_sources": {
             "type": [
               "boolean",
@@ -5318,6 +5637,22 @@
         ],
         "properties": {
           "confirmation_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateRule": {
+        "type": "object",
+        "required": [
+          "name",
+          "config"
+        ],
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/RuleConfig"
+          },
+          "name": {
             "type": "string"
           }
         },
@@ -7604,6 +7939,83 @@
           }
         }
       },
+      "RuleConfig": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "tagging",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "tag"
+                ]
+              },
+              "tagging": {
+                "$ref": "#/components/schemas/TaggingOptions"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "archive_music",
+              "kind"
+            ],
+            "properties": {
+              "archive_music": {
+                "$ref": "#/components/schemas/ArchiveRuleOptions"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "archive_music"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "cleanup_scan",
+              "kind"
+            ],
+            "properties": {
+              "cleanup_scan": {
+                "$ref": "#/components/schemas/CleanupOptions"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "cleanup_scan"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "RuleReference": {
+        "type": "object",
+        "required": [
+          "directory",
+          "plan_id",
+          "step_id"
+        ],
+        "properties": {
+          "directory": {
+            "type": "string"
+          },
+          "plan_id": {
+            "type": "string"
+          },
+          "step_id": {
+            "type": "string"
+          }
+        }
+      },
       "ScanFileRequest": {
         "type": "object",
         "required": [
@@ -8117,9 +8529,33 @@
               },
               {
                 "$ref": "#/components/schemas/MatchMode",
-                "description": "Last accepted manual tagging mode. Omitted until a job has set it."
+                "description": "Remembered manual tagging mode. Omitted when using the default."
               }
             ]
+          }
+        }
+      },
+      "TaskRule": {
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "name",
+          "config"
+        ],
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/RuleConfig"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -8205,6 +8641,27 @@
           "best",
           "merge"
         ]
+      },
+      "UpdateRule": {
+        "type": "object",
+        "required": [
+          "version",
+          "name",
+          "config"
+        ],
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/RuleConfig"
+          },
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
       },
       "VersionedRelease": {
         "type": "object",

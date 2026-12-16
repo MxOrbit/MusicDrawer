@@ -1,4 +1,5 @@
 import { archiveSelectionReasons, musicArchive } from '../features/musicArchive/en.ts';
+import { rules } from '../features/rules/en.ts';
 
 export const en = {
   app: {
@@ -24,6 +25,19 @@ export const en = {
   controls: {
     closeDialog: 'Close dialog',
     cancel: 'Cancel',
+  },
+  rules: {
+    ...rules,
+    rememberMode: 'Remember this matching mode',
+    load: 'Load a rule for this task',
+    copied: 'Using a copy of “{{name}}” (v{{version}}). Changes apply to this task only.',
+    reset: 'Restore defaults and preferences',
+    replace: 'Replace the settings in this form?',
+    replaceConfirm: 'Replace settings',
+    failed: 'Could not complete the rule request. Try again.',
+    saveHint: 'Only task settings are saved. The folder, file selection and run scope stay with this task.',
+    savedCopy: 'Saved “{{name}}” as a new rule.',
+    emptySearch: 'No matching rules',
   },
   sourceCache: {
     prefer: 'Prefer cached source data',
@@ -319,6 +333,10 @@ export const en = {
     duplicate_group_not_found: 'This duplicate group no longer exists.',
     fingerprint_unavailable: 'Similar-audio matching is not available on this server. Run a strict scan instead.',
     invalid_job: 'These job options are not valid.',
+    invalid_rule: 'Check the rule name and task settings.',
+    rule_changed: 'This rule changed or was deleted. Reload to see the latest version.',
+    rule_not_found: 'This rule no longer exists.',
+    rule_in_use: 'Remove all plan references before deleting this rule.',
     invalid_source: 'These source settings are not valid.',
     invalid_schedule: 'The schedule is not valid. Check the time and time zone.',
     source_not_found: 'This source could not be found. It may have been deleted.',

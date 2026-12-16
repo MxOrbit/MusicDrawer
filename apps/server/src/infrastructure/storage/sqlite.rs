@@ -156,6 +156,19 @@ pub(super) async fn connect(url: &str) -> Result<SqlitePool> {
         .await
         .context("initializing library deletion jobs")?;
     }
+    let task_rules: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'task_rules')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if !task_rules {
+        sqlx::raw_sql(include_str!(
+            "../../../migrations/sqlite/0014_task_rules.sql"
+        ))
+        .execute(&mut *tx)
+        .await
+        .context("initializing task rules")?;
+    }
     tx.commit().await?;
     if !memory {
         enable_wal(&pool).await?;

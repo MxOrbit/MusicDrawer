@@ -1,4 +1,5 @@
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 
 use super::{Pool, Store};
 use crate::domain::{
@@ -7,20 +8,27 @@ use crate::domain::{
     tagging::MatchMode,
 };
 
+const SOURCES: &str = "sources";
+const TAG_MATCH_MODE: &str = "tag_match_mode";
+const ARCHIVE_MATCH_MODE: &str = "archive_match_mode";
 const ALBUM_DIRECTORY: &str = "album_directory";
 const ALBUM_FILENAME: &str = "album_filename";
-const ALBUM_CUSTOM_DIRECTORY: &str = "album_custom_directory";
-const ALBUM_FALLBACK_DIRECTORY: &str = "album_fallback_directory";
-const ALBUM_CUSTOM_FILENAME: &str = "album_custom_filename";
-const ALBUM_SKIP_MISSING_FILENAME: &str = "album_skip_missing_filename";
 const TRACK_DIRECTORY: &str = "track_directory";
 const TRACK_FILENAME: &str = "track_filename";
-const TRACK_CUSTOM_DIRECTORY: &str = "track_custom_directory";
-const TRACK_FALLBACK_DIRECTORY: &str = "track_fallback_directory";
-const TRACK_CUSTOM_FILENAME: &str = "track_custom_filename";
-const TRACK_SKIP_MISSING_FILENAME: &str = "track_skip_missing_filename";
-const TAG_MATCH_MODE: &str = "tag_match_mode";
-const ALBUM_MATCH_MODE: &str = "album_match_mode";
+
+#[derive(Deserialize, Serialize)]
+struct DirectoryTemplate<T> {
+    template: T,
+    custom: bool,
+    fallback: Option<T>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct FilenameTemplate<T> {
+    template: Option<T>,
+    custom: bool,
+    skip_missing: bool,
+}
 
 fn online_options(job: &Job) -> Option<(&[Catalog], MatchMode)> {
     match job.kind {
@@ -35,119 +43,93 @@ fn online_options(job: &Job) -> Option<(&[Catalog], MatchMode)> {
     }
 }
 
-pub(super) fn source_catalogs(job: &Job) -> Option<&[Catalog]> {
-    online_options(job).map(|(catalogs, _)| catalogs)
-}
+type Update = (&'static str, Option<String>);
 
-fn boolean(enabled: bool) -> &'static str {
-    if enabled { "true" } else { "false" }
-}
-
-type Update<'a> = (&'static str, Option<&'a str>);
-
-fn remember_template<'a>(
-    updates: &mut Vec<Update<'a>>,
+fn remember(
+    updates: &mut Vec<Update>,
+    key: &'static str,
     remember: Option<bool>,
-    entries: [Update<'a>; 3],
-) {
+    value: impl Serialize,
+) -> Result<()> {
     if let Some(save) = remember {
-        updates.extend(entries.map(|(key, value)| (key, value.filter(|_| save))));
+        let value = save.then(|| serde_json::to_string(&value)).transpose()?;
+        updates.push((key, value));
     }
+    Ok(())
 }
 
-pub(super) fn keyed_updates<'a>(job: &'a Job, preferences: &PreferenceUpdate) -> Vec<Update<'a>> {
+pub(super) fn updates(job: &Job, preferences: &PreferenceUpdate) -> Result<Vec<Update>> {
     let mut updates = Vec::new();
-    // The existing keyed table can store modes independently of the shared source order.
-    if preferences.remember_match_mode
-        && let Some((_, mode)) = online_options(job)
-    {
+    // Acquire preference keys in the same order in every submission.
+    if let Some((catalogs, mode)) = online_options(job) {
+        remember(&mut updates, SOURCES, preferences.sources, catalogs)?;
         let key = if job.kind == JobKind::Tag {
             TAG_MATCH_MODE
         } else {
-            ALBUM_MATCH_MODE
+            ARCHIVE_MATCH_MODE
         };
-        let value = match mode {
-            MatchMode::Strict => "strict",
-            MatchMode::Relaxed => "relaxed",
-        };
-        updates.push((key, Some(value)));
+        remember(&mut updates, key, preferences.remember_match_mode, mode)?;
     }
-    if let Some(options) = &job.archive_music {
+    if job.kind == JobKind::ArchiveMusic
+        && let Some(options) = &job.archive_music
+    {
         if let Some(rule) = &options.albums {
-            remember_template(
+            remember(
                 &mut updates,
+                ALBUM_DIRECTORY,
                 preferences.album_directory_template,
-                [
-                    (ALBUM_DIRECTORY, Some(&rule.directory_template)),
-                    (ALBUM_CUSTOM_DIRECTORY, Some(boolean(rule.custom_directory))),
-                    (ALBUM_FALLBACK_DIRECTORY, rule.fallback_directory.as_deref()),
-                ],
-            );
-            remember_template(
+                DirectoryTemplate {
+                    template: rule.directory_template.as_str(),
+                    custom: rule.custom_directory,
+                    fallback: rule.fallback_directory.as_deref(),
+                },
+            )?;
+            remember(
                 &mut updates,
+                ALBUM_FILENAME,
                 preferences.album_filename_template,
-                [
-                    (ALBUM_FILENAME, rule.filename_template.as_deref()),
-                    (ALBUM_CUSTOM_FILENAME, Some(boolean(rule.custom_filename))),
-                    (
-                        ALBUM_SKIP_MISSING_FILENAME,
-                        Some(boolean(rule.skip_missing_filename)),
-                    ),
-                ],
-            );
+                FilenameTemplate {
+                    template: rule.filename_template.as_deref(),
+                    custom: rule.custom_filename,
+                    skip_missing: rule.skip_missing_filename,
+                },
+            )?;
         }
         if let Some(rule) = &options.tracks {
-            remember_template(
+            remember(
                 &mut updates,
+                TRACK_DIRECTORY,
                 preferences.track_directory_template,
-                [
-                    (TRACK_DIRECTORY, Some(&rule.directory_template)),
-                    (TRACK_CUSTOM_DIRECTORY, Some(boolean(rule.custom_directory))),
-                    (TRACK_FALLBACK_DIRECTORY, rule.fallback_directory.as_deref()),
-                ],
-            );
-            remember_template(
+                DirectoryTemplate {
+                    template: rule.directory_template.as_str(),
+                    custom: rule.custom_directory,
+                    fallback: rule.fallback_directory.as_deref(),
+                },
+            )?;
+            remember(
                 &mut updates,
+                TRACK_FILENAME,
                 preferences.track_filename_template,
-                [
-                    (TRACK_FILENAME, rule.filename_template.as_deref()),
-                    (TRACK_CUSTOM_FILENAME, Some(boolean(rule.custom_filename))),
-                    (
-                        TRACK_SKIP_MISSING_FILENAME,
-                        Some(boolean(rule.skip_missing_filename)),
-                    ),
-                ],
-            );
+                FilenameTemplate {
+                    template: rule.filename_template.as_deref(),
+                    custom: rule.custom_filename,
+                    skip_missing: rule.skip_missing_filename,
+                },
+            )?;
         }
     }
-    updates
+    Ok(updates)
 }
 
 macro_rules! update {
     ($conn:expr, $job:expr, $preferences:expr) => {
-        if let Some(remember) = $preferences.sources
-            && let Some(catalogs) =
-                $crate::infrastructure::storage::preferences::source_catalogs($job)
-        {
-            let catalogs = remember
-                .then(|| serde_json::to_string(catalogs))
-                .transpose()?;
-            // A clear writes NULL on the same key so it serializes with saves even
-            // when the database has never stored a preference.
-            sqlx::query(
-                "INSERT INTO tagging_preferences (singleton, catalogs) VALUES (1, $1)
-                 ON CONFLICT (singleton) DO UPDATE SET catalogs = excluded.catalogs",
-            )
-            .bind(catalogs)
-            .execute($conn)
-            .await?;
-        }
         for (key, value) in
-            $crate::infrastructure::storage::preferences::keyed_updates($job, &$preferences)
+            $crate::infrastructure::storage::preferences::updates($job, &$preferences)?
         {
+            // A clear writes NULL on the same key so it serializes with a concurrent save.
             sqlx::query(
-                "INSERT INTO archive_preferences (template_key, template) VALUES ($1, $2)
-                 ON CONFLICT (template_key) DO UPDATE SET template = excluded.template",
+                "INSERT INTO job_preferences (preference_key, value) VALUES ($1, $2)
+                 ON CONFLICT (preference_key) DO UPDATE SET value = excluded.value",
             )
             .bind(key)
             .bind(value)
@@ -159,75 +141,65 @@ macro_rules! update {
 
 pub(super) use update;
 
-fn decode_match_mode(value: String) -> Result<MatchMode> {
-    Ok(serde_json::from_value(serde_json::Value::String(value))?)
-}
-
 impl Store {
-    pub(crate) async fn archive_preferences(&self) -> Result<ArchivePreferences> {
+    async fn saved_preferences(&self) -> Result<Vec<(String, String)>> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
-            let entries: Vec<(String, String)> = sqlx::query_as(
-                "SELECT template_key, template FROM archive_preferences WHERE template IS NOT NULL",
+            let entries = sqlx::query_as(
+                "SELECT preference_key, value FROM job_preferences WHERE value IS NOT NULL",
             )
             .fetch_all(&mut *tx)
             .await?;
             tx.commit().await?;
-            let mut preferences = ArchivePreferences::default();
-            for (key, value) in entries {
-                match key.as_str() {
-                    ALBUM_DIRECTORY => preferences.album_directory_template = Some(value),
-                    ALBUM_FILENAME => preferences.album_filename_template = Some(value),
-                    ALBUM_CUSTOM_DIRECTORY => {
-                        preferences.album_custom_directory = Some(value.parse()?)
-                    }
-                    ALBUM_FALLBACK_DIRECTORY => preferences.album_fallback_directory = Some(value),
-                    ALBUM_CUSTOM_FILENAME => {
-                        preferences.album_custom_filename = Some(value.parse()?)
-                    }
-                    ALBUM_SKIP_MISSING_FILENAME => {
-                        preferences.album_skip_missing_filename = Some(value.parse()?)
-                    }
-                    TRACK_DIRECTORY => preferences.track_directory_template = Some(value),
-                    TRACK_FILENAME => preferences.track_filename_template = Some(value),
-                    TRACK_CUSTOM_DIRECTORY => {
-                        preferences.track_custom_directory = Some(value.parse()?)
-                    }
-                    TRACK_FALLBACK_DIRECTORY => preferences.track_fallback_directory = Some(value),
-                    TRACK_CUSTOM_FILENAME => {
-                        preferences.track_custom_filename = Some(value.parse()?)
-                    }
-                    TRACK_SKIP_MISSING_FILENAME => {
-                        preferences.track_skip_missing_filename = Some(value.parse()?)
-                    }
-                    ALBUM_MATCH_MODE => preferences.match_mode = Some(decode_match_mode(value)?),
-                    _ => continue,
-                }
-            }
-            Ok(preferences)
+            Ok(entries)
         })
     }
 
-    pub async fn remembered_tagging_catalogs(&self) -> Result<Option<Vec<Catalog>>> {
-        Ok(self.tagging_preferences().await?.catalogs)
+    pub(crate) async fn archive_preferences(&self) -> Result<ArchivePreferences> {
+        let mut preferences = ArchivePreferences::default();
+        for (key, value) in self.saved_preferences().await? {
+            match key.as_str() {
+                ALBUM_DIRECTORY => {
+                    let saved: DirectoryTemplate<String> = serde_json::from_str(&value)?;
+                    preferences.album_directory_template = Some(saved.template);
+                    preferences.album_custom_directory = Some(saved.custom);
+                    preferences.album_fallback_directory = saved.fallback;
+                }
+                ALBUM_FILENAME => {
+                    let saved: FilenameTemplate<String> = serde_json::from_str(&value)?;
+                    preferences.album_filename_template = saved.template;
+                    preferences.album_custom_filename = Some(saved.custom);
+                    preferences.album_skip_missing_filename = Some(saved.skip_missing);
+                }
+                TRACK_DIRECTORY => {
+                    let saved: DirectoryTemplate<String> = serde_json::from_str(&value)?;
+                    preferences.track_directory_template = Some(saved.template);
+                    preferences.track_custom_directory = Some(saved.custom);
+                    preferences.track_fallback_directory = saved.fallback;
+                }
+                TRACK_FILENAME => {
+                    let saved: FilenameTemplate<String> = serde_json::from_str(&value)?;
+                    preferences.track_filename_template = saved.template;
+                    preferences.track_custom_filename = Some(saved.custom);
+                    preferences.track_skip_missing_filename = Some(saved.skip_missing);
+                }
+                ARCHIVE_MATCH_MODE => preferences.match_mode = Some(serde_json::from_str(&value)?),
+                _ => {}
+            }
+        }
+        Ok(preferences)
     }
 
     pub(crate) async fn tagging_preferences(&self) -> Result<TaggingPreferences> {
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
-            let (catalogs, mode): (Option<String>, Option<String>) = sqlx::query_as(
-                "SELECT (SELECT catalogs FROM tagging_preferences WHERE singleton = 1),
-                        (SELECT template FROM archive_preferences WHERE template_key = $1)",
-            )
-            .bind(TAG_MATCH_MODE)
-            .fetch_one(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            Ok(TaggingPreferences {
-                catalogs: catalogs.as_deref().map(serde_json::from_str).transpose()?,
-                match_mode: mode.map(decode_match_mode).transpose()?,
-            })
-        })
+        let mut preferences = TaggingPreferences::default();
+        for (key, value) in self.saved_preferences().await? {
+            match key.as_str() {
+                SOURCES => preferences.catalogs = Some(serde_json::from_str(&value)?),
+                TAG_MATCH_MODE => preferences.match_mode = Some(serde_json::from_str(&value)?),
+                _ => {}
+            }
+        }
+        Ok(preferences)
     }
 }
 
@@ -262,8 +234,9 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let url = format!("sqlite://{}", dir.path().join("library.db").display());
         let store = Store::connect(&url).await?;
-        assert_eq!(store.remembered_tagging_catalogs().await?, None);
-        assert_eq!(store.tagging_preferences().await?.match_mode, None);
+        let initial = store.tagging_preferences().await?;
+        assert_eq!(initial.catalogs, None);
+        assert_eq!(initial.match_mode, None);
         let mut saved = tag_job()?;
         saved.tagging.match_mode = MatchMode::Relaxed;
         store
@@ -271,7 +244,7 @@ mod tests {
                 &saved,
                 "first-root",
                 PreferenceUpdate {
-                    remember_match_mode: true,
+                    remember_match_mode: Some(true),
                     ..remember_sources(true)
                 },
             )
@@ -282,45 +255,39 @@ mod tests {
         let mut other = tag_job()?;
         other.tagging.catalogs = vec![Catalog::Qqmusic];
         store.create_scoped(&other, "second-root").await?;
+        let clear = || PreferenceUpdate {
+            remember_match_mode: Some(false),
+            ..remember_sources(false)
+        };
         let scan = queued(JobKind::Scan, String::new())?;
         store
-            .create_scoped_with_preferences(&scan, "second-root", remember_sources(false))
+            .create_scoped_with_preferences(&scan, "second-root", clear())
             .await?;
-        assert_eq!(
-            store.remembered_tagging_catalogs().await?,
-            Some(CATALOGS.to_vec())
-        );
-        assert_eq!(
-            store.tagging_preferences().await?.match_mode,
-            Some(MatchMode::Relaxed)
-        );
+        let saved_preferences = store.tagging_preferences().await?;
+        assert_eq!(saved_preferences.catalogs, Some(CATALOGS.to_vec()));
+        assert_eq!(saved_preferences.match_mode, Some(MatchMode::Relaxed));
         assert_eq!(store.archive_preferences().await?.match_mode, None);
         assert!(
             store
-                .create_scoped_with_preferences(&saved, "first-root", remember_sources(false))
+                .create_scoped_with_preferences(&saved, "first-root", clear())
                 .await
                 .is_err()
         );
-        assert_eq!(
-            store.remembered_tagging_catalogs().await?,
-            Some(CATALOGS.to_vec())
-        );
+        let preserved = store.tagging_preferences().await?;
+        assert_eq!(preserved.catalogs, saved_preferences.catalogs);
+        assert_eq!(preserved.match_mode, saved_preferences.match_mode);
         let cleared = tag_job()?;
         store
-            .create_scoped_with_preferences(&cleared, "second-root", remember_sources(false))
+            .create_scoped_with_preferences(&cleared, "second-root", clear())
             .await?;
         assert_eq!(
             store.get(&cleared.id).await?.unwrap().tagging.catalogs,
             CATALOGS
         );
         drop(store);
-        assert_eq!(
-            Store::connect(&url)
-                .await?
-                .remembered_tagging_catalogs()
-                .await?,
-            None
-        );
+        let reopened = Store::connect(&url).await?.tagging_preferences().await?;
+        assert_eq!(reopened.catalogs, None);
+        assert_eq!(reopened.match_mode, None);
         Ok(())
     }
 
@@ -348,7 +315,7 @@ mod tests {
         let mut job = tag_job()?;
         job.tagging.match_mode = MatchMode::Relaxed;
         let preferences = || PreferenceUpdate {
-            remember_match_mode: true,
+            remember_match_mode: Some(true),
             ..remember_sources(true)
         };
         assert!(
@@ -362,14 +329,14 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert_eq!(store.remembered_tagging_catalogs().await?, None);
+        assert_eq!(store.tagging_preferences().await?.catalogs, None);
 
         let Pool::Sqlite(pool) = &store.pool else {
             unreachable!();
         };
         sqlx::raw_sql(
-            "CREATE TRIGGER reject_preference BEFORE INSERT ON archive_preferences
-             WHEN NEW.template_key = 'tag_match_mode'
+            "CREATE TRIGGER reject_preference BEFORE INSERT ON job_preferences
+             WHEN NEW.preference_key = 'tag_match_mode'
              BEGIN SELECT RAISE(ABORT, 'injected preference failure'); END;",
         )
         .execute(pool)
@@ -386,8 +353,9 @@ mod tests {
                 .await?
                 .is_empty()
         );
-        assert_eq!(store.remembered_tagging_catalogs().await?, None);
-        assert_eq!(store.tagging_preferences().await?.match_mode, None);
+        let rolled_back = store.tagging_preferences().await?;
+        assert_eq!(rolled_back.catalogs, None);
+        assert_eq!(rolled_back.match_mode, None);
 
         sqlx::raw_sql("DROP TRIGGER reject_preference")
             .execute(pool)
@@ -402,14 +370,9 @@ mod tests {
                 .id,
             selection[0]
         );
-        assert_eq!(
-            store.remembered_tagging_catalogs().await?,
-            Some(CATALOGS.to_vec())
-        );
-        assert_eq!(
-            store.tagging_preferences().await?.match_mode,
-            Some(MatchMode::Relaxed)
-        );
+        let saved = store.tagging_preferences().await?;
+        assert_eq!(saved.catalogs, Some(CATALOGS.to_vec()));
+        assert_eq!(saved.match_mode, Some(MatchMode::Relaxed));
         Ok(())
     }
 
@@ -437,8 +400,8 @@ mod tests {
             unreachable!();
         };
         sqlx::raw_sql(
-            "CREATE TRIGGER reject_second_template BEFORE INSERT ON archive_preferences
-             WHEN (SELECT COUNT(*) FROM archive_preferences) = 1
+            "CREATE TRIGGER reject_second_template BEFORE INSERT ON job_preferences
+             WHEN NEW.preference_key = 'track_filename'
              BEGIN SELECT RAISE(ABORT, 'second template rejected'); END;",
         )
         .execute(pool)
@@ -497,8 +460,8 @@ mod tests {
             unreachable!();
         };
         sqlx::raw_sql(
-            "CREATE TRIGGER reject_template BEFORE INSERT ON archive_preferences
-             WHEN NEW.template_key = 'album_directory'
+            "CREATE TRIGGER reject_template BEFORE INSERT ON job_preferences
+             WHEN NEW.preference_key = 'album_directory'
              BEGIN SELECT RAISE(ABORT, 'template rejected'); END;",
         )
         .execute(pool)
@@ -510,7 +473,7 @@ mod tests {
                 PreferenceUpdate {
                     sources: Some(true),
                     album_directory_template: Some(true),
-                    remember_match_mode: true,
+                    remember_match_mode: Some(true),
                     ..Default::default()
                 },
             )
@@ -519,41 +482,64 @@ mod tests {
         assert!(error.to_string().contains("template rejected"));
         assert!(store.get(&job.id).await?.is_none());
         assert_eq!(
-            store.remembered_tagging_catalogs().await?,
+            store.tagging_preferences().await?.catalogs,
             Some(CATALOGS.to_vec())
         );
-        assert_eq!(store.archive_preferences().await?.match_mode, None);
+        let archive = store.archive_preferences().await?;
+        assert_eq!(archive.match_mode, None);
+        assert_eq!(archive.album_directory_template, None);
         Ok(())
     }
 
     #[tokio::test]
-    async fn concurrent_save_and_clear_share_one_key() -> Result<()> {
+    async fn concurrent_preference_save_and_clear_commit_consistently() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let url = format!("sqlite://{}", dir.path().join("library.db").display());
         let writer = Store::connect(&url).await?;
         let clearer = Store::connect(&url).await?;
-        let saved = tag_job()?;
+        let mut saved = tag_job()?;
+        saved.tagging.match_mode = MatchMode::Relaxed;
         let cleared = tag_job()?;
+        let remember_both = |remember| PreferenceUpdate {
+            remember_match_mode: Some(remember),
+            ..remember_sources(remember)
+        };
         tokio::try_join!(
-            writer.create_scoped_with_preferences(&saved, "first-root", remember_sources(true)),
-            clearer.create_scoped_with_preferences(
-                &cleared,
-                "second-root",
-                remember_sources(false)
-            ),
+            writer.create_scoped_with_preferences(&saved, "first-root", remember_both(true)),
+            clearer.create_scoped_with_preferences(&cleared, "second-root", remember_both(false)),
         )?;
         assert!(writer.get(&saved.id).await?.is_some());
         assert!(writer.get(&cleared.id).await?.is_some());
-        if let Some(preference) = writer.remembered_tagging_catalogs().await? {
-            assert_eq!(preference, CATALOGS);
+        let result = writer.tagging_preferences().await?;
+        match result.catalogs {
+            Some(catalogs) => {
+                assert_eq!(catalogs, CATALOGS);
+                assert_eq!(result.match_mode, Some(MatchMode::Relaxed));
+            }
+            None => assert_eq!(result.match_mode, None),
         }
-        let Pool::Sqlite(pool) = &writer.pool else {
-            unreachable!();
-        };
-        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tagging_preferences")
-            .fetch_one(pool)
-            .await?;
-        assert_eq!(rows, 1);
+
+        let mut source_job = tag_job()?;
+        source_job.tagging.catalogs = vec![Catalog::Qqmusic];
+        let mode_job = tag_job()?;
+        tokio::try_join!(
+            writer.create_scoped_with_preferences(
+                &source_job,
+                "first-root",
+                remember_sources(true)
+            ),
+            clearer.create_scoped_with_preferences(
+                &mode_job,
+                "second-root",
+                PreferenceUpdate {
+                    remember_match_mode: Some(true),
+                    ..Default::default()
+                }
+            ),
+        )?;
+        let result = writer.tagging_preferences().await?;
+        assert_eq!(result.catalogs, Some(vec![Catalog::Qqmusic]));
+        assert_eq!(result.match_mode, Some(MatchMode::Strict));
         Ok(())
     }
 }

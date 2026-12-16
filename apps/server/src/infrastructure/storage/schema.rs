@@ -178,23 +178,14 @@ where
     .await
     .context("initializing job failure details")?;
     sqlx::raw_sql(
-        "CREATE TABLE IF NOT EXISTS tagging_preferences (
-            singleton INTEGER NOT NULL PRIMARY KEY CHECK (singleton = 1),
-            catalogs TEXT
+        "CREATE TABLE IF NOT EXISTS job_preferences (
+            preference_key TEXT NOT NULL PRIMARY KEY,
+            value TEXT
         )",
     )
     .execute(&mut **tx)
     .await
-    .context("initializing tagging preferences")?;
-    sqlx::raw_sql(
-        "CREATE TABLE IF NOT EXISTS archive_preferences (
-            template_key TEXT NOT NULL PRIMARY KEY,
-            template TEXT
-        )",
-    )
-    .execute(&mut **tx)
-    .await
-    .context("initializing archive preferences")?;
+    .context("initializing manual job preferences")?;
     Ok(())
 }
 
@@ -222,8 +213,8 @@ mod tests {
         let mut tx = conn.begin().await?;
         initialize(&mut tx, INITIAL, false).await?;
         tx.commit().await?;
-        // Simulate a database initialized before these optional tables were introduced.
-        sqlx::raw_sql("DROP TABLE job_file_details; DROP TABLE tagging_preferences; DROP TABLE archive_preferences")
+        // Verify that initialization recreates missing optional tables.
+        sqlx::raw_sql("DROP TABLE job_file_details; DROP TABLE job_preferences")
             .execute(&mut conn)
             .await?;
         let mut tx = conn.begin().await?;
@@ -233,14 +224,10 @@ mod tests {
             .fetch_one(&mut conn)
             .await?;
         assert_eq!(details, 0);
-        let preferences: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tagging_preferences")
+        let preferences: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM job_preferences")
             .fetch_one(&mut conn)
             .await?;
         assert_eq!(preferences, 0);
-        let templates: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM archive_preferences")
-            .fetch_one(&mut conn)
-            .await?;
-        assert_eq!(templates, 0);
         Ok(())
     }
 }

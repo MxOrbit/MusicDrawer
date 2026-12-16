@@ -331,7 +331,8 @@ function AlbumOptions({ rule, update, remember }: {
                 remember={remember && { ...remember.sources, label: t('archiveAlbums.rememberSources') }} />
               <PreferSourceCache checked={rule.preferCache} onChange={(preferCache) => update({ preferCache })} />
               {strict ? <Text size="sm">{t('tagging.matchMode')} · {t('tagging.matchModes.strict')}</Text>
-                : <MatchModeField context="archiveAlbums" value={rule.matchMode} onChange={(matchMode) => update({ matchMode })} />}
+                : <MatchModeField context="archiveAlbums" value={rule.matchMode} remember={remember?.match_mode}
+                    onChange={(matchMode) => update({ matchMode })} />}
             </>
           ) : null}
         </Disclosure>

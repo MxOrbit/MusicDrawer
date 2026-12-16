@@ -3,7 +3,7 @@ import { useDisclosure } from '@mantine/hooks';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
-import type { ConsoleJobKind, CreateJobRequest, Job } from '../../api/types';
+import type { ConsoleJobKind, CreateJobRequest, Job, RuleConfig } from '../../api/types';
 import { AutomaticCleanupNotice, CleanupFields } from '../cleanup/CleanupFields';
 import { cleanupOptions, newCleanupForm } from '../cleanup/options';
 import { DuplicateFields } from '../duplicates/DuplicateFields';
@@ -15,6 +15,7 @@ import { MusicArchiveFields } from '../musicArchive/MusicArchiveFields';
 import { archiveDecisionRisks } from '../musicArchive/options';
 import { useMusicArchiveForm } from '../musicArchive/useMusicArchiveForm';
 import { AutomaticDecisionNotice } from '../organization/AutomaticDecisionNotice';
+import { RuleCopy } from '../rules/RuleCopy';
 import { TaggingFields } from '../tagging/TaggingFields';
 import { useTaggingOptions } from '../tagging/useTaggingOptions';
 import type { ActionTarget } from './inspectorRequest';
@@ -34,7 +35,9 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
   const [directory, setDirectory] = useState(target.kind === 'folder' ? target.directory : target.kind === 'missing_tags' ? target.job.directory : FILES_JOB_DIRECTORY);
   const [attempted, setAttempted] = useState(false);
   const [includeWeak, setIncludeWeak] = useState(false);
-  const [cleanupForm, setCleanupForm] = useState(() => newCleanupForm(target.kind === 'folder' ? target.cleanupCategories : undefined));
+  const [cleanupForm, setCleanupForm] = useState(() => newCleanupForm());
+  const [dirty, setDirty] = useState(false);
+  const [loadingRule, setLoadingRule] = useState(false);
   const tagging = useTaggingOptions(action === 'tag');
   const archiving = action === 'archive_music';
   const cleanup = action === 'cleanup_scan';
@@ -52,6 +55,21 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
   const invalidCleanup = cleanup && (target.kind !== 'folder' || cleanupForm.categories.length === 0);
   const emptySelection = target.kind === 'files' && target.scope.ids.length === 0;
   const createJob = useCreateJob(onCreated);
+  const { albums, tracks, update_cue } = archive.options;
+  const config: RuleConfig | undefined = archiving
+    ? { kind: action, archive_music: { albums, tracks, update_cue } }
+    : action === 'tag' ? { kind: action, tagging: tagging.value }
+    : cleanup ? { kind: action, cleanup_scan: cleanupOptions(cleanupForm) } : undefined;
+  const valid = archiving ? archive.ready && archive.valid : action === 'tag' ? tagging.isValid : !invalidCleanup;
+
+  function loadRule(next?: RuleConfig) {
+    if (action === 'tag') tagging.load(next?.kind === 'tag' ? next.tagging : undefined);
+    if (archiving) archive.load(next?.kind === 'archive_music' ? next.archive_music : undefined);
+    if (cleanup) setCleanupForm(newCleanupForm(next?.kind === 'cleanup_scan' ? next.cleanup_scan : undefined));
+    setDirty(false);
+    setAttempted(false);
+    createJob.reset();
+  }
   const failureDetail = createJob.error instanceof ApiError ? errorLabel(t, createJob.error) : null;
   const selection: CreateJobRequest['selection'] =
     target.kind === 'files' ? { mode: 'files', ids: target.scope.ids }
@@ -60,15 +78,12 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
 
   function submit() {
     setAttempted(true);
-    if (emptySelection || invalidCleanup || createJob.isPending) return;
-    if (action === 'tag' && !tagging.isValid) return;
-    if (archiving && (!archive.ready || !archive.valid)) return;
+    if (!valid || emptySelection || loadingRule || createJob.isPending) return;
     createJob.mutate({
       kind: action,
       directory,
       selection,
-      tagging: action === 'tag' ? tagging.value : undefined,
-      ...(action === 'tag' && tagging.rememberRequest !== undefined ? { remember_sources: tagging.rememberRequest } : {}),
+      ...(action === 'tag' ? { tagging: tagging.value, ...tagging.rememberRequest } : {}),
       duplicates: action === 'find_duplicates' ? { include_weak: includeWeak } : undefined,
       ...(archiving ? { ...archive.rememberRequest, archive_music: archive.options } : {}),
       ...(cleanup ? { cleanup_scan: cleanupOptions(cleanupForm) } : {}),
@@ -113,22 +128,27 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
             </Group>
           ) : null}
 
-          {action === 'tag' ? (
-            <TaggingFields
-              value={tagging.value}
-              onChange={tagging.onChange}
-              rememberSources={tagging.rememberSources}
-              rememberPending={tagging.rememberPending}
-              onRememberSourcesChange={tagging.onRememberSourcesChange}
-            />
-          ) : null}
-          {action === 'find_duplicates' ? <DuplicateFields includeWeak={includeWeak} onChange={setIncludeWeak} /> : null}
-          {cleanup ? <CleanupFields value={cleanupForm} onChange={setCleanupForm} /> : null}
-          {archiving && (archive.pending ? <Loader size="sm" role="status" /> : (
-            <MusicArchiveFields value={archive.form} onChange={archive.setForm} showErrors={attempted} remember={archive.remember}
-              sourceDirectory={sourceDirectory} scopeDirectory={directory} />
-          ))}
-          {archiving && attempted && !archive.valid && !noRule ? <Alert role="alert" color="red">{t('musicArchive.invalid')}</Alert> : null}
+          {config && <RuleCopy config={config} valid={valid} dirty={dirty} disabled={createJob.isPending}
+            onLoad={loadRule} onLoading={setLoadingRule} />}
+          <Stack gap="xs" inert={loadingRule} onChangeCapture={() => setDirty(true)}>
+            {action === 'tag' ? (
+              <TaggingFields
+                value={tagging.value}
+                onChange={(value) => { setDirty(true); tagging.onChange(value); }}
+                rememberMode={tagging.rememberMode}
+                rememberSources={tagging.rememberSources}
+                rememberPending={tagging.rememberPending}
+                onRememberSourcesChange={tagging.onRememberSourcesChange}
+              />
+            ) : null}
+            {action === 'find_duplicates' ? <DuplicateFields includeWeak={includeWeak} onChange={setIncludeWeak} /> : null}
+            {cleanup ? <CleanupFields value={cleanupForm} onChange={setCleanupForm} /> : null}
+            {archiving && (archive.pending ? <Loader size="sm" role="status" /> : (
+              <MusicArchiveFields value={archive.form} onChange={(value) => { setDirty(true); archive.setForm(value); }} showErrors={attempted} remember={archive.remember}
+                sourceDirectory={sourceDirectory} scopeDirectory={directory} />
+            ))}
+            {archiving && attempted && !archive.valid && !noRule ? <Alert role="alert" color="red">{t('musicArchive.invalid')}</Alert> : null}
+          </Stack>
 
           {createJob.isError ? (
             <Alert color="red" role="alert">
@@ -146,7 +166,7 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
           onClick={archiving ? submit : undefined}
           loading={createJob.isPending}
           disabled={
-            emptySelection || invalidCleanup || (action === 'tag' && !tagging.isValid)
+            loadingRule || emptySelection || invalidCleanup || (action === 'tag' && !tagging.isValid)
             || (archiving && (!archive.ready || noRule))
           }
         >
