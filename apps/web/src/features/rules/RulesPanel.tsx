@@ -1,4 +1,4 @@
-import { Alert, Button, Group, Loader, Modal, Stack, Text } from '@mantine/core';
+import { Alert, Button, Group, Loader, Modal, Stack, Text, Title } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { useMutation } from '@tanstack/react-query';
 import { useLayoutEffect, useRef, useState } from 'react';
@@ -59,7 +59,8 @@ export function RulesPanel() {
 
   return (
     <Stack className={classes.panel} gap="md">
-      <Group justify="flex-end">
+      <Group justify="space-between" align="center">
+        <Title order={2} size="h4">{t('rules.title')}</Title>
         <Button ref={createButton} aria-haspopup="dialog" onClick={(event) => open({ action: 'create' }, event.currentTarget)}>
           {t('rules.create')}
         </Button>
