@@ -83,6 +83,7 @@
 
 .directoryActions button,
 .triggerActions button,
+.wrapButton,
 .plan a {
   max-inline-size: 100%;
   white-space: normal;
@@ -94,6 +95,46 @@
   padding: var(--mantine-spacing-xs);
   border: 1px solid var(--md-rule);
   border-radius: var(--mantine-radius-sm);
+}
+
+.listenerBadge {
+  max-inline-size: 100%;
+  block-size: auto;
+  min-block-size: var(--badge-height);
+  padding-block: 2px;
+}
+
+.listenerBadgeLabel {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.fileTriggers {
+  padding-block-start: var(--mantine-spacing-sm);
+  border-block-start: 1px solid var(--md-rule);
+}
+
+.fileCondition {
+  position: relative;
+  min-inline-size: 0;
+  margin: 0;
+  padding: var(--mantine-spacing-xs);
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-sm);
+}
+
+.fileCondition > legend {
+  max-inline-size: calc(100% - 2rem);
+  padding-inline: 4px;
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 500;
+}
+
+.removeCondition {
+  position: absolute;
+  inset-block-start: -6px;
+  inset-inline-end: var(--mantine-spacing-xs);
+  background: var(--md-surface);
 }
 
 .path {

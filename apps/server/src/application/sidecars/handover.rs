@@ -185,7 +185,7 @@ impl Application {
             || (inputs.owner != job.id
                 && (job.selection.is_some() || !contains_path(&job.directory, directory)))
             || !self
-                .source_archive_candidate_allowed(job, directory)
+                .source_archive_directory_allowed(job, directory)
                 .await?
         {
             return Err(blocked(
@@ -277,7 +277,7 @@ impl Application {
 
     async fn finish_displaced(&self, job: &Job, mut work: Work, mut saved: String) -> Result<()> {
         if !self
-            .source_archive_candidate_allowed(job, &work.source)
+            .source_archive_directory_allowed(job, &work.source)
             .await?
             || work.job != job.id
                 && (job.selection.is_some() || !contains_path(&job.directory, &work.source))

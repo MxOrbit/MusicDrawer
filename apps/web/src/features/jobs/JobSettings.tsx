@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next';
 import type { Job } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { cleanupCategories } from '../cleanup/options';
+import { FileEventSummary } from '../listeners/ListenerPage';
 import { MusicArchiveSettings } from '../musicArchive/MusicArchiveSettings';
 import { ScheduleDescription } from '../sources/ScheduleDescription';
 import { catalogName } from '../tagging/catalogs';
@@ -30,6 +31,15 @@ export function JobSettings({ job }: { job: Job }) {
       <dt>{t('detail.startedBy')}</dt>
       <dd><JobOriginText job={job} /></dd>
     </div>
+    {origin?.file_event ? (
+      <div>
+        <dt>{t('origin.trigger.filesystem')}</dt>
+        <dd>
+          {t('listenerDetail.trigger', { id: origin.trigger_id })} · {t('listenerDetail.matches', { total: origin.file_event.count })}
+          <FileEventSummary job={job} detailed />
+        </dd>
+      </div>
+    ) : null}
     {origin?.schedule ? (
       <div>
         <dt>{t('plans.schedules')}</dt>

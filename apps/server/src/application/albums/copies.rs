@@ -10,7 +10,7 @@ use super::{
     planning::annotate_secondary,
 };
 use crate::{
-    application::queue::check_cancelled,
+    application::queue::{check_cancelled, spawn_publication},
     domain::{
         diagnostics::{FileError, FileErrorStage},
         inventory::{InventoryObservation, ObservationChange},
@@ -145,13 +145,13 @@ impl Application {
             let job_id = job.id.clone();
             let input_path = item.path.clone();
             let content_plan = content_plan.cloned();
-            let filter = job.automation_ignore();
+            let filter = job.output_ignore();
             let automated = job.origin.is_some();
             let outcome = match planned {
                 Err(error) if error.is::<Deferred>() => return Err(error),
                 Err(error) => Ok(Err(error)),
                 Ok(()) => {
-                    crate::application::queue::spawn_publication(move || {
+                    spawn_publication(self.activity.recording(move || {
                         let mut evidence = if published_only {
                             None
                         } else {
@@ -416,7 +416,7 @@ impl Application {
                             assembled,
                             identity,
                         ))))
-                    })
+                    }))
                     .await?
                 }
             };

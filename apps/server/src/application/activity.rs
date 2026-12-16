@@ -40,9 +40,19 @@ impl std::error::Error for ObservationError {
 pub(super) struct Activity {
     waiting: Arc<Mutex<HashMap<String, JobActivity>>>,
     busy: Arc<Mutex<HashMap<String, BusyFiles>>>,
+    pub(super) publications: activity::Publications,
 }
 
 impl Activity {
+    /// Carry this library's publication sink into a blocking filesystem worker.
+    pub(super) fn recording<F: FnOnce() -> T, T>(
+        &self,
+        operation: F,
+    ) -> impl FnOnce() -> T + use<F, T> {
+        let publications = self.publications.clone();
+        move || publications.scope(operation)
+    }
+
     fn observe(
         &self,
         job: &str,
@@ -166,6 +176,17 @@ impl Activity {
         let Ok(changes) = evidence.confirmed(root, replacement) else {
             return;
         };
+        // The last child publication changes its parent again after mkdir.
+        // File receipts already come from the exact rename or exchange.
+        for change in &changes {
+            if let Some(after) = &change.after
+                && after.directory()
+                && let Some(path) = change.path.to_str()
+            {
+                self.publications
+                    .verified(path, change.before.clone(), change.after.clone());
+            }
+        }
         self.record_changes(&changes);
     }
 
@@ -175,6 +196,8 @@ impl Activity {
         before: Option<activity::EntryStamp>,
         after: Option<activity::EntryStamp>,
     ) {
+        self.publications
+            .verified(path, before.clone(), after.clone());
         self.record_changes(&[activity::OwnChange {
             path: path.into(),
             before,

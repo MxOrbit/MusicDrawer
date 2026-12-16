@@ -153,7 +153,12 @@ impl Application {
             let root = self.root.clone();
             let end = if let Some(checkpoint) = &work.checkpoint {
                 let checkpoint = checkpoint.clone();
-                match spawn_blocking(move || links::advance_remove(&root, &checkpoint)).await?? {
+                match spawn_blocking(
+                    self.activity
+                        .recording(move || links::advance_remove(&root, &checkpoint)),
+                )
+                .await??
+                {
                     links::RemovalStep::Checkpoint(next) => {
                         work.checkpoint = Some(next);
                         None

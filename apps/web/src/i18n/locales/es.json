@@ -604,6 +604,7 @@
     "input_one": "{{count, number}} pista nueva",
     "input_other": "{{count, number}} pistas nuevas",
     "input_many": "{{count, number}} pistas nuevas",
+    "matches": "Eventos coincidentes · {{total, number}}",
     "fromScan": "Escaneo de origen",
     "trigger": "Disparador {{id}}"
   },
@@ -612,7 +613,8 @@
     "trigger": {
       "manual": "Ejecución manual",
       "schedule": "Ejecución programada",
-      "scan_added": "Música nueva detectada en un escaneo"
+      "scan_added": "Música nueva detectada en un escaneo",
+      "filesystem": "Evento de archivo"
     }
   },
   "sources": {
@@ -651,6 +653,95 @@
       "affected_many": "{{count, number}} ejecuciones afectadas continuarán con los ajustes enviados. Los cambios se aplicarán a futuras ejecuciones.",
       "view": "Ver ejecución afectada",
       "viewIndexed": "Ver ejecución afectada {{index, number}}"
+    }
+  },
+  "fileEvents": {
+    "title": "Eventos de archivo",
+    "add": "Añadir disparador de archivo",
+    "position": "Disparador de archivo {{position, number}}",
+    "enable": "Activar disparador de archivo",
+    "priorityHint": "Para cada evento de archivo, el primer disparador activado que coincida iniciará este plan.",
+    "drag": "Arrastra el disparador de archivo {{position, number}} para cambiar su prioridad",
+    "moveUp": "Mover el disparador de archivo {{position, number}} hacia arriba",
+    "moveDown": "Mover el disparador de archivo {{position, number}} hacia abajo",
+    "remove": "Quitar el disparador de archivo {{position, number}}",
+    "kind": {
+      "created": "Añadido",
+      "modified": "Modificado",
+      "moved": "Movido o renombrado",
+      "deleted": "Eliminado"
+    },
+    "category": {
+      "music": "Archivos de música",
+      "track_attachment": "Archivos adjuntos de pistas",
+      "album_image": "Imágenes de álbum",
+      "album_attachment": "Otros archivos adjuntos de álbum",
+      "directory": "Carpetas",
+      "all_files": "Todos los archivos"
+    },
+    "conditions": {
+      "title": "Condiciones de coincidencia",
+      "logic": "Puede coincidir cualquier grupo. Dentro de un grupo, cada fila debe coincidir y basta con cualquier valor de una fila.",
+      "group": "Grupo de condiciones {{position, number}}",
+      "add": "Añadir grupo de condiciones",
+      "remove": "Quitar grupo de condiciones {{position, number}}",
+      "event": "Evento",
+      "type": "Tipo de archivo",
+      "include": "Patrones de archivo personalizados",
+      "includeHint": "Escribe una extensión, un nombre de archivo o un glob por línea. La coincidencia no distingue mayúsculas de minúsculas. Ejemplos: {{examples}}.",
+      "location": "Ubicación",
+      "locationHint": "Escribe un glob por línea, relativo a esta carpeta, como {{pattern}}. Déjalo en blanco para coincidir con cualquier ubicación.",
+      "exclude": "Patrones excluidos",
+      "excludeHint": "Las exclusiones tienen prioridad sobre todos los grupos. Escribe un patrón por línea, como {{pattern}}.",
+      "choose": "Elige uno o varios",
+      "noOptions": "No hay opciones coincidentes",
+      "eventRequired": "Elige al menos un evento.",
+      "typeRequired": "Elige un tipo de archivo o escribe un patrón de archivo personalizado.",
+      "incomplete": "Completa las condiciones de coincidencia."
+    },
+    "scopeLabel": "Alcance de procesamiento",
+    "scope": {
+      "unit": "Unidades musicales relacionadas",
+      "folder": "Carpeta modificada",
+      "tree": "Carpeta modificada y subcarpetas",
+      "source": "Toda la carpeta de automatización"
+    },
+    "scopeExamples": {
+      "unit": "Un cambio en {{file}} selecciona su unidad musical.",
+      "folder": "Un cambio en {{file}} selecciona los archivos directamente en {{folder}}.",
+      "tree": "Un cambio en {{file}} selecciona los archivos en {{folder}} y sus subcarpetas.",
+      "source": "Un cambio en {{file}} puede iniciar el procesamiento en toda esta carpeta de automatización."
+    },
+    "scopeRisk": "Los pasos pueden cambiar o eliminar otros archivos dentro de este alcance cuando sus reglas lo permiten.",
+    "includeUnmatched": "Contar los eventos sin coincidencia en el periodo de silencio",
+    "includeUnmatchedHint": "Estos eventos solo amplían el periodo de silencio de un lote coincidente.",
+    "summary": {
+      "match": "{{events}} · {{types}} · {{location}}",
+      "anyLocation": "Cualquier ubicación",
+      "moreGroups_one": "O {{count, number}} grupo más",
+      "moreGroups_other": "O {{count, number}} grupos más",
+      "moreGroups_many": "O {{count, number}} grupos más",
+      "scope": "Alcance de procesamiento · {{scope}}"
+    },
+    "quiet": {
+      "title": "Periodo de silencio de eventos de archivo",
+      "seconds": "Periodo de silencio (segundos)",
+      "secondsHint": "Espera este tiempo tras el último cambio contado antes de poner el lote en cola. El valor predeterminado es de 10 segundos.",
+      "modeLabel": "Cómo contar los cambios",
+      "mode": {
+        "source": "En toda la carpeta de automatización",
+        "folder": "Por separado para cada carpeta modificada",
+        "scope": "Por separado para cada alcance de procesamiento"
+      },
+      "includeIgnored": "Contar las rutas ignoradas en el periodo de silencio",
+      "includeIgnoredHint": "Las escrituras en rutas ignoradas solo amplían el periodo de silencio de un lote coincidente."
+    },
+    "listener": {
+      "scan": "Detección por escaneo",
+      "sourceStatus": "{{source}} · {{status}}",
+      "ready": "Listo",
+      "inactive": "Inactivo",
+      "issue": "Problema del servicio"
     }
   },
   "plans": {

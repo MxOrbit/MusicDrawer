@@ -228,7 +228,7 @@ impl Application {
         intent: &merge_audio::Intent,
     ) -> Result<AlternateLinks> {
         let key = self.inventory_root_key()?;
-        let ignored = job.automation_ignore();
+        let ignored = job.output_ignore();
         let lyrics = intent.lyric_moves();
         let sources = std::iter::once((intent.source_path(), intent.output_identity()))
             .chain(
@@ -277,7 +277,7 @@ impl Application {
         if !has_automation_exclusions(job) {
             return Ok(None);
         }
-        let ignored = job.automation_ignore();
+        let ignored = job.output_ignore();
         let key = self.inventory_root_key()?;
         let mut candidates = Vec::new();
         for target in targets {
@@ -481,7 +481,7 @@ impl Application {
             .root_key(&job.id)
             .await?
             .unwrap_or(root_key(&self.root)?);
-        let ignored = job.automation_ignore();
+        let ignored = job.output_ignore();
         let replaced_audio = replaced_targets.remove(&item.actual_path);
         if !item.actual_path.is_empty()
             && (source_path != item.actual_path || replaced_audio.is_some())
@@ -648,7 +648,7 @@ impl Application {
 
     async fn continue_links(&self, job: &Job, mut work: LinkWork) -> Result<()> {
         let published_only = job.status.is_terminal();
-        let ignored = job.automation_ignore();
+        let ignored = job.output_ignore();
         while let Some(task) = work.remaining.last().cloned() {
             if !published_only {
                 queue::check_cancelled()?;
@@ -962,7 +962,7 @@ impl Application {
         let root = self.root.clone();
         let path = path.to_owned();
         let activity = self.activity.clone();
-        queue::spawn_publication(move || {
+        queue::spawn_publication(self.activity.recording(move || {
             if !terminal {
                 queue::check_cancelled()?;
             }
@@ -993,7 +993,7 @@ impl Application {
                 }
                 Err(error) => return Err(error),
             })
-        })
+        }))
         .await?
     }
 

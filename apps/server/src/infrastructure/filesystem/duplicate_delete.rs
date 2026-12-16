@@ -1384,6 +1384,7 @@ fn advance_with(
         return Ok(intent.removed(id, None));
     }
 
+    let publication = super::activity::publishing(&entry.path);
     let guards = if slot.is_none() {
         if let Some(reason) = invalid(false, verify_content)? {
             return Ok(intent.stopped(id, reason));
@@ -1460,6 +1461,9 @@ fn advance_with(
             // inode number reused while no live descriptor was held.
             entry.stamp.born.is_some()
         };
+        if known && guards.is_some() && entry.stamp.after_rename(&staged) {
+            publication.confirm(visible.as_ref().map(super::activity::EntryStamp::of), None);
+        }
         if known
             && entry.stamp.after_rename(&staged)
             && staged.hash_at(&stage, SLOT)?.as_deref() == Some(&entry.digest)

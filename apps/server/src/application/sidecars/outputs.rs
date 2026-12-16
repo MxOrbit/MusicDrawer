@@ -182,9 +182,9 @@ impl Application {
         let directory = self.sidecar_directory(job, source).await?;
         let folder = folder_plan.map_or_else(|| parent(target), |plan| plan.target.as_str());
         if !self
-            .source_archive_candidate_allowed(job, &directory)
+            .source_archive_directory_allowed(job, &directory)
             .await?
-            || job.automation_ignores(target)
+            || job.output_ignored(target)
         {
             return Ok(());
         }
@@ -381,7 +381,7 @@ impl Application {
                 if job.selection.is_some()
                     || !contains_path(&job.directory, &work.source)
                     || !self
-                        .source_archive_candidate_allowed(job, &work.source)
+                        .source_archive_directory_allowed(job, &work.source)
                         .await?
                     || Rule::for_job(job, rule.album) != Some((rule, &work.anchor))
                     || update_cue(job) != work.update_cue

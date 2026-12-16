@@ -1,5 +1,6 @@
 import { Alert, Button, Group, Loader, Stack, Text } from '@mantine/core';
 import { IconArrowLeft } from '@tabler/icons-react';
+import { isListenerJob } from '../queue/listenerQueue';
 import { useTranslation } from 'react-i18next';
 import { Link, useParams } from 'react-router';
 import type { Job, ListenerBatch } from '../../api/types';
@@ -12,13 +13,47 @@ import classes from './ListenerPage.module.css';
 
 export function RunBackLink({ job }: { job: Job }) {
   const { t } = useTranslation();
-  const source = job.origin?.trigger === 'scan_added' ? job.origin.source_id : undefined;
+  const source = isListenerJob(job) ? job.origin?.source_id : undefined;
   return (
     <Link className={page.back} to={source ? `/automation/listeners/${encodeURIComponent(source)}` : '/'}
       aria-label={source ? t('listenerDetail.title') : t('library.backLabel')}>
       <IconArrowLeft size={14} aria-hidden />
       {source ? t('listenerDetail.title') : t('library.back')}
     </Link>
+  );
+}
+
+export function FileEventSummary({ job, detailed = false }: { job: Job; detailed?: boolean }) {
+  const { t, i18n } = useTranslation();
+  const format = useFormatters();
+  const event = job.origin?.file_event;
+  if (!event) return null;
+  const locale = i18n.resolvedLanguage ?? i18n.language;
+  const time = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' });
+  const list = new Intl.ListFormat(locale, { type: 'disjunction' });
+  const paths = job.origin?.event_paths ?? [];
+  return (
+    <Stack gap={4} className={classes.event}>
+      <span>
+        {t(`fileEvents.kind.${event.kind}`)} · {event.from ? <><bdi>{event.from}</bdi> → </> : null}
+        <bdi>{event.path}</bdi>
+      </span>
+      <span>{t(`fileEvents.scope.${event.scope}`)} · {time.formatRange(event.first_at, Math.max(event.first_at, event.last_at))}</span>
+      {detailed ? <>
+        {paths.length ? <span>{paths.slice(0, 10).map((path) => <bdi key={path}>/{path} </bdi>)}{paths.length > 10 ? '…' : null}</span> : null}
+        <span>{t(`fileEvents.quiet.mode.${event.quiet.mode ?? 'source'}`)} · {format.duration((event.quiet.seconds ?? 10) * 1000)}</span>
+        {event.quiet.include_ignored ? <span>{t('fileEvents.quiet.includeIgnored')}</span> : null}
+        {event.filter.include_unmatched ? <span>{t('fileEvents.includeUnmatched')}</span> : null}
+        {event.filter.groups.map((group, index) => (
+          <span key={index}>{t('fileEvents.summary.match', {
+            events: list.format(group.events.map((kind) => t(`fileEvents.kind.${kind}`))),
+            types: list.format([...(group.categories ?? []).map((category) => t(`fileEvents.category.${category}`)), ...group.include ?? []]),
+            location: group.paths?.length ? list.format(group.paths) : t('fileEvents.summary.anyLocation'),
+          })}</span>
+        ))}
+        {event.filter.exclude?.length ? <span>{t('fileEvents.conditions.exclude')} · {list.format(event.filter.exclude)}</span> : null}
+      </> : null}
+    </Stack>
   );
 }
 
@@ -33,14 +68,17 @@ function BatchRow({ batch }: { batch: ListenerBatch }) {
           {job.origin?.plan_name} · {format.dateTime(job.created_at)}
         </Link>
         <StatusBadge status={job.status} />
-        <Text size="sm">{t('listenerDetail.input', { count: input_count })}</Text>
+        <Text size="sm">{job.origin?.file_event
+          ? t('listenerDetail.matches', { total: input_count })
+          : t('listenerDetail.input', { count: input_count })}</Text>
         {job.failed > 0 ? <Text size="sm" c="red">{t('workflow.failedFiles', { count: job.failed })}</Text> : null}
       </Group>
       <Group gap="sm" className={page.meta}>
-        <span>{t('origin.trigger.scan_added')}</span>
+        <span>{t(job.origin?.file_event ? 'origin.trigger.filesystem' : 'origin.trigger.scan_added')}</span>
         <span>{t('listenerDetail.trigger', { id: job.origin?.trigger_id })}</span>
-        <Link className={page.back} to={`/jobs/${encodeURIComponent(scan_id)}`}>{t('listenerDetail.fromScan')}</Link>
+        {scan_id ? <Link className={page.back} to={`/jobs/${encodeURIComponent(scan_id)}`}>{t('listenerDetail.fromScan')}</Link> : null}
       </Group>
+      <FileEventSummary job={job} />
       <JobQueueDetails jobId={job.id} />
     </li>
   );
@@ -50,8 +88,8 @@ export function ListenerPage() {
   const { sourceId = '' } = useParams();
   const { t } = useTranslation();
   const listeners = useListeners();
-  const history = useListenerBatches(sourceId);
   const listener = listeners.data?.find(({ source_id }) => source_id === sourceId);
+  const history = useListenerBatches(sourceId, listener?.enabled);
   const batches = history.data?.pages.flat() ?? [];
   const directory = listener?.directory ?? batches[0]?.job.directory;
   return (
@@ -72,7 +110,12 @@ export function ListenerPage() {
           </Group>
         ) : null}
       </div>
-      {listener?.incident ? <Alert color="red" title={t('sources.listener.incident')}>{listener.incident.message}</Alert> : null}
+      {listener?.incident ? <Alert color="red" title={t('sources.listener.incident')}>
+        {listener.files_enabled ? `${t('fileEvents.title')} · ` : null}{listener.incident.message}
+        {listener.files_enabled && listener.scan_enabled ? <Text size="sm">{t('fileEvents.listener.sourceStatus', {
+          source: t('fileEvents.listener.scan'), status: t('fileEvents.listener.ready'),
+        })}</Text> : null}
+      </Alert> : null}
       {listeners.isError || history.isError ? (
         <Alert color="red" role="alert">
           <Group>

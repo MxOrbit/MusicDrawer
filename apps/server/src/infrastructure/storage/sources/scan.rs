@@ -13,7 +13,9 @@ use crate::{
         organization::ArchiveMode,
         sources::{ScanPublication, Source, Trigger, closest_source, contains_path},
     },
-    infrastructure::storage::inventory::selected_inventory_ids,
+    infrastructure::storage::{
+        inventory::selected_inventory_ids, listeners::insert_listener_batch,
+    },
 };
 
 const IMPORT_SCAN_ENTRIES: &str = "UPDATE inventory_files SET first_scan_job_id = $1
@@ -75,6 +77,8 @@ fn scan_rule_versions<'a>(
         ensure!(
             origin.trigger == Trigger::ScanAdded
                 && origin.trigger_id == trigger.id
+                && origin.file_event.is_none()
+                && origin.event_paths.is_empty()
                 && origin.schedule.is_none()
                 && origin.tick.is_none()
                 && origin.ignore == source.config.ignore
@@ -158,19 +162,12 @@ macro_rules! queue_listener_batches {
                 })
                 .collect();
             write_plan!($conn, $pg, $root, run, &selected);
-            let inserted = sqlx::query(
-                "INSERT INTO listener_batches (run_id, source_id, scan_id, input_count, ordinal)
-                 SELECT $1, $2, $3, $4, position FROM queue_entries WHERE job_id = $1",
-            )
-            .bind(&run.id)
-            .bind(&origin.source_id)
-            .bind($scan)
-            .bind(i64::try_from(ids.len())?)
-            .execute($conn)
-            .await?;
-            ensure!(
-                inserted.rows_affected() == 1,
-                "listener batch is missing its queue entry"
+            insert_listener_batch!(
+                $conn,
+                &run.id,
+                &origin.source_id,
+                $scan,
+                i64::try_from(ids.len())?
             );
         }
     }};
@@ -212,12 +209,14 @@ macro_rules! extend_listener_inputs {
             .map(|(id, _)| id)
             .collect();
         if !ids.is_empty() {
-            let downstream: Vec<(String, Option<String>)> = sqlx::query_as(
+            // A null selection keeps the step's original event or directory scope.
+            let downstream: Vec<(String, String)> = sqlx::query_as(
                 "SELECT j.id, j.selection FROM workflow_steps scan
                  JOIN workflow_steps later ON later.run_id = scan.run_id AND later.ordinal > scan.ordinal
                  JOIN jobs j ON j.id = later.step_id
                  WHERE scan.step_id = $1 AND scan.run_id = $2
                    AND j.status = 'queued' AND j.kind IN ('tag', 'archive_music')
+                   AND j.selection IS NOT NULL
                  ORDER BY later.ordinal",
             )
             .bind(&scan.id)
@@ -256,7 +255,7 @@ macro_rules! extend_listener_inputs {
                     continue;
                 }
                 let mut selection: TagSelection =
-                    serde_json::from_str(selection.as_deref().context("missing listener selection")?)?;
+                    serde_json::from_str(&selection)?;
                 let TagSelection::Paths { paths } = &mut selection;
                 paths.extend(added);
                 paths.sort_unstable();

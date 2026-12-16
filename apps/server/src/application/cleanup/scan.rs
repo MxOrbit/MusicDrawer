@@ -35,6 +35,7 @@ use crate::{
             CleanupStatus::*,
         },
         music_unit::{is_lyric, stem, stem_key},
+        sources::FileScope,
     },
     infrastructure::{
         discovery::{in_scope, valid_segment},
@@ -121,6 +122,7 @@ pub(super) struct ScanInput {
     pub(super) options: CleanupOptions,
     pub(super) protected_dirs: Vec<String>,
     pub(super) ignores: IgnorePath,
+    pub(super) event_directories: Option<(FileScope, IgnorePath)>,
     pub(super) busy_timeout: Duration,
     pub(super) active_files: Option<Arc<Semaphore>>,
     pub(super) live_activity: Option<(Activity, String)>,
@@ -144,7 +146,7 @@ pub(super) fn scan(
             "invalid root-relative cleanup scope {scope:?}"
         );
     }
-    if (input.ignores)(&input.directory) {
+    if input.ignores_directory(&input.directory) {
         return Ok(());
     }
     let selected = open_directory(&input.root, &input.directory)
@@ -175,11 +177,27 @@ pub(super) fn scan(
         retries: Vec::new(),
         retrying: false,
     };
-    if let Some(artifact) = scanner.entry_access(&observed.path) {
+    if let Some(artifact) = scanner.entry_access(&observed.path, true) {
         scanner.scan_scope(&selected, observed, layout, artifact)?;
     }
     scanner.retry()?;
     (scanner.check_cancelled)()
+}
+
+impl ScanInput {
+    fn ignores_directory(&self, path: &str) -> bool {
+        let filter = self
+            .event_directories
+            .as_ref()
+            .map_or(&self.ignores, |(_, filter)| filter);
+        filter(path)
+    }
+
+    fn traversal_only(&self, path: &str) -> bool {
+        self.event_directories.as_ref().is_some_and(|(scope, _)| {
+            matches!(scope, FileScope::Unit | FileScope::Folder) || (self.ignores)(path)
+        })
+    }
 }
 
 struct Scanner<Emit, Cancel> {
@@ -258,8 +276,13 @@ where
         })
     }
 
-    fn entry_access(&self, path: &str) -> Option<bool> {
-        if (self.input.ignores)(path) || self.input.recovery.protects(path) {
+    fn entry_access(&self, path: &str, directory: bool) -> Option<bool> {
+        let ignored = if directory {
+            self.input.ignores_directory(path)
+        } else {
+            (self.input.ignores)(path)
+        };
+        if ignored || self.input.recovery.protects(path) {
             return None;
         }
         let artifact = !path.is_empty() && self.input.recovery.artifact(&self.input.root, path);
@@ -297,6 +320,11 @@ where
 
     fn send(&mut self, record: CleanupRecord) -> Result<()> {
         (self.check_cancelled)()?;
+        if record.candidate.entry.kind == CleanupEntryKind::Directory
+            && self.input.traversal_only(&record.candidate.entry.path)
+        {
+            return Ok(());
+        }
         (self.emit)(record)
     }
 
@@ -323,7 +351,8 @@ where
         };
         let listing = DirectoryEntries::read(directory, &observed, check_listing, discovered)?;
         let mut node = Node::new(&observed);
-        node.member.entry.selectable = !self.protected_root_in(&observed.path);
+        node.member.entry.selectable =
+            !self.protected_root_in(&observed.path) && !self.input.traversal_only(&observed.path);
         node.findings = listing.findings;
         node.recognized = layout.is_album_layout();
 
@@ -358,7 +387,7 @@ where
         {
             let may_own = match entry.kind {
                 CleanupEntryKind::File => true,
-                CleanupEntryKind::Symlink if self.entry_access(&entry.path).is_some() => {
+                CleanupEntryKind::Symlink if self.entry_access(&entry.path, false).is_some() => {
                     let probe = self.probe_link(directory, entry)?;
                     let may_own = probe.may_own_lyrics();
                     audio_links.insert(entry.path.as_str(), probe);
@@ -395,7 +424,7 @@ where
             if self.own_workspace.as_deref() == Some(entry.path.as_str()) {
                 continue;
             }
-            let Some(artifact) = self.entry_access(&entry.path) else {
+            let Some(artifact) = self.entry_access(&entry.path, true) else {
                 coverage
                     .gap
                     .get_or_insert_with(|| excluded_finding(&entry.path));
@@ -461,7 +490,7 @@ where
                     .get_or_insert_with(|| excluded_finding(&entry.path));
                 continue;
             }
-            let Some(artifact) = self.entry_access(&entry.path) else {
+            let Some(artifact) = self.entry_access(&entry.path, false) else {
                 coverage
                     .gap
                     .get_or_insert_with(|| excluded_finding(&entry.path));

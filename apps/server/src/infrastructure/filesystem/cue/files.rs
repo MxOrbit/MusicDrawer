@@ -22,7 +22,9 @@ use crate::infrastructure::discovery::physical_identity;
 
 use super::super::{
     DirectoryId, FileIdentity, PinnedDirectory,
-    activity::{EntryStamp, FileReader, entry_stamp, guard_for_removal, lock_move_directory},
+    activity::{
+        EntryStamp, FileReader, entry_stamp, guard_for_removal, lock_move_directory, publishing,
+    },
     open_directory, relative_path, split_path, stat, sync_move_directory, valid_name,
 };
 
@@ -444,6 +446,7 @@ fn resolve_directories(
             if let Some(name) = similar_entry(&dir, part)? {
                 open_child(&dir, &name)?
             } else {
+                let _publication = publishing(&next);
                 let before = entry_stamp(root, &path)?;
                 match fs::mkdirat(&dir, part, Mode::from_raw_mode(0o755)) {
                     Ok(()) => {

@@ -317,7 +317,7 @@ impl Application {
         for (directory, members) in candidates {
             check_cancelled()?;
             if !self
-                .source_archive_candidate_allowed(job, directory)
+                .source_archive_directory_allowed(job, directory)
                 .await?
             {
                 continue;

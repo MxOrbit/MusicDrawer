@@ -602,6 +602,7 @@
     "empty": "バッチはまだありません。",
     "input_one": "{{count, number}} 件の新しい曲",
     "input_other": "{{count, number}} 件の新しい曲",
+    "matches": "一致したイベント · {{total, number}}",
     "fromScan": "元のスキャン",
     "trigger": "トリガー {{id}}"
   },
@@ -610,7 +611,8 @@
     "trigger": {
       "manual": "手動実行",
       "schedule": "スケジュール実行",
-      "scan_added": "スキャンで見つかった新しい音楽"
+      "scan_added": "スキャンで見つかった新しい音楽",
+      "filesystem": "ファイルイベント"
     }
   },
   "sources": {
@@ -647,6 +649,94 @@
       "affected_other": "{{count, number}} 件の影響を受ける実行は、送信時の設定のまま続行されます。変更は今後の実行に適用されます。",
       "view": "影響を受ける実行を表示",
       "viewIndexed": "影響を受ける実行 {{index, number}} を表示"
+    }
+  },
+  "fileEvents": {
+    "title": "ファイルイベント",
+    "add": "ファイルトリガーを追加",
+    "position": "ファイルトリガー {{position, number}}",
+    "enable": "ファイルトリガーを有効にする",
+    "priorityHint": "各ファイルイベントについて、一致する最初の有効なトリガーがこのプランを開始します。",
+    "drag": "ファイルトリガー {{position, number}} をドラッグして優先順位を変更",
+    "moveUp": "ファイルトリガー {{position, number}} を上へ移動",
+    "moveDown": "ファイルトリガー {{position, number}} を下へ移動",
+    "remove": "ファイルトリガー {{position, number}} を削除",
+    "kind": {
+      "created": "追加",
+      "modified": "変更",
+      "moved": "移動または名前変更",
+      "deleted": "削除"
+    },
+    "category": {
+      "music": "音楽ファイル",
+      "track_attachment": "トラックの添付ファイル",
+      "album_image": "アルバム画像",
+      "album_attachment": "その他のアルバム添付ファイル",
+      "directory": "フォルダー",
+      "all_files": "すべてのファイル"
+    },
+    "conditions": {
+      "title": "一致条件",
+      "logic": "いずれかのグループが一致すれば対象になります。グループ内では各行がすべて一致する必要があり、行内ではいずれかの値が一致すれば十分です。",
+      "group": "条件グループ {{position, number}}",
+      "add": "条件グループを追加",
+      "remove": "条件グループ {{position, number}} を削除",
+      "event": "イベント",
+      "type": "ファイルの種類",
+      "include": "カスタムファイルパターン",
+      "includeHint": "拡張子、ファイル名、または glob を 1 行に 1 つ入力します。大文字と小文字は区別されません。例：{{examples}}。",
+      "location": "場所",
+      "locationHint": "このフォルダーからの相対パスで、glob を 1 行に 1 つ入力します（例：{{pattern}}）。空欄にするとどの場所にも一致します。",
+      "exclude": "除外パターン",
+      "excludeHint": "除外はすべてのグループより優先されます。パターンを 1 行に 1 つ入力します（例：{{pattern}}）。",
+      "choose": "1 つ以上選択",
+      "noOptions": "一致するオプションがありません",
+      "eventRequired": "イベントを 1 つ以上選択してください。",
+      "typeRequired": "ファイルの種類を選択するか、カスタムファイルパターンを入力してください。",
+      "incomplete": "一致条件を入力してください。"
+    },
+    "scopeLabel": "処理範囲",
+    "scope": {
+      "unit": "関連する音楽ユニット",
+      "folder": "変更されたフォルダー",
+      "tree": "変更されたフォルダーとサブフォルダー",
+      "source": "自動化フォルダー全体"
+    },
+    "scopeExamples": {
+      "unit": "{{file}} が変更されると、その音楽ユニットが選択されます。",
+      "folder": "{{file}} が変更されると、{{folder}} 直下のファイルが選択されます。",
+      "tree": "{{file}} が変更されると、{{folder}} とそのサブフォルダーのファイルが選択されます。",
+      "source": "{{file}} が変更されると、この自動化フォルダー全体で処理を開始できます。"
+    },
+    "scopeRisk": "ルールで許可されている場合、ステップはこの範囲内の他のファイルを変更または削除できます。",
+    "includeUnmatched": "一致しないイベントも待機時間に含める",
+    "includeUnmatchedHint": "これらのイベントは、一致するバッチの待機時間を延長するだけです。",
+    "summary": {
+      "match": "{{events}} · {{types}} · {{location}}",
+      "anyLocation": "すべての場所",
+      "moreGroups_one": "ほかに {{count, number}} グループ",
+      "moreGroups_other": "ほかに {{count, number}} グループ",
+      "scope": "処理範囲 · {{scope}}"
+    },
+    "quiet": {
+      "title": "ファイルイベントの待機時間",
+      "seconds": "待機時間（秒）",
+      "secondsHint": "最後にカウントされた変更からこの時間待ってから、バッチをキューに入れます。既定値は 10 秒です。",
+      "modeLabel": "変更の数え方",
+      "mode": {
+        "source": "自動化フォルダー全体",
+        "folder": "変更されたフォルダーごと",
+        "scope": "処理範囲ごと"
+      },
+      "includeIgnored": "除外パスも待機時間に含める",
+      "includeIgnoredHint": "除外パスへの書き込みは、一致するバッチの待機時間を延長するだけです。"
+    },
+    "listener": {
+      "scan": "スキャン検出",
+      "sourceStatus": "{{source}} · {{status}}",
+      "ready": "準備完了",
+      "inactive": "停止中",
+      "issue": "サービス問題"
     }
   },
   "plans": {

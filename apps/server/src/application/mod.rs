@@ -73,6 +73,7 @@ pub struct Application {
     refinement_reads: Arc<Semaphore>,
     cleanup_grace_ms: i64,
     reload_sources: mpsc::Sender<oneshot::Sender<()>>,
+    reload_listeners: mpsc::Sender<oneshot::Sender<()>>,
     mutation: Arc<Mutex<()>>,
 }
 
@@ -100,6 +101,7 @@ impl Application {
         providers.use_cooldown_store(store.clone());
         providers.use_cache(store.clone(), root.clone());
         let (reload_sources, reload) = mpsc::channel(8);
+        let (reload_listeners, listeners) = mpsc::channel(8);
         let app = Self {
             inventory_root: root_key(&root).ok().map(Arc::from),
             root: Arc::new(root),
@@ -113,11 +115,12 @@ impl Application {
             refinement_reads: Arc::new(Semaphore::new(4)),
             cleanup_grace_ms: cleanup_grace_ms.max(0),
             reload_sources,
+            reload_listeners,
             mutation: Arc::new(Mutex::new(())),
         };
         tokio::spawn(app.clone().work().boxed());
         tokio::spawn(app.clone().monitor_sources(reload));
-        tokio::spawn(app.clone().monitor_listener_health());
+        tokio::spawn(app.clone().monitor_file_events(listeners).boxed());
         app
     }
 
@@ -160,6 +163,7 @@ impl Application {
                 std::iter::once(&mut resolved.directory).chain(&mut origin.excluded_directories),
             )
             .await?;
+            self.verify_event_inputs(&mut resolved).await?;
             &resolved
         } else {
             job

@@ -213,9 +213,11 @@ fn protected_archive_target(path: &str, source: &str, issue: FileError) -> JobIt
 }
 
 pub(super) fn has_automation_exclusions(job: &Job) -> bool {
-    job.origin
-        .as_ref()
-        .is_some_and(|origin| !origin.ignore.is_empty() || !origin.excluded_directories.is_empty())
+    job.origin.as_ref().is_some_and(|origin| {
+        origin.file_event.is_some()
+            || !origin.ignore.is_empty()
+            || !origin.excluded_directories.is_empty()
+    })
 }
 
 struct Placement {
@@ -281,7 +283,7 @@ impl Application {
             validation,
             disposition,
         } = destination;
-        if job.automation_ignores(&primary.path) {
+        if job.output_ignored(&primary.path) {
             let item = excluded_archive_path(&path, &primary.path);
             return self
                 .put_observed_item(&job.id, &original, file_id.as_deref(), item)
@@ -322,7 +324,7 @@ impl Application {
                 if let Some(excluded) = intent
                     .affected_paths()
                     .iter()
-                    .find(|path| job.automation_ignores(path))
+                    .find(|path| job.output_ignored(path))
                 {
                     let item = excluded_archive_path(&path, excluded);
                     return self
@@ -577,7 +579,7 @@ impl Application {
                 && let Some(excluded) = intent
                     .affected_paths()
                     .iter()
-                    .find(|path| job.automation_ignores(path))
+                    .find(|path| job.output_ignored(path))
             {
                 self.clear_unpublished_move(job, &path).await?;
                 return self
@@ -805,8 +807,8 @@ impl Application {
         } else {
             BTreeMap::new()
         };
-        let ignored = job.automation_ignore();
-        let observed = super::queue::spawn_publication(move || {
+        let ignored = job.output_ignore();
+        let observed = super::queue::spawn_publication(self.activity.recording(move || {
             let Operation::Group(mut group) = operation else {
                 anyhow::bail!("expected a file move");
             };
@@ -1032,7 +1034,7 @@ impl Application {
                 }
             }
             anyhow::Ok((moved, version, group, new_receipt))
-        })
+        }))
         .await
         .context("joining file move")
         .and_then(|r| r);

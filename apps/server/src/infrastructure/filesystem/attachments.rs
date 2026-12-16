@@ -5,7 +5,7 @@ use rustix::fs::{self, AtFlags, Mode, RenameFlags};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
-use super::activity::{EntryStamp, entry_stamp, lock_move_directory};
+use super::activity::{EntryStamp, Publication, entry_stamp, lock_move_directory, publishing};
 use super::archive::suffix;
 use super::release_archive::{
     self, AlbumIdentity, Inventory, MusicRoot, artwork_directory, companion, directory_names,
@@ -438,22 +438,23 @@ fn destination_parent(music: &MusicRoot<'_>, proposed: &str) -> Result<(Director
     Ok((Directory::capture(&path, &directory)?, path))
 }
 
-struct Changes(Vec<(String, Option<EntryStamp>)>);
+struct Changes(Vec<(Publication, Option<EntryStamp>)>);
 
 impl Changes {
     fn capture(music: &MusicRoot<'_>, paths: &[&str]) -> Result<Self> {
         let mut entries = Vec::with_capacity(paths.len());
         for path in paths {
-            entries.push(((*path).to_owned(), entry_stamp(music.path, path)?));
+            entries.push((publishing(path), entry_stamp(music.path, path)?));
         }
         Ok(Self(entries))
     }
 
     fn record(self, music: &MusicRoot<'_>, record: &mut Record<'_>) -> Result<()> {
-        for (path, before) in self.0 {
-            let after = entry_stamp(music.path, &path)?;
+        for (publication, before) in self.0 {
+            let path = publication.path();
+            let after = entry_stamp(music.path, path)?;
             if before != after {
-                record(&path, before, after);
+                record(path, before, after);
             }
         }
         Ok(())

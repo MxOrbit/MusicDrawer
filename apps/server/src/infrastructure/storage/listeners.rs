@@ -13,7 +13,8 @@ use crate::domain::{
 #[derive(Clone, Debug, Serialize, ToSchema)]
 pub(crate) struct ListenerBatch {
     pub(crate) job: Job,
-    pub(crate) scan_id: String,
+    #[schema(required = true)]
+    pub(crate) scan_id: Option<String>,
     pub(crate) input_count: i64,
     #[schema(required = true)]
     pub(crate) ended_at: Option<i64>,
@@ -38,16 +39,39 @@ pub(crate) fn listener_configured(config: &SourceConfig) -> bool {
     config
         .plans
         .iter()
-        .any(|plan| plan.triggers.iter().any(PlanTrigger::is_scan_event))
+        .any(|plan| plan.triggers.iter().any(PlanTrigger::is_listener))
 }
 
 pub(crate) fn listener_enabled(config: &SourceConfig) -> bool {
     config.enabled
-        && config
-            .plans
-            .iter()
-            .any(|plan| plan.scan_trigger().is_some())
+        && config.plans.iter().any(|plan| {
+            plan.enabled
+                && plan
+                    .triggers
+                    .iter()
+                    .any(|trigger| trigger.enabled && trigger.is_listener())
+        })
 }
+
+macro_rules! insert_listener_batch {
+    ($conn:expr, $run:expr, $source:expr, $scan:expr, $count:expr) => {{
+        let inserted = sqlx::query(
+            "INSERT INTO listener_batches (run_id, source_id, scan_id, input_count, ordinal)
+             SELECT $1, $2, $3, $4, position FROM queue_entries WHERE job_id = $1",
+        )
+        .bind($run)
+        .bind($source)
+        .bind($scan)
+        .bind($count)
+        .execute($conn)
+        .await?;
+        anyhow::ensure!(
+            inserted.rows_affected() == 1,
+            "listener batch is missing its queue entry"
+        );
+    }};
+}
+pub(super) use insert_listener_batch;
 
 // Clear the incident as part of a pause so a quick re-enable also starts
 // a fresh episode. The source update already holds the source write lock.
@@ -338,7 +362,7 @@ mod tests {
             )
             .bind(id)
             .bind(&source.id)
-            .bind(format!("scan-{ordinal}"))
+            .bind((ordinal != 4).then(|| format!("scan-{ordinal}")))
             .bind(15_i64)
             .bind(ordinal)
             .execute(&mut *tx)
@@ -363,7 +387,7 @@ mod tests {
         assert_eq!(latest.job.id, "w-finished");
         assert_eq!((latest.job.updated, latest.job.unchanged), (12, 3));
         assert_eq!((latest.ended_at, latest.input_count), (Some(5000), 15));
-        assert_eq!(latest.scan_id, "scan-4");
+        assert_eq!(latest.scan_id, None);
         assert_eq!(
             store
                 .listener_batches(&source.root_key, &source.id, 1, 2)
@@ -409,7 +433,7 @@ mod tests {
             .listener_batches(&source.root_key, &source.id, 0, 10)
             .await?;
         assert_eq!(page.len(), 3);
-        assert_eq!(page[0].scan_id, "scan-3");
+        assert_eq!(page[0].scan_id.as_deref(), Some("scan-3"));
         Ok(())
     }
 }

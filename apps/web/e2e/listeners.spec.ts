@@ -15,6 +15,11 @@ const trigger = { id: 'discovered', event: 'scan_added', enabled: true };
 const jobLink = (scope: Locator, id: string) => scope.locator(`a[href="/jobs/${id}"]`);
 const folderCard = (page: Page, directory: string) => page.getByRole('list', { name: text('rules.directories') })
   .getByRole('listitem').filter({ has: page.getByRole('heading', { name: folderText(directory), exact: true }) });
+const listenerStatus = (card: Locator, source: 'scan' | 'files', status: 'ready' | 'inactive' | 'issue') =>
+  card.getByText(text('fileEvents.listener.sourceStatus', {
+    source: text(source === 'scan' ? 'fileEvents.listener.scan' : 'fileEvents.title'),
+    status: text(`fileEvents.listener.${status}`),
+  }), { exact: true });
 
 function tracks(directory: string, prefix: string, count: number) {
   return Array.from({ length: count }, (_, index) => {
@@ -232,7 +237,8 @@ test.describe('Chinese listener on a narrow screen', () => {
     const plan = (await saved.json() as Source).config.plans?.find((entry) => entry.name === name);
     expect(plan?.triggers).toMatchObject([{ event: 'scan_added', enabled: true }]);
     await expect(editor).toBeHidden();
-    await expect(card.getByText(text('sources.listener.ready'), { exact: true })).toBeVisible();
+    await expect(listenerStatus(card, 'scan', 'ready')).toBeVisible();
+    await expect(listenerStatus(card, 'files', 'inactive')).toBeVisible();
     await expectFits(page);
 
     const [file] = tracks(directory, 'shared', 1);
@@ -280,9 +286,10 @@ test.describe('German listener reminders', () => {
     const label = { directory: folderText(directory) };
     const hideBatch = queue.getByRole('button', { name: text('queue.listener.dismissBatch', label), exact: true });
     const hideIssue = queue.getByRole('button', { name: text('queue.listener.dismissIncident', label), exact: true });
-    const issue = card.getByText(text('sources.listener.incident'), { exact: true });
-    const ready = card.getByText(text('sources.listener.ready'), { exact: true });
+    const issue = listenerStatus(card, 'scan', 'issue');
+    const ready = listenerStatus(card, 'scan', 'ready');
     await expect(ready).toBeVisible();
+    await expect(listenerStatus(card, 'files', 'inactive')).toBeVisible();
     for (const prefix of ['first', 'next']) {
       tracks(intake, prefix, 1);
       const submitted = await scanFolder(request, intake);

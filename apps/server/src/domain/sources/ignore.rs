@@ -12,6 +12,34 @@ pub fn validate_ignore(patterns: &[String]) -> Result<()> {
     Ok(())
 }
 
+pub(crate) struct Patterns(Vec<Pattern>);
+
+impl Patterns {
+    pub(crate) fn new(patterns: &[String]) -> Result<Self> {
+        patterns
+            .iter()
+            .map(|pattern| Pattern::parse(pattern))
+            .collect::<Result<_>>()
+            .map(Self)
+    }
+
+    /// A directory rule also applies to everything beneath a matching entry.
+    pub(crate) fn matches(&self, path: &str) -> bool {
+        !self.0.is_empty() && self.matches_folded(&fold(path), true)
+    }
+
+    /// A trigger's file name must match the event itself, even for a relative glob.
+    pub(crate) fn matches_file(&self, path: &str) -> bool {
+        !self.0.is_empty() && self.matches_folded(&fold(path), false)
+    }
+
+    fn matches_folded(&self, path: &str, ancestors: bool) -> bool {
+        self.0
+            .iter()
+            .any(|pattern| pattern.matches(path, ancestors))
+    }
+}
+
 impl Job {
     /// Check a library-root-relative file or directory against the job's frozen scope.
     pub fn automation_ignores(&self, path: &str) -> bool {
@@ -20,16 +48,12 @@ impl Job {
 
     /// Compile once for a traversal that checks many entries.
     pub(crate) fn automation_ignore(&self) -> impl Fn(&str) -> bool + use<> {
+        let event_excluded = self.event_exclusion();
         let excluded = self
             .origin
             .as_ref()
             .map_or_else(Vec::new, |origin| origin.excluded_directories.clone());
-        let patterns = self
-            .origin
-            .iter()
-            .flat_map(|origin| &origin.ignore)
-            .map(|pattern| Pattern::parse(pattern))
-            .collect::<Result<Vec<_>>>();
+        let patterns = Patterns::new(self.origin.as_ref().map_or(&[], |origin| &origin.ignore));
         let roots: Vec<_> = std::iter::once(self.directory.as_str())
             .chain(
                 self.archive_music
@@ -40,6 +64,9 @@ impl Job {
             .collect();
 
         move |path| {
+            if event_excluded(path) {
+                return true;
+            }
             if excluded
                 .iter()
                 .any(|root| relative_to(root, path).is_some())
@@ -50,12 +77,12 @@ impl Job {
                 // A persisted rule that bypassed validation must not authorize changes.
                 return true;
             };
-            if patterns.is_empty() {
+            if patterns.0.is_empty() {
                 return false;
             }
 
             let path = fold(path);
-            let matches = |relative| patterns.iter().any(|pattern| pattern.matches(relative));
+            let matches = |relative| patterns.matches_folded(relative, true);
             let mut paths = roots
                 .iter()
                 .filter_map(|root| relative_to(root, &path))
@@ -124,7 +151,12 @@ impl Pattern {
         }
     }
 
-    fn matches(&self, path: &str) -> bool {
+    fn matches(&self, path: &str, ancestors: bool) -> bool {
+        let path = if ancestors || matches!(self, Self::Relative(_)) {
+            path
+        } else {
+            path.rsplit_once('/').map_or(path, |(_, name)| name)
+        };
         let mut components = path.split('/').filter(|part| !part.is_empty());
         match self {
             Self::Name { name, extension } => components.any(|part| {
@@ -138,14 +170,14 @@ impl Pattern {
             Self::Component(component) => components.any(|part| component.matches(part)),
             Self::Relative(pattern) => {
                 // Each state represents a matched prefix of the pattern.
-                // A complete match at any path prefix also protects descendants.
+                // Only directory rules can stop at a matching path prefix.
                 let mut states = vec![false; pattern.len() + 1];
                 states[0] = true;
                 for (index, part) in pattern.iter().enumerate() {
                     states[index + 1] = states[index] && matches!(part, Component::Recursive);
                 }
                 for part in components {
-                    if states[pattern.len()] {
+                    if ancestors && states[pattern.len()] {
                         return true;
                     }
                     let mut previous = std::mem::replace(&mut states[0], false);
@@ -321,6 +353,27 @@ mod tests {
         ] {
             assert_eq!(ignores(pattern, path)?, expected, "{pattern:?} / {path:?}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn event_file_patterns_require_a_complete_match() -> Result<()> {
+        for glob in [
+            "done",
+            ".done",
+            "*.done",
+            "end.done",
+            "**/END.done",
+            "A/*.done",
+        ] {
+            let patterns = Patterns::new(&[glob.into()])?;
+            assert!(patterns.matches_file("a/End.DONE"), "{glob}");
+            assert!(!patterns.matches_file("a/End.DONE/song.wav"), "{glob}");
+            assert!(patterns.matches("a/End.DONE/song.wav"), "{glob}");
+        }
+        let patterns = Patterns::new(&["**/Scans/**".into()])?;
+        assert!(patterns.matches_file("a/SCANS/1/Front.jpg"));
+        assert!(!patterns.matches_file("a/SCANS2/Front.jpg"));
         Ok(())
     }
 

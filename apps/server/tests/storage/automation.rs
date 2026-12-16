@@ -3,17 +3,18 @@ use anyhow::{Context, Result};
 use musicdrawer::{
     domain::{
         inventory::{InventoryObservation, ObservationChange},
-        jobs::{Job, JobKind, JobStatus, JobTrigger, WorkflowStep},
+        jobs::{Job, JobKind, JobStatus, JobTrigger, TagSelection, WorkflowStep},
         rules::{RuleConfig, RuleReference, TaskRule},
         sources::{
-            AutomationPlan, JobOrigin, PlanStep, PlanTrigger, ScanEvent, ScanPublication, Schedule,
-            Source, StepMode, StepTask, Trigger,
+            AutomationPlan, FileCondition, FileEventKind, FileEventRecord, FileScope, FileTrigger,
+            JobOrigin, PlanStep, PlanTrigger, ScanEvent, ScanPublication, Schedule, Source,
+            StepMode, StepTask, Trigger,
         },
         tagging::TaggingOptions,
     },
     infrastructure::storage::{RuleConflict, RuleDirectoryConflict, RuleInUse, Store},
 };
-use sqlx::Connection;
+use sqlx::{Connection, Row};
 
 const ROOT: &str = "automation-contract";
 const DIR: &str = "Inbox/现场";
@@ -62,6 +63,7 @@ fn plan(id: &str, steps: Vec<PlanStep>) -> AutomationPlan {
                     time: "01:00".into(),
                 }),
                 event: None,
+                files: None,
                 overrides: Vec::new(),
             })
             .collect(),
@@ -78,6 +80,17 @@ fn prepare_run(
     rule: &TaskRule,
 ) -> (Job, Vec<WorkflowStep>) {
     let trigger = &plan.triggers[trigger];
+    let file_event = trigger.files.clone().map(|filter| FileEventRecord {
+        kind: FileEventKind::Created,
+        path: format!("{}/Album/download.done", source.config.directory),
+        from: None,
+        first_at: at - 17,
+        last_at: at - 10,
+        count: 3,
+        scope: filter.scope,
+        filter,
+        quiet: source.config.quiet,
+    });
     let origin = JobOrigin {
         source_id: source.id.clone(),
         plan_id: plan.id.clone(),
@@ -85,11 +98,18 @@ fn prepare_run(
         trigger_id: trigger.id.clone(),
         trigger: if trigger.is_scan_event() {
             Trigger::ScanAdded
+        } else if file_event.is_some() {
+            Trigger::Filesystem
         } else if tick.is_some() {
             Trigger::Schedule
         } else {
             Trigger::Manual
         },
+        event_paths: file_event
+            .iter()
+            .map(|_| format!("{}/Album", source.config.directory))
+            .collect(),
+        file_event,
         tick,
         schedule: trigger.schedule.clone(),
         ignore: source.config.ignore.clone(),
@@ -98,19 +118,24 @@ fn prepare_run(
     };
     let mut run = job(id, at);
     run.directory.clone_from(&source.config.directory);
-    run.trigger = if tick.is_some() || trigger.is_scan_event() {
+    run.trigger = if tick.is_some() || trigger.is_listener() {
         JobTrigger::Automatic
     } else {
         JobTrigger::Manual
     };
     run.kind = JobKind::Workflow;
     run.origin = Some(origin.clone());
-    let steps = plan
-        .steps
+    let configs: Vec<_> = if trigger.is_listener() {
+        plan.listener_steps().collect()
+    } else {
+        plan.steps.iter().collect()
+    };
+    let mut scanned = false;
+    let steps = configs
         .iter()
         .map(|step| {
             let mut child = run.clone();
-            if plan.steps.len() > 1 {
+            if configs.len() > 1 {
                 child.id = format!("{id}/{}", step.id);
             }
             child.kind = step.task.kind();
@@ -132,6 +157,15 @@ fn prepare_run(
             if let Some(RuleConfig::Tag { tagging }) = config {
                 child.tagging.clone_from(tagging);
             }
+            if origin.trigger == Trigger::Filesystem
+                && scanned
+                && child.kind == JobKind::Tag
+                && origin.mode == StepMode::Imported
+            {
+                child.selection = Some(TagSelection::Paths { paths: vec![] });
+                child.selected_count = Some(0);
+            }
+            scanned |= child.kind == JobKind::Scan;
             child.origin = Some(origin);
             WorkflowStep {
                 key: step.id.clone(),
@@ -554,6 +588,7 @@ pub(super) async fn contract(url: &str, store: &Store, fixture: &mut Fixture) ->
     );
 
     scan_import_contract(store, &reopened, fixture).await?;
+    file_event_contract(url, store, fixture).await?;
     Ok(())
 }
 
@@ -795,5 +830,296 @@ async fn scan_import_contract(
     assert_eq!(latest[0].job_id, batch.id);
     assert_eq!(latest[1].status, JobStatus::Completed);
     assert_eq!(latest[1].job_id, scan.id);
+    Ok(())
+}
+
+async fn file_event_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result<()> {
+    let mut folder = source("automation-files", "automation-files-root", "Downloads");
+    folder.config.ignore = vec![".cache/**".into()];
+    let mut rule = tagging_rule(1, false);
+    rule.id = "filesystem-tag-rule".into();
+    store.create_task_rule(&rule).await?;
+    let scan = PlanStep {
+        id: "scan".into(),
+        task: StepTask::Scan {},
+        mode: StepMode::WholeDirectory,
+        include_target_extras: false,
+    };
+    let mut imported = tag_step("new-files", &rule);
+    imported.mode = StepMode::Imported;
+    let scope_tag = |id: &str| PlanStep {
+        id: id.into(),
+        task: StepTask::Inline {
+            config: rule.config.clone(),
+        },
+        mode: StepMode::WholeDirectory,
+        include_target_extras: false,
+    };
+    let mut listeners = plan(
+        "mixed",
+        vec![
+            scope_tag("before-scan"),
+            scan,
+            imported.clone(),
+            PlanStep {
+                id: "same-rule".into(),
+                ..imported
+            },
+            scope_tag("event-scope"),
+        ],
+    );
+    let filter = FileTrigger {
+        groups: vec![FileCondition {
+            events: vec![FileEventKind::Created],
+            categories: vec![],
+            include: vec!["*.done".into()],
+            paths: vec![],
+        }],
+        exclude: vec![],
+        scope: FileScope::Tree,
+        include_unmatched: true,
+    };
+    for id in ["marker", "other-marker"] {
+        listeners.triggers.push(PlanTrigger {
+            id: id.into(),
+            enabled: true,
+            schedule: None,
+            event: None,
+            files: Some(filter.clone()),
+            overrides: vec![],
+        });
+    }
+    folder.config.plans.push(listeners);
+    assert!(store.create_folder_automation(&folder).await?);
+
+    let prepare = |folder: &Source, id, trigger, rule: &TaskRule| {
+        prepare_run(
+            id,
+            200,
+            folder,
+            &folder.config.plans[0],
+            trigger,
+            None,
+            rule,
+        )
+    };
+    let (first, steps) = prepare(&folder, "marker-batch", 2, &rule);
+    let (second, retry) = prepare(&folder, "other-marker-batch", 3, &rule);
+    assert_eq!(
+        steps
+            .iter()
+            .map(|step| step.key.as_str())
+            .collect::<Vec<_>>(),
+        ["before-scan", "scan", "new-files", "event-scope"]
+    );
+    let imported = &steps[2].job;
+    assert!(store.enqueue_plan(&folder, &first, &steps, None).await?);
+    // Fail the last insert of the second batch, after writing its queue and steps.
+    fixture
+        .execute("CREATE UNIQUE INDEX reject_equal_input_count ON listener_batches (input_count)")
+        .await?;
+    let queue = store.pending_ids().await?;
+    assert!(
+        store
+            .enqueue_plan(&folder, &second, &retry, None)
+            .await
+            .is_err()
+    );
+    assert_eq!(store.pending_ids().await?, queue);
+    assert!(store.get(&second.id).await?.is_none());
+    for step in &retry {
+        assert!(store.get(&step.job.id).await?.is_none());
+    }
+    fixture
+        .execute("DROP INDEX reject_equal_input_count")
+        .await?;
+    assert!(store.enqueue_plan(&folder, &second, &retry, None).await?);
+    let reopened = Store::connect(url).await?;
+
+    for layer in 0..3 {
+        let enabled = folder.clone();
+        let (stale, stale_steps) = prepare(&enabled, "stale-file-batch", 2, &rule);
+        let flag = match layer {
+            0 => &mut folder.config.enabled,
+            1 => &mut folder.config.plans[0].enabled,
+            _ => &mut folder.config.plans[0].triggers[2].enabled,
+        };
+        *flag = false;
+        assert!(
+            store
+                .update_source(&folder)
+                .await?
+                .unwrap()
+                .contains(&first.id)
+        );
+        folder.revision += 1;
+        let (paused, paused_steps) = prepare(&folder, "paused-file-batch", 2, &rule);
+        assert!(
+            !reopened
+                .enqueue_plan(&folder, &paused, &paused_steps, None)
+                .await?
+        );
+        folder.config.clone_from(&enabled.config);
+        assert!(store.update_source(&folder).await?.is_some());
+        folder.revision += 1;
+        assert!(
+            !store
+                .enqueue_plan(&enabled, &stale, &stale_steps, None)
+                .await?
+        );
+    }
+
+    folder.config.quiet.seconds += 1;
+    let mut affected = store.update_source(&folder).await?.unwrap();
+    affected.sort();
+    assert_eq!(affected, [first.id.clone(), second.id.clone()]);
+    folder.revision += 1;
+    let (bad_quiet, bad_quiet_steps) = prepare(&folder, "wrong-quiet-batch", 2, &rule);
+    let mut bad_quiet = bad_quiet;
+    bad_quiet
+        .origin
+        .as_mut()
+        .unwrap()
+        .file_event
+        .as_mut()
+        .unwrap()
+        .quiet
+        .seconds -= 1;
+    assert!(
+        store
+            .enqueue_plan(&folder, &bad_quiet, &bad_quiet_steps, None)
+            .await
+            .is_err()
+    );
+
+    let mut updated = rule.clone();
+    updated.version += 1;
+    updated.config = tagging_rule(2, true).config;
+    assert!(store.update_task_rule(&updated).await?.contains(&first.id));
+    let (stale_rule, stale_steps) = prepare(&folder, "file-batch-with-stale-rule", 2, &rule);
+    assert!(
+        store
+            .enqueue_plan(&folder, &stale_rule, &stale_steps, None)
+            .await
+            .unwrap_err()
+            .is::<RuleConflict>()
+    );
+    assert_eq!(reopened.get(&first.id).await?.unwrap().origin, first.origin);
+    let saved = reopened.get(&imported.id).await?.unwrap();
+    assert_eq!(saved.origin, imported.origin);
+    assert!(!saved.tagging.overwrite);
+    assert_eq!(saved.selection, Some(TagSelection::Paths { paths: vec![] }));
+    assert_eq!(saved.selected_count, Some(0));
+
+    // The first scan supplies one new ID. The second sees the same file and
+    // leaves its Imported step empty. Both event scopes stay as submitted.
+    for (run, steps) in [(&first, &steps), (&second, &retry)] {
+        let scan = &steps[1].job;
+        store.set_status(&run.id, JobStatus::Running, None).await?;
+        store.set_status(&scan.id, JobStatus::Running, None).await?;
+        let path = "Downloads/Album/found.flac";
+        let expected = store.inventory_path(&folder.root_key, path).await?;
+        assert_eq!(expected.is_some(), run.id == second.id);
+        store
+            .record_scan_observation(
+                &folder.root_key,
+                &scan.id,
+                &InventoryObservation {
+                    path: path.into(),
+                    expected,
+                    change: ObservationChange::Read {
+                        identity: "filesystem-identity".into(),
+                        version: "filesystem-version".into(),
+                        media: Default::default(),
+                    },
+                },
+                &item(path),
+            )
+            .await?;
+        assert!(store.finish_scan(scan, &ScanPublication::default()).await?);
+        let imported = reopened.get(&steps[2].job.id).await?.unwrap();
+        let paths = if run.id == first.id {
+            vec![path.into()]
+        } else {
+            vec![]
+        };
+        assert_eq!(imported.selected_count, Some(i64::try_from(paths.len())?));
+        assert_eq!(imported.selection, Some(TagSelection::Paths { paths }));
+        for step in [&steps[0], &steps[3]] {
+            let job = reopened.get(&step.job.id).await?.unwrap();
+            assert_eq!(job.selection, None);
+            assert_eq!(job.origin, step.job.origin);
+        }
+    }
+    assert!(
+        reopened
+            .list_job_page(0, 100)
+            .await?
+            .iter()
+            .all(|job| job.id != first.id && job.id != second.id)
+    );
+    with_fixture!(fixture, conn, {
+        let mut tx = conn.begin().await?;
+        let batches: Vec<(String, Option<String>, i64, i64)> = sqlx::query_as(
+            "SELECT b.run_id, b.scan_id, b.input_count, b.ordinal - q.position
+             FROM listener_batches b JOIN queue_entries q ON q.job_id = b.run_id
+             WHERE b.source_id = $1 ORDER BY b.ordinal DESC",
+        )
+        .bind(&folder.id)
+        .fetch_all(&mut *tx)
+        .await?;
+        assert_eq!(batches, [(second.id, None, 3, 0), (first.id, None, 3, 0)]);
+        let sealed: Vec<bool> =
+            sqlx::query_scalar("SELECT inputs_sealed FROM jobs WHERE id IN ($1, $2)")
+                .bind(&imported.id)
+                .bind(&retry[2].job.id)
+                .fetch_all(&mut *tx)
+                .await?;
+        assert_eq!(sealed, [true, true]);
+        tx.commit().await?;
+    });
+    listener_history_index(fixture).await?;
+    Ok(())
+}
+
+async fn listener_history_index(fixture: &mut Fixture) -> Result<()> {
+    let (explain, column) = match fixture {
+        Fixture::Sqlite(_) => ("EXPLAIN QUERY PLAN", 3),
+        Fixture::Postgres(_) => ("EXPLAIN", 0),
+    };
+    with_fixture!(fixture, conn, {
+        let mut tx = conn.begin().await?;
+        sqlx::raw_sql(
+            "WITH RECURSIVE sample(n) AS (
+                 SELECT 1 UNION ALL SELECT n + 1 FROM sample WHERE n < 4096
+             )
+             INSERT INTO jobs (id, kind, directory, created_at, status)
+             SELECT 'history-' || n, 'tag', 'Other', n, 'completed' FROM sample;
+             INSERT INTO listener_batches (run_id, source_id, scan_id, input_count, ordinal)
+             SELECT id, 'other-history', NULL, 1, created_at
+             FROM jobs WHERE id LIKE 'history-%';
+             ANALYZE listener_batches",
+        )
+        .execute(&mut *tx)
+        .await?;
+        let mut query = sqlx::QueryBuilder::new(explain);
+        let plan = query
+            .push(
+                " SELECT run_id FROM listener_batches
+                  WHERE source_id = 'automation-files' ORDER BY ordinal DESC LIMIT 2",
+            )
+            .build()
+            .fetch_all(&mut *tx)
+            .await?
+            .iter()
+            .map(|row| row.try_get::<String, _>(column))
+            .collect::<sqlx::Result<Vec<_>>>()?;
+        tx.rollback().await?;
+        assert!(
+            plan.iter()
+                .any(|row| row.contains("listener_batches_by_source")),
+            "{plan:?}"
+        );
+    });
     Ok(())
 }

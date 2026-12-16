@@ -1,11 +1,12 @@
-import { Alert, Button, Group, Modal, NumberInput, Stack, Switch, Text, Textarea } from '@mantine/core';
+import { Alert, Button, Group, Modal, NativeSelect, NumberInput, Stack, Switch, Text, Textarea } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Source } from '../../api/types';
 import { DirectoryPicker } from '../library/DirectoryPicker';
 import type { AutomationNotice } from './AffectedRunsNotice';
-import { DEFAULT_GRACE_SECONDS, MAX_GRACE_SECONDS } from './form';
+import { defaultQuiet, patternLines, quietModes } from './fileEventForm';
+import { DEFAULT_GRACE_SECONDS, MAX_SOURCE_SECONDS } from './form';
 import { FolderScope } from './FolderScope';
 import { sourceFolderLabel } from './labels';
 import { sourceError, useDeleteSource, useSaveSource } from './queries';
@@ -26,17 +27,25 @@ export function SourceFormModal({ source, sources, onClose, onSaved }: Props) {
   const [enabled, setEnabled] = useState(source?.config.enabled ?? true);
   const [grace, setGrace] = useState<number | string>(source?.config.grace_seconds ?? DEFAULT_GRACE_SECONDS);
   const [ignore, setIgnore] = useState(() => source?.config.ignore?.join('\n') ?? '');
+  const savedQuiet = source?.config.quiet;
+  const [quietDelay, setQuietDelay] = useState<number | string>(savedQuiet?.seconds ?? defaultQuiet.seconds);
+  const [quietMode, setQuietMode] = useState(savedQuiet?.mode ?? defaultQuiet.mode);
+  const [includeIgnored, setIncludeIgnored] = useState(savedQuiet?.include_ignored ?? defaultQuiet.include_ignored);
   const [choosing, setChoosing] = useState(false);
   const [attempted, setAttempted] = useState(false);
   const save = useSaveSource(source);
   const duplicate = sources.some((entry) => entry.id !== source?.id && entry.config.directory === directory);
-  const graceSeconds = integerValue(grace, 0, MAX_GRACE_SECONDS);
+  const plans = source?.config.plans ?? [];
+  const hasFileTriggers = plans.some((plan) => plan.triggers?.some(({ files }) => files != null));
+  const graceSeconds = integerValue(grace, 0, MAX_SOURCE_SECONDS);
+  const quietSeconds = integerValue(quietDelay, 0, MAX_SOURCE_SECONDS);
 
   function submit() {
     setAttempted(true);
-    if (save.isPending || graceSeconds === null || duplicate) return;
-    save.mutate({ directory, enabled, grace_seconds: graceSeconds, ignore: ignore.split(/\r?\n/).filter((line) => line.trim() !== ''),
-      plans: source?.config.plans ?? [] }, {
+    if (save.isPending || graceSeconds === null || duplicate || (hasFileTriggers && quietSeconds === null)) return;
+    const quiet = hasFileTriggers && quietSeconds !== null
+      ? { seconds: quietSeconds, mode: quietMode, include_ignored: includeIgnored } : savedQuiet;
+    save.mutate({ directory, enabled, grace_seconds: graceSeconds, ignore: patternLines(ignore), plans, quiet }, {
       onSuccess: ({ affected_runs }) => onSaved({ message: 'folderAutomation.saved', affectedRuns: affected_runs }),
     });
   }
@@ -67,11 +76,31 @@ export function SourceFormModal({ source, sources, onClose, onSaved }: Props) {
                 description={t('folderAutomation.pauseHint')} checked={enabled}
                 onChange={(event) => setEnabled(event.currentTarget.checked)} />
               <NumberInput label={t('folderAutomation.grace')} description={t('folderAutomation.graceDescription')}
-                value={grace} onChange={setGrace} min={0} max={MAX_GRACE_SECONDS}
+                value={grace} onChange={setGrace} min={0} max={MAX_SOURCE_SECONDS}
                 allowNegative={false} allowDecimal={false} clampBehavior="none"
-                error={attempted && graceSeconds === null ? t('folderAutomation.graceInvalid', { max: MAX_GRACE_SECONDS }) : undefined} />
+                error={attempted && graceSeconds === null ? t('folderAutomation.graceInvalid', { max: MAX_SOURCE_SECONDS }) : undefined} />
               <Textarea label={t('folderAutomation.ignore')} description={t('folderAutomation.ignoreHint')}
                 value={ignore} onChange={(event) => setIgnore(event.currentTarget.value)} autosize minRows={3} maxRows={8} spellCheck={false} />
+              {hasFileTriggers ? (
+                <fieldset className={classes.overrides}>
+                  <legend>{t('fileEvents.quiet.title')}</legend>
+                  <Stack gap="sm">
+                    <NumberInput label={t('fileEvents.quiet.seconds')} description={t('fileEvents.quiet.secondsHint')}
+                      value={quietDelay} onChange={setQuietDelay} min={0} max={MAX_SOURCE_SECONDS}
+                      allowNegative={false} allowDecimal={false} clampBehavior="none"
+                      error={attempted && quietSeconds === null ? t('folderAutomation.graceInvalid', { max: MAX_SOURCE_SECONDS }) : undefined} />
+                    <NativeSelect label={t('fileEvents.quiet.modeLabel')} value={quietMode}
+                      data={quietModes.map((value) => ({ value, label: t(`fileEvents.quiet.mode.${value}`) }))}
+                      onChange={(event) => {
+                        const mode = quietModes.find((value) => value === event.currentTarget.value);
+                        if (mode) setQuietMode(mode);
+                      }} />
+                    <Switch label={t('fileEvents.quiet.includeIgnored')} aria-label={t('fileEvents.quiet.includeIgnored')}
+                      description={t('fileEvents.quiet.includeIgnoredHint')}
+                      checked={includeIgnored} onChange={(event) => setIncludeIgnored(event.currentTarget.checked)} />
+                  </Stack>
+                </fieldset>
+              ) : null}
             </Stack>
           </fieldset>
         </Stack>

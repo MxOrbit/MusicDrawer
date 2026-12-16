@@ -1,3 +1,8 @@
+.event {
+  font-size: var(--mantine-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
 .batch {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

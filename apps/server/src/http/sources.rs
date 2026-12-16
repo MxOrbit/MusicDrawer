@@ -335,9 +335,12 @@ async fn validate(
             if !unique_id(&mut trigger_ids, &trigger.id) {
                 return Err(invalid());
             }
-            match (&trigger.schedule, trigger.event) {
-                (Some(schedule), None) => schedule.validate().map_err(|_| invalid_schedule())?,
-                (None, Some(_)) if trigger.overrides.is_empty() => continue,
+            match (&trigger.schedule, trigger.event, &trigger.files) {
+                (Some(schedule), None, None) => {
+                    schedule.validate().map_err(|_| invalid_schedule())?
+                }
+                (None, Some(_), None) if trigger.overrides.is_empty() => continue,
+                (None, None, Some(files)) => files.validate().map_err(|_| invalid())?,
                 _ => return Err(invalid()),
             }
             let mut overridden = HashSet::new();

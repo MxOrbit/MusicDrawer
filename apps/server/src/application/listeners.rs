@@ -1,11 +1,6 @@
-use std::time::Duration;
-
 use anyhow::{Result, ensure};
 use serde::Serialize;
-use tokio::{
-    task::spawn_blocking,
-    time::{MissedTickBehavior, interval},
-};
+use tokio::task::spawn_blocking;
 use utoipa::ToSchema;
 
 use super::{Application, diagnostics::error_message, root_key};
@@ -19,7 +14,6 @@ use crate::{
     },
 };
 
-const HEALTH_INTERVAL: Duration = Duration::from_secs(5);
 const RETAIN_FOR_MS: i64 = 300_000;
 
 #[derive(Serialize, ToSchema)]
@@ -27,6 +21,8 @@ pub(crate) struct ListenerView {
     pub(crate) source_id: String,
     pub(crate) directory: String,
     pub(crate) enabled: bool,
+    pub(crate) scan_enabled: bool,
+    pub(crate) files_enabled: bool,
     #[schema(required = true)]
     pub(crate) incident: Option<ListenerIncident>,
     #[schema(required = true)]
@@ -49,6 +45,17 @@ impl ListenerView {
             None => summary.latest.as_ref()?.job.directory.clone(),
         };
         let enabled = summary.config.as_ref().is_some_and(listener_enabled);
+        let scan_enabled = summary.config.as_ref().is_some_and(|config| {
+            config.enabled
+                && config
+                    .plans
+                    .iter()
+                    .any(|plan| plan.scan_trigger().is_some())
+        });
+        let files_enabled = summary
+            .config
+            .as_ref()
+            .is_some_and(|config| config.files_enabled());
         let visible_until = summary
             .latest
             .as_ref()
@@ -64,6 +71,8 @@ impl ListenerView {
             source_id: summary.source_id,
             directory,
             enabled,
+            scan_enabled,
+            files_enabled,
             incident: summary.incident.filter(|_| enabled),
             current: summary.current,
             backlog: summary.backlog,
@@ -117,18 +126,15 @@ impl Application {
         Ok(batches)
     }
 
-    pub(crate) async fn monitor_listener_health(self) {
-        let mut ticks = interval(HEALTH_INTERVAL);
-        ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        loop {
-            ticks.tick().await;
-            if let Err(error) = self.refresh_listener_health().await {
-                tracing::warn!(%error, "could not refresh listener health");
-            }
-        }
+    #[cfg(test)]
+    async fn refresh_listener_health(&self) -> Result<()> {
+        self.check_listener_health(|_| None).await
     }
 
-    pub(crate) async fn refresh_listener_health(&self) -> Result<()> {
+    pub(super) async fn check_listener_health(
+        &self,
+        native_error: impl Fn(&str) -> Option<String>,
+    ) -> Result<()> {
         // Use the configured root's startup identity so an unavailable root
         // can still be reported for its existing subscriptions.
         let inventory_root = self.inventory_root_key()?;
@@ -163,6 +169,13 @@ impl Application {
         })
         .await?;
         for (source, previous, failure) in outcomes {
+            let failure = failure.or_else(|| {
+                source
+                    .config
+                    .files_enabled()
+                    .then(|| native_error(&source.id))
+                    .flatten()
+            });
             self.store
                 .sync_listener_incident(&source, previous.as_ref(), failure.as_deref())
                 .await?;
@@ -201,7 +214,7 @@ mod tests {
             job.status = status;
             let latest = ListenerBatch {
                 job,
-                scan_id: "latest-scan".into(),
+                scan_id: Some("latest-scan".into()),
                 input_count: 15,
                 ended_at,
             };

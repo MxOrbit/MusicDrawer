@@ -135,6 +135,7 @@ impl Application {
     ) -> Result<Vec<ArchiveScopeTarget>> {
         let key = scope_key(job, options)?;
         let ignored = job.automation_ignore();
+        let output_ignored = job.output_ignore();
         let mut result = Vec::<ArchiveScopeTarget>::new();
         let mut cursor: Option<(String, String)> = None;
         loop {
@@ -152,7 +153,7 @@ impl Application {
             cursor = Some((last.input.file.id.clone(), last.slot.clone()));
             result.extend(
                 page.into_iter()
-                    .filter(|row| !ignored(&row.input.path) && !ignored(&row.target_path)),
+                    .filter(|row| !ignored(&row.input.path) && !output_ignored(&row.target_path)),
             );
         }
         Ok(result)
@@ -199,7 +200,7 @@ impl Application {
         let proof: Proof = serde_json::from_str(&row.proof)?;
         let paired = row.slot == "paired";
         let filter = || {
-            let ignored = job.automation_ignore();
+            let ignored = job.output_ignore();
             move |path: &str| paired && ignored(path)
         };
         if !matches!(self.endpoint(&row.input,proof.album,filter()).await, Ok(stamp) if stamp == proof.source)
@@ -248,7 +249,7 @@ impl Application {
         album: bool,
     ) -> Result<bool> {
         let root = self.inventory_root_key()?;
-        let source = self.endpoint(input, album, job.automation_ignore()).await?;
+        let source = self.endpoint(input, album, job.output_ignore()).await?;
         let mut destination = None;
         let target_file = if link {
             None
@@ -265,7 +266,7 @@ impl Application {
                         path: target.to_owned(),
                     },
                     album,
-                    job.automation_ignore(),
+                    job.output_ignore(),
                 )
                 .await?,
             );

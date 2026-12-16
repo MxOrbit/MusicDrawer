@@ -1,5 +1,8 @@
+mod events;
+mod feedback;
 mod plans;
 mod scheduler;
+mod windows;
 
 use std::{path::Path, thread, time::Duration};
 
@@ -186,9 +189,11 @@ impl Application {
     }
 
     pub(crate) async fn sources_changed(&self) {
-        let (send, ack) = oneshot::channel();
-        if self.reload_sources.send(send).await.is_ok() {
-            let _ = ack.await;
+        for reload in [&self.reload_listeners, &self.reload_sources] {
+            let (send, ack) = oneshot::channel();
+            if reload.send(send).await.is_ok() {
+                let _ = ack.await;
+            }
         }
     }
 
@@ -202,7 +207,7 @@ impl Application {
     }
 
     pub(super) async fn source_path_owned(&self, job: &Job, path: &str) -> Result<bool> {
-        let (allowed, within_source) = self.source_path_scope(job, path).await?;
+        let (allowed, within_source) = self.source_path_scope(job, path, false).await?;
         Ok(allowed && (within_source || self.store.frozen_file(&job.id, path).await?.is_some()))
     }
 
@@ -214,29 +219,53 @@ impl Application {
         job: &Job,
         path: &str,
     ) -> Result<bool> {
-        Ok(self.source_path_scope(job, path).await?.0)
+        Ok(self.source_path_scope(job, path, false).await?.0)
     }
 
-    async fn source_path_scope(&self, job: &Job, path: &str) -> Result<(bool, bool)> {
+    pub(super) async fn source_archive_directory_allowed(
+        &self,
+        job: &Job,
+        directory: &str,
+    ) -> Result<bool> {
+        Ok(self.source_path_scope(job, directory, true).await?.0)
+    }
+
+    async fn source_path_scope(
+        &self,
+        job: &Job,
+        path: &str,
+        directory_input: bool,
+    ) -> Result<(bool, bool)> {
         let Some(origin) = &job.origin else {
             return Ok((true, true));
         };
-        if job.automation_ignores(path) {
+        let allowed = |path: &str| {
+            if directory_input {
+                job.archive_directory_in_scope(path)
+            } else {
+                !job.automation_ignores(path)
+            }
+        };
+        if !allowed(path) {
             return Ok((false, false));
         }
         let destinations: Vec<String> = job
             .archive_music
             .iter()
-            .filter(|_| job.selection.is_none())
+            .filter(|_| job.selection.is_none() && job.event_scope().is_none())
             .flat_map(|options| options.destinations().map(str::to_owned))
             .collect();
         let root = self.root.clone();
         let directory = job.directory.clone();
-        let path = path.to_owned();
+        let requested = path.to_owned();
+        let event = job.event_scope().is_some();
         let exclusions = origin.excluded_directories.clone();
         spawn_blocking(move || {
             let directory = source_path_spelling(&root, &directory)?;
-            let path = source_path_spelling(&root, &path)?;
+            let path = source_path_spelling(&root, &requested)?;
+            if event && requested != path {
+                return Ok((false, false));
+            }
             let within_source = contains_path(&directory, &path);
             if !within_source {
                 let mut in_target = false;
@@ -411,6 +440,7 @@ impl Application {
         {
             return Ok(Err(error));
         }
+        let ignored = job.automation_ignore();
         let mut after = String::new();
         loop {
             check_cancelled()?;
@@ -422,9 +452,7 @@ impl Application {
                 break;
             };
             after.clone_from(&last.path);
-            page.retain(|input| {
-                !monitor::is_staging_path(&input.path) && !job.automation_ignores(&input.path)
-            });
+            page.retain(|input| !monitor::is_staging_path(&input.path) && !ignored(&input.path));
             if page.is_empty() {
                 continue;
             }
@@ -563,35 +591,99 @@ fn discover_versions(
     job: &Job,
     mut visit: impl FnMut(Result<DiscoveredInput, WalkError>) -> bool,
 ) -> Result<()> {
-    discovery::walk_filtered(root, &job.directory, job.automation_ignore(), |entry| {
-        let path = match &entry {
-            Ok(path) => path,
-            Err(error) => &error.path,
-        };
-        if monitor::is_staging_path(path) {
-            return true;
-        }
-        visit(entry.and_then(|path| {
-            let observed = filesystem::observe_identity(root, &path).map_err(|error| {
-                WalkError::new(path.clone(), error.context("open discovered audio"))
-            })?;
-            match source_version(root, &path, &observed) {
-                Ok(version) => Ok(DiscoveredInput::Ready(path, version, observed)),
-                Err(error) if source_read_busy(&error) => {
-                    Ok(DiscoveredInput::Changing(path, observed))
-                }
-                Err(error) => Err(WalkError::new(
-                    path,
-                    error.context("read discovered audio version"),
-                )),
+    discovery::walk_scoped(
+        root,
+        &job.directory,
+        job.automation_walk_ignore(),
+        |entry| {
+            let path = match &entry {
+                Ok(path) => path,
+                Err(error) => &error.path,
+            };
+            if monitor::is_staging_path(path) {
+                return true;
             }
-        }))
-    })
+            visit(entry.and_then(|path| {
+                let observed = filesystem::observe_identity(root, &path).map_err(|error| {
+                    WalkError::new(path.clone(), error.context("open discovered audio"))
+                })?;
+                match source_version(root, &path, &observed) {
+                    Ok(version) => Ok(DiscoveredInput::Ready(path, version, observed)),
+                    Err(error) if source_read_busy(&error) => {
+                        Ok(DiscoveredInput::Changing(path, observed))
+                    }
+                    Err(error) => Err(WalkError::new(
+                        path,
+                        error.context("read discovered audio version"),
+                    )),
+                }
+            }))
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_scope_tag_discovery_uses_only_frozen_inputs() -> Result<()> {
+        use crate::{
+            application::queued,
+            domain::{jobs::JobKind, sources::FileScope},
+        };
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        std::fs::create_dir_all(root.join("Inbox/A/sub"))?;
+        std::fs::create_dir_all(root.join("Inbox/AB"))?;
+        for path in [
+            "A/a.wav",
+            "A/b.wav",
+            "A/sub/c.wav",
+            "A/ignored.wav",
+            "AB/a.wav",
+            "A/go.done",
+        ] {
+            std::fs::write(root.join("Inbox").join(path), b"fixture")?;
+        }
+        let run = |scope, paths: &[&str]| -> Result<Vec<_>> {
+            let mut job = queued(JobKind::Tag, "Inbox".into())?.with_file_event(scope, paths);
+            job.origin
+                .as_mut()
+                .unwrap()
+                .ignore
+                .push("ignored.wav".into());
+            let mut found = Vec::new();
+            discover_versions(&root, &job, |entry| {
+                match entry.unwrap() {
+                    DiscoveredInput::Ready(path, ..) | DiscoveredInput::Changing(path, _) => {
+                        found.push(path)
+                    }
+                }
+                true
+            })?;
+            Ok(found)
+        };
+        assert!(run(FileScope::Unit, &[])?.is_empty());
+        assert!(
+            run(
+                FileScope::Unit,
+                &["Inbox/A/gone.wav", "Inbox/A/go.done", "Other/a.wav"]
+            )?
+            .is_empty()
+        );
+        assert_eq!(run(FileScope::Unit, &["Inbox/A/a.wav"])?, ["Inbox/A/a.wav"]);
+        assert_eq!(
+            run(FileScope::Folder, &["Inbox/A"])?,
+            ["Inbox/A/a.wav", "Inbox/A/b.wav"]
+        );
+        assert_eq!(
+            run(FileScope::Tree, &["Inbox/A/sub", "Inbox/A"])?,
+            ["Inbox/A/a.wav", "Inbox/A/b.wav", "Inbox/A/sub/c.wav"]
+        );
+        assert_eq!(run(FileScope::Source, &[])?.len(), 4);
+        Ok(())
+    }
 
     #[test]
     fn source_observation_only_retries_observed_changes_with_a_bound() {

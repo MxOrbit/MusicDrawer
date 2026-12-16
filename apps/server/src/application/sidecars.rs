@@ -585,9 +585,9 @@ impl Application {
         let album_root = album_plan.map(|plan| plan.target.as_str());
         let directory = self.sidecar_directory(job, source).await?;
         if !self
-            .source_archive_candidate_allowed(job, &directory)
+            .source_archive_directory_allowed(job, &directory)
             .await?
-            || job.automation_ignores(target)
+            || job.output_ignored(target)
         {
             return Ok(());
         }
@@ -953,12 +953,12 @@ impl Application {
                     && (job.selection.is_some()
                         || (job.origin.is_some() && inputs.snapshot.is_subset())
                         || !contains_path(&job.directory, &source)))
-                || !self.source_archive_candidate_allowed(job, &source).await?
+                || !self.source_archive_directory_allowed(job, &source).await?
                 || inputs
                     .snapshot
                     .pinned_target
                     .as_ref()
-                    .is_some_and(|target| job.automation_ignores(target))
+                    .is_some_and(|target| job.output_ignored(target))
             {
                 continue;
             }
@@ -1479,12 +1479,13 @@ impl Application {
                 }
             }
         }
-        if job.origin.as_ref().is_some_and(|origin| {
-            !origin.ignore.is_empty() || !origin.excluded_directories.is_empty()
-        }) {
+        if super::albums::has_automation_exclusions(job) {
             let root = self.root.clone();
             let directory = directory.to_owned();
-            let ignored = job.automation_ignore();
+            let ignored = job.automation_directory_ignore();
+            if job.event_scope().is_some() {
+                protected.push(directory.clone());
+            }
             protected.extend(
                 spawn_blocking(move || {
                     let mut excluded = Vec::new();
@@ -1513,7 +1514,7 @@ impl Application {
     }
 
     async fn advance_sidecars(&self, job: &Job, mut work: Work) -> Result<(Work, Result<bool>)> {
-        if job.automation_ignores(&work.source) || job.automation_ignores(&work.target) {
+        if !job.archive_directory_in_scope(&work.source) || job.output_ignored(&work.target) {
             let error = anyhow::anyhow!("Attachment folder is excluded from this automation");
             return Ok((work, Err(error)));
         }
@@ -1606,10 +1607,10 @@ impl Application {
         let activity = self.activity.clone();
         let root = self.root.clone();
         let job = job.clone();
-        Ok(spawn_publication(move || {
+        Ok(spawn_publication(self.activity.recording(move || {
             let step = work.advance(&job, &root, &activity, guard);
             (work, step)
-        })
+        }))
         .await?)
     }
 
@@ -1631,7 +1632,7 @@ impl Application {
             let guard = self.mutation.lock().await;
             check_cancelled()?;
             if !self
-                .source_archive_candidate_allowed(job, &work.source)
+                .source_archive_directory_allowed(job, &work.source)
                 .await?
             {
                 failure = Some(retained(&work.source, "Folder automation scope changed"));

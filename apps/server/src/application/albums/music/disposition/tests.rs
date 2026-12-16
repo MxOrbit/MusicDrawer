@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 use super::*;
 use crate::{
     application::{queued, root_key},
-    domain::jobs::JobStatus,
+    domain::{jobs::JobStatus, sources::FileScope},
     infrastructure::{filesystem, providers::Providers, storage::Store},
 };
 
@@ -50,8 +50,156 @@ fn application(root: PathBuf, store: Store) -> Result<Application> {
         refinement_reads: Arc::new(tokio::sync::Semaphore::new(1)),
         cleanup_grace_ms: 0,
         reload_sources: mpsc::channel(1).0,
+        reload_listeners: mpsc::channel(1).0,
         mutation: Default::default(),
     })
+}
+
+#[tokio::test]
+async fn event_scope_scan_sweeps_only_authorized_missing_inputs() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let key = root_key(&root)?;
+    let app = application(root.clone(), Store::connect("sqlite::memory:").await?)?;
+    fs::create_dir_all(root.join("Inbox/A/Sub"))?;
+    let paths = [
+        "Inbox/A/a.wav",
+        "Inbox/A/b.wav",
+        "Inbox/A/Sub/c.wav",
+        "Inbox/A/secret.wav",
+    ];
+    for path in paths {
+        write_wav(&root.join(path), 1)?;
+    }
+    let scan = |scope, paths: &[&str]| {
+        let mut job = queued(JobKind::Scan, "Inbox".into())
+            .unwrap()
+            .with_file_event(scope, paths);
+        job.status = JobStatus::Running;
+        job
+    };
+    let initial = scan(FileScope::Source, &["Inbox"]);
+    app.store.create_scoped(&initial, &key).await?;
+    app.run_library_scan(&initial, None).await?;
+    for path in paths {
+        assert!(
+            app.store.inventory_path(&key, path).await?.is_some(),
+            "{path}"
+        );
+        fs::remove_file(root.join(path))?;
+    }
+    for (scope, selected, remaining) in [
+        (FileScope::Unit, vec![], 4),
+        (FileScope::Unit, vec![paths[0]], 3),
+        (FileScope::Folder, vec!["Inbox/A"], 2),
+        (FileScope::Tree, vec!["Inbox/A"], 1),
+    ] {
+        let mut job = scan(scope, &selected);
+        job.origin
+            .as_mut()
+            .unwrap()
+            .ignore
+            .push("secret.wav".into());
+        app.store.create_scoped(&job, &key).await?;
+        app.run_library_scan(&job, None).await?;
+        for (index, path) in paths.iter().enumerate() {
+            assert_eq!(
+                app.store.inventory_path(&key, path).await?.is_some(),
+                index >= paths.len() - remaining,
+                "{scope:?} {path}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn event_scope_archive_writes_external_output_without_enrolling_its_neighbors() -> Result<()>
+{
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let app = application(root.clone(), Store::connect("sqlite::memory:").await?)?;
+    fs::create_dir(root.join("Inbox"))?;
+    fs::create_dir(root.join("Library"))?;
+    let original = "Inbox/one.wav";
+    for (i, path) in [original, "Inbox/two.wav", "Library/previous.wav"]
+        .iter()
+        .enumerate()
+    {
+        write_wav(&root.join(path), i as u8)?;
+    }
+    fs::write(root.join("Inbox/one.zh.lrc"), b"[00:01]lyric")?;
+    let mut job = queued(JobKind::ArchiveMusic, "Inbox".into())?
+        .with_file_event(FileScope::Unit, &[original]);
+    job.archive_music = Some(serde_json::from_str(
+        r#"{"mode":"full","tracks":{"destination":"Library","directory_template":"New","output":"move"}}"#,
+    )?);
+    job.status = JobStatus::Running;
+    let key = root_key(&root)?;
+    app.store.create_scoped(&job, &key).await?;
+    app.run_music_archive(&job).await?;
+    assert!(root.join("Library/New/one.wav").exists());
+    assert!(root.join("Library/New/one.zh.lrc").exists());
+    for path in ["Inbox/two.wav", "Library/previous.wav"] {
+        assert!(root.join(path).exists());
+        assert!(app.store.inventory_path(&key, path).await?.is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn event_scope_bound_input_cannot_follow_a_move_out_of_its_folder() -> Result<()> {
+    use crate::domain::inventory::{InventoryObservation, ObservationChange};
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let key = root_key(&root)?;
+    let app = application(root.clone(), Store::connect("sqlite::memory:").await?)?;
+    fs::create_dir_all(root.join("Inbox/A/Sub"))?;
+    let original = "Inbox/A/song.wav";
+    let moved = "Inbox/A/Sub/song.wav";
+    write_wav(&root.join(original), 1)?;
+    let scan = queued(JobKind::Scan, "Inbox".into())?;
+    app.store.create_scoped(&scan, &key).await?;
+    app.run_library_scan(&scan, None).await?;
+    let prior = app.store.inventory_path(&key, original).await?.unwrap();
+    let job =
+        queued(JobKind::Tag, "Inbox".into())?.with_file_event(FileScope::Folder, &["Inbox/A"]);
+    app.store
+        .create_inventory_job(&job, &key, std::slice::from_ref(&prior.id))
+        .await?;
+    fs::rename(root.join(original), root.join(moved))?;
+    write_wav(&root.join(original), 2)?;
+    let file = filesystem::identity(&root, moved)?;
+    let observed = discovery::observe_file(&root, moved, &file)?;
+    app.store
+        .observe_file(
+            &key,
+            &InventoryObservation {
+                path: moved.into(),
+                expected: None,
+                change: ObservationChange::Move {
+                    source: original.into(),
+                    prior,
+                    identity: observed.identity,
+                    version: observed.version,
+                    media: Default::default(),
+                },
+            },
+        )
+        .await?;
+    assert!(app.resolve_job_path(&job, original).await?.is_err());
+    let entries = app.store.admission_queue().await?;
+    let entry = entries.iter().find(|entry| entry.job.id == job.id).unwrap();
+    let scan = queued(JobKind::Scan, "Inbox/A/Sub".into())?;
+    assert!(
+        entry
+            .scope()
+            .conflict(&crate::domain::admission::Scope::for_job(
+                &scan, false, None
+            ))
+            .is_none()
+    );
+    Ok(())
 }
 
 struct Archive {

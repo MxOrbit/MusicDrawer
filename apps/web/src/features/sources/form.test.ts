@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { AutomationPlan, PlanTrigger, Schedule } from '../../api/types';
 import { makeSource } from '../../test/fakeApi';
 import { defaultTaggingOptions } from '../tagging/options';
-import { clearUnusedTargetExtras, hasPlanDraftChanges, moveStep, newScheduleTrigger, newStep, pauseReason, planConfig, planDraft, withoutStep } from './form';
+import { clearUnusedTargetExtras, hasPlanDraftChanges, moveFileTrigger, moveItem, newFileTrigger, newScheduleTrigger, newStep, pauseReason,
+  planConfig, planDraft, triggerConfig, withoutStep } from './form';
 import { changeScheduleKind, newSchedule, scheduleDraft, toSchedule } from './scheduleForm';
 import { folderScope } from './scope';
 
@@ -43,7 +44,7 @@ describe('plan form', () => {
 
   it('allows steps of the same kind and keys overrides by step ID through reordering and removal', () => {
     const draft = planDraft(initial);
-    const reversed = { ...draft, steps: moveStep(draft.steps, 1, 0) };
+    const reversed = { ...draft, steps: moveItem(draft.steps, 1, 0) };
     const config = planConfig(reversed, undefined, 'Inbox');
     expect(config?.steps.map(({ id }) => id)).toEqual(['relaxed', 'strict']);
     expect(config?.triggers?.[0]?.overrides).toEqual(initial.triggers?.[0]?.overrides);
@@ -66,7 +67,7 @@ describe('plan form', () => {
     expect(hasPlanDraftChanges(planDraft(initial), saved)).toBe(false);
     expect(hasPlanDraftChanges({ ...saved, name: 'Another plan' }, saved)).toBe(true);
     expect(hasPlanDraftChanges({ ...saved, enabled: false }, saved)).toBe(true);
-    expect(hasPlanDraftChanges({ ...saved, steps: moveStep(saved.steps, 0, 1) }, saved)).toBe(true);
+    expect(hasPlanDraftChanges({ ...saved, steps: moveItem(saved.steps, 0, 1) }, saved)).toBe(true);
     expect(hasPlanDraftChanges({ ...saved, triggers: [...saved.triggers, newScheduleTrigger()] }, saved)).toBe(true);
     expect(hasPlanDraftChanges({ ...saved, triggers: [] }, saved)).toBe(true);
     expect(hasPlanDraftChanges({ ...saved, triggers: [{ ...trigger, overrides: [] }] }, saved)).toBe(true);
@@ -93,6 +94,38 @@ describe('plan form', () => {
     expect(pauseReason(false, false, false)).toBe('directory');
     expect(pauseReason(true, false, false)).toBe('plan');
     expect(pauseReason(true, true, false)).toBe('trigger');
+  });
+
+  it('serializes file priority alone and retains step overrides and explicit file settings', () => {
+    const first: PlanTrigger = { id: 'first-files', enabled: true, files: {
+      groups: [{ events: ['created'], categories: [], include: ['.flac'], paths: ['Downloads/**'] }],
+      exclude: ['Temp/**'], scope: 'tree', include_unmatched: false,
+    }, overrides: [{ step_id: 'relaxed', mode: 'imported' }] };
+    const second = { ...triggerConfig(newFileTrigger())!, id: 'second-files', enabled: false };
+    const scan: PlanTrigger = { id: 'discover', enabled: true, event: 'scan_added', overrides: [] };
+    const timer = initial.triggers![0]!;
+    const saved = planDraft({ ...initial, triggers: [first, timer, second, scan] });
+    expect(planConfig(saved, undefined, 'Inbox')?.triggers).toEqual([first, timer, second, scan]);
+
+    const edited = { ...saved, triggers: moveFileTrigger(saved.triggers, second.id, 0) };
+    expect(hasPlanDraftChanges(edited, saved)).toBe(true);
+    const config = planConfig(edited, undefined, 'Inbox');
+    expect(config?.steps.map(({ id }) => id)).toEqual(['strict', 'relaxed']);
+    expect(config?.triggers).toEqual([second, timer, first, scan]);
+    expect(planConfig(withoutStep(edited, 'relaxed'), undefined, 'Inbox')?.triggers?.[2]?.overrides).toEqual([]);
+  });
+
+  it('requires an event and a category or a nonblank include pattern in every condition group', () => {
+    const draft = newFileTrigger();
+    expect(triggerConfig(draft)?.files).toMatchObject({
+      groups: [{ events: ['created', 'moved'], categories: ['music'] }],
+      scope: 'unit', include_unmatched: true,
+    });
+    const group = { ...draft.files.groups[0]!, key: 1, categories: [], include: ' \n ', paths: 'Downloads/**' };
+    expect(triggerConfig({ ...draft, files: { ...draft.files, groups: [...draft.files.groups, group] } })).toBeNull();
+    expect(triggerConfig({ ...draft, files: { ...draft.files, groups: [{ ...group, events: [], include: '*.done' }] } })).toBeNull();
+    expect(triggerConfig({ ...draft, files: { ...draft.files, groups: [{ ...group, include: '*.done\r\n\r\ncover.jpg' }] } })?.files?.groups)
+      .toEqual([{ events: ['created', 'moved'], categories: [], include: ['*.done', 'cover.jpg'], paths: ['Downloads/**'] }]);
   });
 
   it('serializes extras for a database step with a scan override and clears them when no scan remains', () => {

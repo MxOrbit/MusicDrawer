@@ -356,6 +356,7 @@ impl Stage {
         } else {
             RenameFlags::NOREPLACE
         };
+        let publication = activity::publishing(&self.path);
         match fs::renameat_with(&parent, name, &workspace, SLOT, flags) {
             Err(Errno::BUSY | Errno::AGAIN) => return Err(MoveBusy::at(&self.path)),
             Err(error) => {
@@ -387,6 +388,10 @@ impl Stage {
                 &self.path,
             )));
         }
+        publication.confirm(
+            Some(activity::EntryStamp::of(source)),
+            installed.as_ref().map(activity::EntryStamp::of),
+        );
         Ok(Step::Moved(Box::new(
             self.moved_to(&displaced, installed.as_ref()),
         )))
@@ -502,18 +507,26 @@ impl Stage {
         };
         let expected = EntryVersion::of(slot);
         verify_slot(workspace, &expected)?;
+        let publication = activity::publishing(&self.path);
         match fs::renameat_with(workspace, SLOT, parent, name, flags) {
             Err(Errno::EXIST | Errno::NOENT) => return Err(conflict(&self.path)),
             other => other?,
         }
         fs::fsync(workspace)?;
         fs::fsync(parent)?;
+        let restored = read_entry(parent, name)?;
         ensure!(
-            read_entry(parent, name)?
+            restored
                 .as_ref()
                 .is_some_and(|stat| expected.matches(stat, expected.links)),
             conflict(&self.path)
         );
+        if self.original.matches(slot, self.original.links) {
+            publication.confirm(
+                visible.as_ref().map(activity::EntryStamp::of),
+                restored.as_ref().map(activity::EntryStamp::of),
+            );
+        }
         self.discard_edit(parent, workspace)
     }
 }

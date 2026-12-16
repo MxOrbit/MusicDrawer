@@ -1,5 +1,7 @@
+mod events;
 mod ignore;
 mod schedule;
+mod scope;
 
 use std::{collections::HashSet, path::Path};
 
@@ -10,6 +12,8 @@ use super::{
     jobs::{Job, JobKind, JobStatus, WorkflowStep},
     rules::RuleConfig,
 };
+pub use events::*;
+pub(crate) use ignore::Patterns;
 pub use ignore::validate_ignore;
 pub use schedule::Schedule;
 
@@ -34,6 +38,8 @@ pub struct SourceConfig {
     #[serde(default)]
     pub ignore: Vec<String>,
     #[serde(default)]
+    pub quiet: QuietSettings,
+    #[serde(default)]
     pub plans: Vec<AutomationPlan>,
 }
 
@@ -52,8 +58,22 @@ impl Default for SourceConfig {
             enabled: true,
             grace_seconds: default_grace_seconds(),
             ignore: Vec::new(),
+            quiet: QuietSettings::default(),
             plans: Vec::new(),
         }
+    }
+}
+
+impl SourceConfig {
+    pub fn files_enabled(&self) -> bool {
+        self.enabled
+            && self.plans.iter().any(|plan| {
+                plan.enabled
+                    && plan
+                        .triggers
+                        .iter()
+                        .any(|trigger| trigger.enabled && trigger.files.is_some())
+            })
     }
 }
 
@@ -170,6 +190,8 @@ pub struct PlanTrigger {
     pub schedule: Option<Schedule>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event: Option<ScanEvent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<FileTrigger>,
     #[serde(default)]
     pub overrides: Vec<ModeOverride>,
 }
@@ -189,7 +211,11 @@ pub struct ModeOverride {
 
 impl PlanTrigger {
     pub fn is_scan_event(&self) -> bool {
-        self.event == Some(ScanEvent::ScanAdded) && self.schedule.is_none()
+        self.event == Some(ScanEvent::ScanAdded) && self.schedule.is_none() && self.files.is_none()
+    }
+
+    pub fn is_listener(&self) -> bool {
+        self.is_scan_event() || self.files.is_some()
     }
 
     pub fn mode(&self, step: &PlanStep) -> StepMode {
@@ -225,6 +251,13 @@ pub enum Trigger {
     Manual,
     Schedule,
     ScanAdded,
+    Filesystem,
+}
+
+impl Trigger {
+    pub fn is_listener(self) -> bool {
+        matches!(self, Self::ScanAdded | Self::Filesystem)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -234,6 +267,18 @@ pub struct JobOrigin {
     pub plan_name: String,
     pub trigger_id: String,
     pub trigger: Trigger,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_event: Option<FileEventRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub event_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schema(ignore)]
+    pub event_identities: Vec<EventIdentity>,
+    /// Admission-time view only. Storage compares the serialized origin with
+    /// the queued snapshot when claiming work for an automation step.
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub verified_event_paths: Option<Vec<String>>,
     pub schedule: Option<Schedule>,
     pub tick: Option<i64>,
     pub step_id: Option<String>,

@@ -13,7 +13,7 @@ use crate::{
         jobs::{Job, JobKind, JobStatus, TagSelection},
         music_unit::{is_lyric, language_base, stem},
         organization::{ArchiveOutput, album_root_for},
-        sources::contains_path,
+        sources::{FileScope, contains_path},
     },
     infrastructure::{audio::is_music, filesystem::attachments},
 };
@@ -47,6 +47,8 @@ impl AdmissionEntry {
     pub(crate) fn scope(&self) -> Scope {
         if self.deletion.is_some() {
             Scope::deletion(self.paths.as_deref().expect("deletion paths"))
+        } else if self.cleanup_operation.is_some() && self.job.event_scope().is_some() {
+            Scope::cleanup_event(&self.job, &self.extra_paths)
         } else if self.cleanup_operation.is_some() {
             Scope::cleanup(&self.job.directory, &self.extra_paths)
         } else {
@@ -195,10 +197,14 @@ fn cleanup_writes(job: &Job) -> bool {
 
 pub(super) fn cleanup_alias_paths(directory: &str, links: &[(String, String)]) -> Vec<String> {
     let directory = normalized_path(directory);
+    crossing_aliases(links, |path| normalized_path(path).starts_with(&directory))
+}
+
+fn crossing_aliases(links: &[(String, String)], inside: impl Fn(&str) -> bool) -> Vec<String> {
     let mut paths = Vec::new();
     for (target, link) in links {
-        let target_in = normalized_path(target).starts_with(&directory);
-        let link_in = normalized_path(link).starts_with(&directory);
+        let target_in = inside(target);
+        let link_in = inside(link);
         match (target_in, link_in) {
             (true, false) => paths.push(link.clone()),
             (false, true) => paths.push(target.clone()),
@@ -235,18 +241,23 @@ fn extra_paths(
             .as_ref()
             .and_then(|options| options.albums.as_ref())
             .filter(|rule| rule.output == ArchiveOutput::Move && rule.destination.is_some());
-        let ordinary = album_move.is_some();
+        let ordinary = album_move.is_some() && job.event_scope() != Some(FileScope::Unit);
         let shared = |path: &Path| {
             let cue = path.extension().is_some_and(|ext| ext == "cue");
             (sheets && cue) || (ordinary && attachments::ordinary(&path.to_string_lossy()))
         };
         let mut directories = Vec::new();
+        let direct = job.event_scope() == Some(FileScope::Folder);
         if selected.is_none() {
-            directories.push(normalized_path(&job.directory));
-            if let Some(rule) = album_move
-                && let Some(destination) = rule.destination.as_deref()
-            {
-                directories.push(normalized_path(destination));
+            if let Some((_, roots)) = job.event_roots() {
+                directories.extend(roots.iter().map(|root| normalized_path(root)));
+            } else {
+                directories.push(normalized_path(&job.directory));
+                if let Some(rule) = album_move
+                    && let Some(destination) = rule.destination.as_deref()
+                {
+                    directories.push(normalized_path(destination));
+                }
             }
         }
         for path in selected.unwrap_or_default().iter().chain(&relocated) {
@@ -264,6 +275,9 @@ fn extra_paths(
         directories.dedup();
         for directory in directories {
             for (target, links) in aliases.within(&directory) {
+                if direct && target.parent() != Some(directory.as_path()) {
+                    continue;
+                }
                 if is_music(target)
                     || (moves && (is_lyric(&target.to_string_lossy()) || shared(target)))
                 {
@@ -395,12 +409,13 @@ impl Store {
                 let mut job = decode_job(&row)?;
                 let mut may_expand = false;
                 if let Some(run_id) = row.try_get::<Option<String>, _>("run_id")? {
-                    // A pending listener scan can add any newly imported file
-                    // under this folder to the selections of later steps.
+                    // Until the scan commits its new IDs, reserve its input
+                    // range for downstream steps that may gain selections.
                     if job.kind == JobKind::Scan
-                        && job.origin.as_ref().is_some_and(|origin| {
-                            origin.trigger == crate::domain::sources::Trigger::ScanAdded
-                        })
+                        && job
+                            .origin
+                            .as_ref()
+                            .is_some_and(|origin| origin.trigger.is_listener())
                     {
                         expanding_run = Some(run_id.clone());
                     }
@@ -425,7 +440,7 @@ impl Store {
                     } else {
                         None
                     }
-                } else if job.kind == JobKind::Workflow || may_expand {
+                } else if job.kind == JobKind::Workflow {
                     None
                 } else if job.kind == JobKind::LibraryDelete {
                     let reservation: Option<&str> = row.try_get("reservation_paths")?;
@@ -438,7 +453,14 @@ impl Store {
                             .unwrap_or_else(|| vec![String::new()]),
                     )
                 } else {
-                    let paths = selected_paths(&mut job);
+                    let mut paths = if may_expand {
+                        None
+                    } else {
+                        selected_paths(&mut job)
+                    };
+                    if paths.is_none() && job.event_scope() == Some(FileScope::Unit) {
+                        paths = job.event_roots().map(|(_, roots)| roots);
+                    }
                     if paths.is_some()
                         || (job.origin.is_none()
                             && !job.directory.is_empty()
@@ -487,7 +509,12 @@ impl Store {
                     );
                 }
                 for &index in bound_jobs.values() {
-                    if let Some(paths) = &mut queue[index].paths {
+                    let entry = &mut queue[index];
+                    if let Some(paths) = &mut entry.paths {
+                        if entry.job.event_scope().is_some() {
+                            let ignored = entry.job.automation_ignore();
+                            paths.retain(|path| !ignored(path));
+                        }
                         paths.sort_unstable();
                         paths.dedup();
                     }
@@ -590,9 +617,13 @@ impl Store {
                         .as_ref()
                         .and_then(|root| cleanup_aliases.get(root))
                 {
-                    entry
-                        .extra_paths
-                        .extend(cleanup_alias_paths(&entry.job.directory, links));
+                    let paths = if entry.job.event_scope().is_some() {
+                        let ignored = entry.job.automation_ignore();
+                        crossing_aliases(links, |path| !ignored(path))
+                    } else {
+                        cleanup_alias_paths(&entry.job.directory, links)
+                    };
+                    entry.extra_paths.extend(paths);
                 }
             }
             let mut runs = Vec::<AdmissionEntry>::with_capacity(queue.len() - step_order.len());

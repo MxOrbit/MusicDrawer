@@ -23,7 +23,7 @@ impl Application {
         tick: Option<i64>,
     ) -> Result<Job> {
         ensure!(
-            trigger.schedule.is_some() && trigger.event.is_none(),
+            trigger.schedule.is_some() && !trigger.is_listener(),
             SourceChanged
         );
         let sources = self.store.sources_for_root(&source.root_key).await?;
@@ -42,7 +42,7 @@ impl Application {
         let internal = job
             .origin
             .as_ref()
-            .is_some_and(|origin| origin.trigger == Trigger::ScanAdded);
+            .is_some_and(|origin| origin.trigger.is_listener());
         loop {
             crate::application::queue::check_cancelled()?;
             let publication = if internal {
@@ -87,7 +87,7 @@ impl Application {
         Ok(ScanPublication { sources, batches })
     }
 
-    async fn resolve_plan(
+    pub(super) async fn resolve_plan(
         &self,
         sources: &[Source],
         source: &Source,
@@ -118,7 +118,9 @@ impl Application {
             plan_id: plan.id.clone(),
             plan_name: plan.name.clone(),
             trigger_id: trigger.id.clone(),
-            trigger: if trigger.is_scan_event() {
+            trigger: if trigger.files.is_some() {
+                Trigger::Filesystem
+            } else if trigger.is_scan_event() {
                 Trigger::ScanAdded
             } else if tick.is_some() {
                 Trigger::Schedule
@@ -132,13 +134,13 @@ impl Application {
             grace_seconds: source.config.grace_seconds,
             ..Default::default()
         };
-        let reason = if tick.is_some() || trigger.is_scan_event() {
+        let reason = if tick.is_some() || trigger.is_listener() {
             JobTrigger::Automatic
         } else {
             JobTrigger::Manual
         };
         let mut steps = Vec::with_capacity(plan.steps.len());
-        let configured: Vec<_> = if trigger.is_scan_event() {
+        let configured: Vec<_> = if trigger.is_listener() {
             plan.listener_steps().collect()
         } else {
             plan.steps.iter().collect()

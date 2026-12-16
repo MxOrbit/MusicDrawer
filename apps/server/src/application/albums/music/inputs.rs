@@ -93,7 +93,8 @@ impl Application {
             self.inspect_music_inputs(job, options, &paths, true)
                 .await?
         };
-        paths.retain(|path| !job.automation_ignores(path));
+        let ignored = job.automation_ignore();
+        paths.retain(|path| !ignored(path));
         let mut inputs = inputs;
         self.resolve_comparison_inputs(job, options, &paths, &mut inputs)
             .await?;

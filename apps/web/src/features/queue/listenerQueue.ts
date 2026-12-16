@@ -22,7 +22,7 @@ export function listenerDismissalKey(directory: string, reminder: ListenerRemind
 }
 
 export function isListenerJob(job: Job): boolean {
-  return job.origin?.trigger === 'scan_added';
+  return job.origin?.trigger === 'scan_added' || job.origin?.trigger === 'filesystem';
 }
 
 export function isListenerFailure(status: JobStatus): boolean {

@@ -4,7 +4,8 @@ import type { Job } from '../../api/types';
 
 export function TriggerChip({ job }: { job: Job }) {
   const { t } = useTranslation();
-  const trigger = job.origin?.trigger === 'scan_added' ? t('origin.trigger.scan_added') : t(`trigger.${job.trigger}`);
+  const origin = job.origin?.trigger;
+  const trigger = origin === 'scan_added' || origin === 'filesystem' ? t(`origin.trigger.${origin}`) : t(`trigger.${job.trigger}`);
   const label = job.origin
     ? t('queue.originOn', { trigger, folder: job.directory === '' ? t('directoryPicker.root') : `/${job.directory}` })
     : trigger;

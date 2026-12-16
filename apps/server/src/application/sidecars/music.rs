@@ -116,6 +116,7 @@ impl Application {
             destination.map(|(track, album)| (track.to_owned(), album.map(str::to_owned)));
         let root = self.root.clone();
         let ignored = job.automation_ignore();
+        let output_ignored = job.output_ignore();
         spawn_blocking(move || {
             let discs = layout.discover(&root, &directory)?;
             let mut companions = BTreeSet::new();
@@ -169,7 +170,7 @@ impl Application {
                 }
                 if let Some((track, album)) = planned
                     && let Some(excluded) = protected_cue_output(
-                        &root, &path, &source, track, album.as_deref(), &ignored,
+                        &root, &path, &source, track, album.as_deref(), &output_ignored,
                     )?
                 {
                     return Ok(Some(FileError {

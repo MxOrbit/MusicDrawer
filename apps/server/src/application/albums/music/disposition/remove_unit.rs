@@ -164,13 +164,13 @@ pub(super) async fn advance(
         };
         let unit_proof = unit.clone();
         let source_root = journal.job.directory.clone();
-        let step = spawn_publication(move || {
+        let step = spawn_publication(app.activity.recording(move || {
             check_cancelled()?;
             if mode != Mode::Reconcile && !unit_proof.unreferenced(&root, &source_root)? {
                 intent.stop_archive("cannot verify that the loser is clear of CUE references");
             }
             duplicate_delete::advance_archive(&root, &intent)
-        })
+        }))
         .await?
         .map_err(|error| {
             if stage.is_some() {

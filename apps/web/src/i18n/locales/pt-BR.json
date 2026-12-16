@@ -604,6 +604,7 @@
     "input_one": "{{count, number}} faixa nova",
     "input_other": "{{count, number}} faixas novas",
     "input_many": "{{count, number}} faixas novas",
+    "matches": "Eventos correspondentes · {{total, number}}",
     "fromScan": "Varredura de origem",
     "trigger": "Gatilho {{id}}"
   },
@@ -612,7 +613,8 @@
     "trigger": {
       "manual": "Execução manual",
       "schedule": "Execução agendada",
-      "scan_added": "Música nova encontrada em uma varredura"
+      "scan_added": "Música nova encontrada em uma varredura",
+      "filesystem": "Evento de arquivo"
     }
   },
   "sources": {
@@ -651,6 +653,95 @@
       "affected_many": "{{count, number}} execuções afetadas continuarão com as configurações enviadas. As alterações se aplicam a execuções futuras.",
       "view": "Ver execução afetada",
       "viewIndexed": "Ver execução afetada {{index, number}}"
+    }
+  },
+  "fileEvents": {
+    "title": "Eventos de arquivo",
+    "add": "Adicionar gatilho de arquivo",
+    "position": "Gatilho de arquivo {{position, number}}",
+    "enable": "Ativar gatilho de arquivo",
+    "priorityHint": "Para cada evento de arquivo, o primeiro gatilho ativado que corresponder inicia este plano.",
+    "drag": "Arraste o gatilho de arquivo {{position, number}} para alterar sua prioridade",
+    "moveUp": "Mover o gatilho de arquivo {{position, number}} para cima",
+    "moveDown": "Mover o gatilho de arquivo {{position, number}} para baixo",
+    "remove": "Remover o gatilho de arquivo {{position, number}}",
+    "kind": {
+      "created": "Adicionado",
+      "modified": "Modificado",
+      "moved": "Movido ou renomeado",
+      "deleted": "Excluído"
+    },
+    "category": {
+      "music": "Arquivos de música",
+      "track_attachment": "Anexos de faixas",
+      "album_image": "Imagens de álbum",
+      "album_attachment": "Outros anexos de álbum",
+      "directory": "Pastas",
+      "all_files": "Todos os arquivos"
+    },
+    "conditions": {
+      "title": "Condições de correspondência",
+      "logic": "Qualquer grupo pode corresponder. Dentro de um grupo, cada linha deve corresponder, e qualquer valor em uma linha já basta.",
+      "group": "Grupo de condições {{position, number}}",
+      "add": "Adicionar grupo de condições",
+      "remove": "Remover grupo de condições {{position, number}}",
+      "event": "Evento",
+      "type": "Tipo de arquivo",
+      "include": "Padrões de arquivo personalizados",
+      "includeHint": "Use uma extensão, um nome de arquivo ou um glob por linha. A correspondência ignora maiúsculas e minúsculas. Exemplos: {{examples}}.",
+      "location": "Local",
+      "locationHint": "Use um glob por linha, relativo a esta pasta, como {{pattern}}. Deixe em branco para corresponder a qualquer local.",
+      "exclude": "Padrões de exclusão",
+      "excludeHint": "As exclusões têm prioridade sobre todos os grupos. Use um padrão por linha, como {{pattern}}.",
+      "choose": "Escolha uma ou mais opções",
+      "noOptions": "Nenhuma opção correspondente",
+      "eventRequired": "Escolha pelo menos um evento.",
+      "typeRequired": "Escolha um tipo de arquivo ou insira um padrão de arquivo personalizado.",
+      "incomplete": "Preencha as condições de correspondência."
+    },
+    "scopeLabel": "Escopo de processamento",
+    "scope": {
+      "unit": "Unidades musicais relacionadas",
+      "folder": "Pasta alterada",
+      "tree": "Pasta alterada e subpastas",
+      "source": "Toda a pasta de automação"
+    },
+    "scopeExamples": {
+      "unit": "Uma alteração em {{file}} seleciona sua unidade musical.",
+      "folder": "Uma alteração em {{file}} seleciona os arquivos diretamente em {{folder}}.",
+      "tree": "Uma alteração em {{file}} seleciona arquivos em {{folder}} e suas subpastas.",
+      "source": "Uma alteração em {{file}} pode iniciar o processamento em toda esta pasta de automação."
+    },
+    "scopeRisk": "As etapas podem alterar ou excluir outros arquivos neste escopo quando as regras permitirem.",
+    "includeUnmatched": "Contar eventos sem correspondência no período de silêncio",
+    "includeUnmatchedHint": "Esses eventos apenas estendem o período de silêncio de um lote correspondente.",
+    "summary": {
+      "match": "{{events}} · {{types}} · {{location}}",
+      "anyLocation": "Qualquer local",
+      "moreGroups_one": "Ou {{count, number}} grupo a mais",
+      "moreGroups_other": "Ou {{count, number}} grupos a mais",
+      "moreGroups_many": "Ou {{count, number}} grupos a mais",
+      "scope": "Escopo de processamento · {{scope}}"
+    },
+    "quiet": {
+      "title": "Período de silêncio de eventos de arquivo",
+      "seconds": "Período de silêncio (segundos)",
+      "secondsHint": "Aguarde esse tempo após a última alteração contada antes de colocar o lote na fila. O padrão é de 10 segundos.",
+      "modeLabel": "Contagem de alterações",
+      "mode": {
+        "source": "Em toda a pasta de automação",
+        "folder": "Separadamente para cada pasta alterada",
+        "scope": "Separadamente para cada escopo de processamento"
+      },
+      "includeIgnored": "Contar caminhos ignorados no período de silêncio",
+      "includeIgnoredHint": "Gravações em caminhos ignorados apenas estendem o período de silêncio de um lote correspondente."
+    },
+    "listener": {
+      "scan": "Descoberta por varredura",
+      "sourceStatus": "{{source}} · {{status}}",
+      "ready": "Pronto",
+      "inactive": "Inativo",
+      "issue": "Problema no serviço"
     }
   },
   "plans": {

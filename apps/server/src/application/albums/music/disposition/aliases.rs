@@ -40,7 +40,7 @@ pub(super) async fn capture(
             continue;
         };
         for row in app.store.managed_links(root_key, path).await? {
-            if !journal.job.automation_ignores(&row.link_path) {
+            if !journal.job.output_ignored(&row.link_path) {
                 candidates.push((row, expected.clone()));
             }
         }
@@ -99,10 +99,10 @@ impl Alias {
         target: Option<(String, FileIdentity)>,
         mode: Mode,
     ) -> Result<bool> {
-        if journal.job.automation_ignores(&self.row.link_path)
+        if journal.job.output_ignored(&self.row.link_path)
             || target
                 .as_ref()
-                .is_some_and(|(path, _)| journal.job.automation_ignores(path))
+                .is_some_and(|(path, _)| journal.job.output_ignored(path))
         {
             return Ok(true);
         }
@@ -166,10 +166,10 @@ impl Alias {
                 let intent = intent.clone();
                 // The loser move was proved before this checkpoint could
                 // start. Its existing aliases still need that destination.
-                let step = spawn_publication(move || {
+                let step = spawn_publication(app.activity.recording(move || {
                     check_cancelled()?;
                     links::advance(&root, &intent)
-                })
+                }))
                 .await?
                 .map_err(retry)?;
                 match step {
@@ -196,14 +196,14 @@ impl Alias {
             }
             Some(Checkpoint::Remove(intent)) => {
                 let intent = intent.clone();
-                match spawn_publication(move || {
+                match spawn_publication(app.activity.recording(move || {
                     check_cancelled()?;
                     if mode == Mode::Reconcile {
                         links::reconcile_remove(&root, &intent)
                     } else {
                         links::advance_remove(&root, &intent)
                     }
-                })
+                }))
                 .await?
                 .map_err(retry)?
                 {

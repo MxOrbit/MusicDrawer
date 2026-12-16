@@ -604,6 +604,7 @@
     "input_one": "{{count, number}} nuova traccia",
     "input_other": "{{count, number}} nuove tracce",
     "input_many": "{{count, number}} nuove tracce",
+    "matches": "Eventi corrispondenti · {{total, number}}",
     "fromScan": "Scansione di origine",
     "trigger": "Attivatore {{id}}"
   },
@@ -612,7 +613,8 @@
     "trigger": {
       "manual": "Esecuzione manuale",
       "schedule": "Esecuzione pianificata",
-      "scan_added": "Nuova musica trovata da una scansione"
+      "scan_added": "Nuova musica trovata da una scansione",
+      "filesystem": "Evento file"
     }
   },
   "sources": {
@@ -651,6 +653,95 @@
       "affected_many": "{{count, number}} esecuzioni interessate continueranno con le impostazioni inviate. Le modifiche si applicheranno alle esecuzioni future.",
       "view": "Visualizza esecuzione interessata",
       "viewIndexed": "Visualizza esecuzione interessata {{index, number}}"
+    }
+  },
+  "fileEvents": {
+    "title": "Eventi dei file",
+    "add": "Aggiungi attivatore file",
+    "position": "Attivatore file {{position, number}}",
+    "enable": "Abilita attivatore file",
+    "priorityHint": "Per ogni evento file, il primo attivatore abilitato che corrisponde avvia questo piano.",
+    "drag": "Trascina l’attivatore file {{position, number}} per cambiarne la priorità",
+    "moveUp": "Sposta verso l’alto l’attivatore file {{position, number}}",
+    "moveDown": "Sposta verso il basso l’attivatore file {{position, number}}",
+    "remove": "Rimuovi l’attivatore file {{position, number}}",
+    "kind": {
+      "created": "Aggiunto",
+      "modified": "Modificato",
+      "moved": "Spostato o rinominato",
+      "deleted": "Eliminato"
+    },
+    "category": {
+      "music": "File musicali",
+      "track_attachment": "Allegati delle tracce",
+      "album_image": "Immagini dell’album",
+      "album_attachment": "Altri allegati dell’album",
+      "directory": "Cartelle",
+      "all_files": "Tutti i file"
+    },
+    "conditions": {
+      "title": "Condizioni di corrispondenza",
+      "logic": "Basta che corrisponda un gruppo. All’interno di un gruppo, ogni riga deve corrispondere e qualsiasi valore della riga è sufficiente.",
+      "group": "Gruppo di condizioni {{position, number}}",
+      "add": "Aggiungi gruppo di condizioni",
+      "remove": "Rimuovi gruppo di condizioni {{position, number}}",
+      "event": "Evento",
+      "type": "Tipo di file",
+      "include": "Modelli di file personalizzati",
+      "includeHint": "Inserisci un’estensione, un nome file o un glob per riga. La corrispondenza non distingue tra maiuscole e minuscole. Esempi: {{examples}}.",
+      "location": "Posizione",
+      "locationHint": "Inserisci un glob per riga, relativo a questa cartella, come {{pattern}}. Lascia vuoto per corrispondere a qualsiasi posizione.",
+      "exclude": "Modelli di esclusione",
+      "excludeHint": "Le esclusioni hanno priorità su tutti i gruppi. Inserisci un modello per riga, come {{pattern}}.",
+      "choose": "Scegli una o più opzioni",
+      "noOptions": "Nessuna opzione corrispondente",
+      "eventRequired": "Scegli almeno un evento.",
+      "typeRequired": "Scegli un tipo di file o inserisci un modello di file personalizzato.",
+      "incomplete": "Completa le condizioni di corrispondenza."
+    },
+    "scopeLabel": "Ambito di elaborazione",
+    "scope": {
+      "unit": "Unità musicali correlate",
+      "folder": "Cartella modificata",
+      "tree": "Cartella modificata e sottocartelle",
+      "source": "Intera cartella di automazione"
+    },
+    "scopeExamples": {
+      "unit": "Una modifica a {{file}} seleziona la sua unità musicale.",
+      "folder": "Una modifica a {{file}} seleziona i file direttamente in {{folder}}.",
+      "tree": "Una modifica a {{file}} seleziona i file in {{folder}} e nelle sue sottocartelle.",
+      "source": "Una modifica a {{file}} può avviare l’elaborazione in tutta questa cartella di automazione."
+    },
+    "scopeRisk": "I passi possono modificare o eliminare altri file in questo ambito se le loro regole lo consentono.",
+    "includeUnmatched": "Conta gli eventi non corrispondenti nel periodo di inattività",
+    "includeUnmatchedHint": "Questi eventi prolungano solo il periodo di inattività di un lotto corrispondente.",
+    "summary": {
+      "match": "{{events}} · {{types}} · {{location}}",
+      "anyLocation": "Qualsiasi posizione",
+      "moreGroups_one": "O {{count, number}} gruppo in più",
+      "moreGroups_other": "O {{count, number}} gruppi in più",
+      "moreGroups_many": "O {{count, number}} gruppi in più",
+      "scope": "Ambito di elaborazione · {{scope}}"
+    },
+    "quiet": {
+      "title": "Periodo di inattività degli eventi file",
+      "seconds": "Periodo di inattività (secondi)",
+      "secondsHint": "Attendi questo tempo dopo l’ultima modifica conteggiata prima di mettere in coda un lotto. Il valore predefinito è 10 secondi.",
+      "modeLabel": "Conteggio delle modifiche",
+      "mode": {
+        "source": "In tutta la cartella di automazione",
+        "folder": "Separato per ogni cartella modificata",
+        "scope": "Separato per ogni ambito di elaborazione"
+      },
+      "includeIgnored": "Conta i percorsi ignorati nel periodo di inattività",
+      "includeIgnoredHint": "Le scritture nei percorsi ignorati prolungano solo il periodo di inattività di un lotto corrispondente."
+    },
+    "listener": {
+      "scan": "Rilevamento con scansione",
+      "sourceStatus": "{{source}} · {{status}}",
+      "ready": "Pronto",
+      "inactive": "Inattivo",
+      "issue": "Problema del servizio"
     }
   },
   "plans": {

@@ -12,7 +12,9 @@ use uuid::Uuid;
 use crate::domain::organization::{MAX_COMPONENT_BYTES, MAX_PATH_BYTES};
 use crate::infrastructure::{audio::is_music, discovery};
 
-use super::activity::{FileGuard, GuardResult, MoveBusy, WriteEvidence, try_guard};
+use super::activity::{
+    EntryStamp, FileGuard, GuardResult, MoveBusy, WriteEvidence, publishing, try_guard,
+};
 use super::lyrics::{for_target, has_other_audio, lyric_names};
 use super::{
     FileIdentity, PinnedDirectory, archive, denied_path, lock_move_path, open_directory,
@@ -456,6 +458,7 @@ fn open_target<'a>(
     let mut parent = anchor.to_owned();
     for part in parts {
         let next = relative_path(&parent, part);
+        let publication = publishing(&next);
         let created = if stat(&dir, part)?.is_none() {
             if dir.id() != source.id() {
                 lock_move_path(&dir, &parent)?;
@@ -483,6 +486,7 @@ fn open_target<'a>(
             && fs::fstat(&dir)
                 .is_ok_and(|opened| opened.st_dev == entry.st_dev && opened.st_ino == entry.st_ino)
         {
+            publication.confirm(None, Some(EntryStamp::of(&entry)));
             evidence.created_directory(next.clone(), &parent, &before, &entry);
         }
         parent = next;
@@ -617,6 +621,7 @@ impl CopyEntry {
             ))
         );
         crate::application::queue::check_cancelled()?;
+        let publication = publishing(&self.path);
         match publish(&stage.directory, &staged.slot, stage.parent, &self.name) {
             Ok(()) => {}
             Err(Errno::EXIST) => {
@@ -641,6 +646,7 @@ impl CopyEntry {
         if let Some(evidence) = evidence {
             evidence.copied_file(&self.path, &output.identity);
         }
+        publication.confirm(None, Some(output.guard.stamp().clone()));
         self.output = Some(output);
         fs::fsync(stage.parent)
             .with_context(|| format!("Sync directory after copying {:?}", self.path))?;

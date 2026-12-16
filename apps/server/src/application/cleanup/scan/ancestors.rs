@@ -47,6 +47,7 @@ pub(in crate::application::cleanup) fn protected_album_now(
             },
             protected_dirs: Vec::new(),
             ignores,
+            event_directories: None,
             busy_timeout: Duration::ZERO,
             active_files: None,
             live_activity: None,
@@ -168,7 +169,7 @@ where
         layout: Layout,
     ) -> Result<Option<(PinnedDirectory, Observation)>> {
         (self.check_cancelled)()?;
-        if (self.input.ignores)(path) {
+        if self.input.ignores_directory(path) {
             return Ok(None);
         }
         let directory = self.bound_directory(path)?;

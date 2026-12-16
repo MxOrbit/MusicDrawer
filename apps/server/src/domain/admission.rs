@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
 
 use serde::Serialize;
 use unicode_normalization::UnicodeNormalization;
@@ -8,6 +11,7 @@ use super::{
     jobs::{Job, JobKind, JobProgress, JobStatus},
     music_unit::{language_base, stem},
     organization::{MusicArchiveOptions, album_root_for},
+    sources::FileScope,
     stats::{ProviderWaiting, WorkWaiting},
 };
 
@@ -77,6 +81,10 @@ pub(crate) struct Scope {
     access: Access,
     // Compare normalized components, but show the actual path in the UI.
     paths: Vec<(PathBuf, String)>,
+    // A direct-child claim intersects files here, but not a subtree rooted
+    // at a child directory. Keep that distinction through compaction.
+    folders: BTreeMap<PathBuf, String>,
+    trees: BTreeSet<PathBuf>,
     // A CUE sheet may be in a disc subdirectory or beside the album.
     // Compare its scope with other shared sheets and with whole directories,
     // but not with unrelated individual audio reads.
@@ -91,6 +99,16 @@ pub(crate) fn normalized_path(path: &str) -> PathBuf {
 }
 
 impl Scope {
+    fn empty(access: Access) -> Self {
+        Self {
+            access,
+            paths: Vec::new(),
+            folders: BTreeMap::new(),
+            trees: BTreeSet::new(),
+            companion_folders: Vec::new(),
+        }
+    }
+
     pub(crate) fn for_job(job: &Job, single_edit: bool, paths: Option<&[String]>) -> Self {
         let access = match job.kind {
             JobKind::LibraryDelete => return Self::library_delete(paths.unwrap_or_default()),
@@ -109,28 +127,32 @@ impl Scope {
             JobKind::Tag | JobKind::Refine => Access::Tag,
             JobKind::ArchiveMusic => Access::Move,
         };
-        let mut scope = Self {
-            access,
-            paths: Vec::new(),
-            companion_folders: Vec::new(),
-        };
+        let mut scope = Self::empty(access);
         if job.kind == JobKind::Workflow {
             return scope;
         }
-        match paths {
-            None => scope.add_directory(&job.directory),
-            Some(selected) => {
-                let shared_sheets = job.uses_shared_sheets();
-                for path in selected {
-                    scope.add_file(path);
-                    if shared_sheets {
-                        let folder = album_root_for(path);
-                        scope
-                            .companion_folders
-                            .push((normalized_path(&folder), folder));
-                    }
+        if let Some(selected) = paths {
+            let ignored = job.automation_ignore();
+            for path in selected {
+                if !ignored(path) {
+                    scope.add_input(job, path);
                 }
             }
+        } else if let Some((kind, roots)) = job.event_roots() {
+            for path in roots {
+                match kind {
+                    FileScope::Unit => scope.add_input(job, &path),
+                    FileScope::Folder => {
+                        scope.folders.insert(normalized_path(&path), path);
+                    }
+                    FileScope::Tree | FileScope::Source => scope.add_directory(&path),
+                }
+            }
+        } else {
+            scope.add_directory(&job.directory);
+        }
+        if job.event_scope().is_some() && scope.paths.is_empty() && scope.folders.is_empty() {
+            return scope;
         }
         if let Some(options) = &job.archive_music {
             for directory in options.target_directories() {
@@ -142,11 +164,7 @@ impl Scope {
     }
 
     pub(crate) fn deletion(paths: &[String]) -> Self {
-        let mut scope = Self {
-            access: Access::Move,
-            paths: Vec::new(),
-            companion_folders: Vec::new(),
-        };
+        let mut scope = Self::empty(Access::Move);
         for path in paths {
             scope.add_file(path);
         }
@@ -155,14 +173,12 @@ impl Scope {
     }
 
     pub(crate) fn library_delete(paths: &[String]) -> Self {
-        let mut scope = Self {
-            access: Access::Move,
-            paths: paths
+        let mut scope = Self::empty(Access::Move);
+        scope.paths.extend(
+            paths
                 .iter()
-                .map(|path| (normalized_path(path), path.clone()))
-                .collect(),
-            companion_folders: Vec::new(),
-        };
+                .map(|path| (normalized_path(path), path.clone())),
+        );
         scope.compact();
         scope
     }
@@ -171,6 +187,12 @@ impl Scope {
         let mut scope = Self::deletion(extra_paths);
         scope.add_directory(directory);
         scope.compact();
+        scope
+    }
+
+    pub(crate) fn cleanup_event(job: &Job, extra_paths: &[String]) -> Self {
+        let mut scope = Self::for_job(job, false, None).with_extra_paths(extra_paths);
+        scope.access = Access::Move;
         scope
     }
 
@@ -218,8 +240,34 @@ impl Scope {
             .push((normalized_path(&sidecar.to_string_lossy()), path.to_owned()));
     }
 
+    fn add_input(&mut self, job: &Job, path: &str) {
+        self.add_file(path);
+        // Until metadata is read, an in-place rename may choose any free
+        // filename in this directory, including a disambiguated variant.
+        if job.event_scope().is_some()
+            && let Some(options) = &job.archive_music
+            && (options
+                .albums
+                .as_ref()
+                .is_some_and(|rule| rule.destination.is_none() && rule.filename_template.is_some())
+                || options.tracks.as_ref().is_some_and(|rule| {
+                    rule.destination.is_none() && rule.filename_template.is_some()
+                }))
+        {
+            let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+            self.folders
+                .insert(normalized_path(parent), parent.to_owned());
+        }
+        if job.uses_shared_sheets() {
+            let folder = album_root_for(path);
+            self.companion_folders
+                .push((normalized_path(&folder), folder));
+        }
+    }
+
     fn add_directory(&mut self, path: &str) {
         let entry = (normalized_path(path), path.to_owned());
+        self.trees.insert(entry.0.clone());
         self.paths.push(entry.clone());
         self.companion_folders.push(entry);
     }
@@ -241,15 +289,43 @@ impl Scope {
             return None;
         }
         overlap(&self.paths, &earlier.paths)
+            .or_else(|| self.folder_conflict(earlier))
+            .or_else(|| earlier.folder_conflict(self).map(|(a, b)| (b, a)))
             .or_else(|| overlap(&self.companion_folders, &earlier.companion_folders))
+    }
+
+    fn folder_conflict(&self, other: &Self) -> Option<(String, String)> {
+        if self.folders.is_empty() {
+            return None;
+        }
+        for (folder, name) in &self.folders {
+            if let Some(previous) = other.folders.get(folder) {
+                return Some((name.clone(), previous.clone()));
+            }
+            let end = other.paths.partition_point(|(path, _)| path <= folder);
+            if let Some((path, previous)) = other.paths[..end].last()
+                && folder.starts_with(path)
+            {
+                return Some((name.clone(), previous.clone()));
+            }
+        }
+        for (path, previous) in &other.paths {
+            if let Some(name) = path.parent().and_then(|parent| self.folders.get(parent))
+                && !other.trees.contains(path)
+            {
+                return Some((name.clone(), previous.clone()));
+            }
+        }
+        None
     }
 }
 
 impl Job {
     pub(crate) fn uses_shared_sheets(&self) -> bool {
-        self.archive_music.as_ref().is_some_and(|options| {
-            options.update_cue || options.target_directories().next().is_some()
-        })
+        self.event_scope() != Some(FileScope::Unit)
+            && self.archive_music.as_ref().is_some_and(|options| {
+                options.update_cue || options.target_directories().next().is_some()
+            })
     }
 }
 
@@ -296,6 +372,54 @@ mod tests {
     use super::*;
     use crate::application::queued;
     use anyhow::Result;
+
+    #[test]
+    fn event_scope_conflicts_respect_depth_empty_units_and_output_roots() -> Result<()> {
+        let tag = queued(JobKind::Tag, "".into())?;
+        let claim = |scope, paths: &[&str]| {
+            Scope::for_job(&tag.clone().with_file_event(scope, paths), false, None)
+        };
+        let direct = claim(FileScope::Folder, &["", "A", "B"]);
+        for (scope, path, conflict) in [
+            (FileScope::Folder, "A", true),
+            (FileScope::Folder, "A/sub", false),
+            (FileScope::Tree, "A/sub", false),
+            (FileScope::Tree, "a", true),
+            (FileScope::Unit, "B/sub/song.wav", false),
+            (FileScope::Unit, "A/song.wav", true),
+            (FileScope::Unit, "x.wav", true),
+            (FileScope::Unit, "AB/x.wav", false),
+            (FileScope::Source, "", true),
+        ] {
+            let other = claim(scope, &[path]);
+            assert_eq!(
+                direct.conflict(&other).is_some(),
+                conflict,
+                "{scope:?} {path}"
+            );
+            assert_eq!(
+                other.conflict(&direct).is_some(),
+                conflict,
+                "{scope:?} {path}"
+            );
+        }
+        let mut archive = queued(JobKind::ArchiveMusic, "A".into())?;
+        archive.archive_music = Some(serde_json::from_str(
+            r#"{"tracks":{"destination":"Library"}}"#,
+        )?);
+        for (paths, expected) in [(vec![], false), (vec!["A/one.wav"], true)] {
+            let job = archive.clone().with_file_event(FileScope::Unit, &paths);
+            let scope = Scope::for_job(&job, false, None);
+            let target = claim(FileScope::Tree, &["Library/Other"]);
+            assert_eq!(scope.conflict(&target).is_some(), expected);
+            assert!(
+                scope
+                    .conflict(&claim(FileScope::Unit, &["A/other.wav"]))
+                    .is_none()
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn music_archive_reserves_both_destinations_extra_links_and_shared_sheets() -> Result<()> {

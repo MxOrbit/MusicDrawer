@@ -604,6 +604,7 @@
     "input_one": "{{count, number}} nouvelle piste",
     "input_other": "{{count, number}} nouvelles pistes",
     "input_many": "{{count, number}} nouvelles pistes",
+    "matches": "Événements correspondants · {{total, number}}",
     "fromScan": "Analyse d’origine",
     "trigger": "Déclencheur {{id}}"
   },
@@ -612,7 +613,8 @@
     "trigger": {
       "manual": "Exécution manuelle",
       "schedule": "Exécution planifiée",
-      "scan_added": "Nouvelle musique détectée par une analyse"
+      "scan_added": "Nouvelle musique détectée par une analyse",
+      "filesystem": "Événement de fichier"
     }
   },
   "sources": {
@@ -651,6 +653,95 @@
       "affected_many": "{{count, number}} exécutions concernées continueront avec leurs réglages envoyés. Les modifications s’appliquent aux prochaines exécutions.",
       "view": "Voir l’exécution concernée",
       "viewIndexed": "Voir l’exécution concernée {{index, number}}"
+    }
+  },
+  "fileEvents": {
+    "title": "Événements de fichiers",
+    "add": "Ajouter un déclencheur de fichier",
+    "position": "Déclencheur de fichier {{position, number}}",
+    "enable": "Activer le déclencheur de fichier",
+    "priorityHint": "Pour chaque événement de fichier, le premier déclencheur activé qui correspond lance ce plan.",
+    "drag": "Faites glisser le déclencheur de fichier {{position, number}} pour modifier sa priorité",
+    "moveUp": "Déplacer le déclencheur de fichier {{position, number}} vers le haut",
+    "moveDown": "Déplacer le déclencheur de fichier {{position, number}} vers le bas",
+    "remove": "Retirer le déclencheur de fichier {{position, number}}",
+    "kind": {
+      "created": "Ajouté",
+      "modified": "Modifié",
+      "moved": "Déplacé ou renommé",
+      "deleted": "Supprimé"
+    },
+    "category": {
+      "music": "Fichiers musicaux",
+      "track_attachment": "Pièces jointes de pistes",
+      "album_image": "Images d’album",
+      "album_attachment": "Autres pièces jointes d’album",
+      "directory": "Dossiers",
+      "all_files": "Tous les fichiers"
+    },
+    "conditions": {
+      "title": "Conditions de correspondance",
+      "logic": "Un groupe suffit pour correspondre. Dans un groupe, chaque ligne doit correspondre, et une seule valeur de la ligne suffit.",
+      "group": "Groupe de conditions {{position, number}}",
+      "add": "Ajouter un groupe de conditions",
+      "remove": "Retirer le groupe de conditions {{position, number}}",
+      "event": "Événement",
+      "type": "Type de fichier",
+      "include": "Motifs de fichiers personnalisés",
+      "includeHint": "Indiquez une extension, un nom de fichier ou un glob par ligne. La correspondance ne tient pas compte de la casse. Exemples : {{examples}}.",
+      "location": "Emplacement",
+      "locationHint": "Indiquez un glob par ligne, relatif à ce dossier, comme {{pattern}}. Laissez vide pour correspondre à n’importe quel emplacement.",
+      "exclude": "Motifs d’exclusion",
+      "excludeHint": "Les exclusions sont prioritaires sur tous les groupes. Indiquez un motif par ligne, comme {{pattern}}.",
+      "choose": "Choisissez une ou plusieurs options",
+      "noOptions": "Aucune option correspondante",
+      "eventRequired": "Choisissez au moins un événement.",
+      "typeRequired": "Choisissez un type de fichier ou saisissez un motif de fichier personnalisé.",
+      "incomplete": "Complétez les conditions de correspondance."
+    },
+    "scopeLabel": "Périmètre de traitement",
+    "scope": {
+      "unit": "Unités musicales associées",
+      "folder": "Dossier modifié",
+      "tree": "Dossier modifié et sous-dossiers",
+      "source": "Tout le dossier d’automatisation"
+    },
+    "scopeExamples": {
+      "unit": "Une modification de {{file}} sélectionne son unité musicale.",
+      "folder": "Une modification de {{file}} sélectionne les fichiers directement dans {{folder}}.",
+      "tree": "Une modification de {{file}} sélectionne les fichiers dans {{folder}} et ses sous-dossiers.",
+      "source": "Une modification de {{file}} peut lancer le traitement dans tout ce dossier d’automatisation."
+    },
+    "scopeRisk": "Les étapes peuvent modifier ou supprimer d’autres fichiers de ce périmètre si leurs règles l’autorisent.",
+    "includeUnmatched": "Compter les événements non correspondants dans le délai d’inactivité",
+    "includeUnmatchedHint": "Ces événements prolongent uniquement le délai d’inactivité d’un lot correspondant.",
+    "summary": {
+      "match": "{{events}} · {{types}} · {{location}}",
+      "anyLocation": "N’importe quel emplacement",
+      "moreGroups_one": "Ou {{count, number}} groupe de plus",
+      "moreGroups_other": "Ou {{count, number}} groupes de plus",
+      "moreGroups_many": "Ou {{count, number}} groupes de plus",
+      "scope": "Périmètre de traitement · {{scope}}"
+    },
+    "quiet": {
+      "title": "Délai d’inactivité des événements de fichier",
+      "seconds": "Délai d’inactivité (secondes)",
+      "secondsHint": "Attendez cette durée après la dernière modification comptée avant de mettre un lot en file d’attente. La valeur par défaut est de 10 secondes.",
+      "modeLabel": "Compter les modifications",
+      "mode": {
+        "source": "Sur tout le dossier d’automatisation",
+        "folder": "Séparément pour chaque dossier modifié",
+        "scope": "Séparément pour chaque périmètre de traitement"
+      },
+      "includeIgnored": "Compter les chemins ignorés dans le délai d’inactivité",
+      "includeIgnoredHint": "Les écritures dans les chemins ignorés prolongent uniquement le délai d’inactivité d’un lot correspondant."
+    },
+    "listener": {
+      "scan": "Découverte par analyse",
+      "sourceStatus": "{{source}} · {{status}}",
+      "ready": "Prêt",
+      "inactive": "Inactif",
+      "issue": "Problème du service"
     }
   },
   "plans": {

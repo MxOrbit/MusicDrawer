@@ -1465,6 +1465,7 @@ mod tests {
                                 time: "05:00".into(),
                             }),
                             event: None,
+                            files: None,
                             overrides: Vec::new(),
                         }],
                     })

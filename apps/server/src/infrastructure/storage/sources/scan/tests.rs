@@ -36,6 +36,7 @@ fn source(id: &str, directory: &str, steps: Vec<PlanStep>) -> Source {
         enabled: true,
         schedule: None,
         event: Some(ScanEvent::ScanAdded),
+        files: None,
         overrides: Vec::new(),
     };
     Source {

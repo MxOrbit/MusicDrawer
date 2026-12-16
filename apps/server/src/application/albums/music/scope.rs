@@ -319,7 +319,9 @@ impl Application {
         self.telemetry
             .set_progress(&job.id, JobPhase::Enumerating, Some(0), None);
         let mut directories = vec![job.directory.clone()];
-        directories.extend(options.destinations().map(str::to_owned));
+        if job.event_scope().is_none() {
+            directories.extend(options.destinations().map(str::to_owned));
+        }
         directories.sort_by_key(String::len);
         let mut roots = Vec::<String>::new();
         for dir in directories {
@@ -328,7 +330,7 @@ impl Application {
             }
         }
         let root = self.root.clone();
-        let ignored = job.automation_ignore();
+        let ignored = job.automation_walk_ignore();
         let (tx, mut rx) = tokio::sync::mpsc::channel(128);
         let walk = spawn_blocking(move || {
             let scan = ScanRoot::open(&root)?;
@@ -336,7 +338,7 @@ impl Application {
                 if tx.is_closed() {
                     break;
                 }
-                discovery::walk_filtered(&root, &directory, &ignored, |entry| {
+                discovery::walk_scoped(&root, &directory, &ignored, |entry| {
                     tx.blocking_send(entry.and_then(|path| freeze_manual_input(&scan, path)))
                         .is_ok()
                 })?;
@@ -384,6 +386,7 @@ impl Application {
             .set_progress(&job.id, JobPhase::Enumerating, Some(0), None);
         let root = self.inventory_root_key()?;
         let scope = progress::scope_key(job, options)?;
+        let ignored = job.automation_ignore();
         let mut candidates = BTreeMap::new();
         let mut after = None;
         loop {
@@ -396,7 +399,7 @@ impl Application {
             after = Some(last.path.clone());
             let before = candidates.len();
             for input in page {
-                if !job.automation_ignores(&input.path)
+                if !ignored(&input.path)
                     && (is_source(job, options, &input.path)
                         || rows.iter().any(|r| r.target_path == input.path))
                 {

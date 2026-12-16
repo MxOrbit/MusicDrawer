@@ -602,6 +602,7 @@
     "empty": "아직 배치가 없습니다.",
     "input_one": "새 트랙 {{count, number}}개",
     "input_other": "새 트랙 {{count, number}}개",
+    "matches": "일치한 이벤트 · {{total, number}}",
     "fromScan": "원본 스캔",
     "trigger": "트리거 {{id}}"
   },
@@ -610,7 +611,8 @@
     "trigger": {
       "manual": "수동 실행",
       "schedule": "예약 실행",
-      "scan_added": "스캔에서 발견된 새 음악"
+      "scan_added": "스캔에서 발견된 새 음악",
+      "filesystem": "파일 이벤트"
     }
   },
   "sources": {
@@ -647,6 +649,94 @@
       "affected_other": "영향을 받는 실행 {{count, number}}개는 제출된 설정으로 계속 실행됩니다. 변경 사항은 이후 실행에 적용됩니다.",
       "view": "영향을 받는 실행 보기",
       "viewIndexed": "영향을 받는 실행 {{index, number}} 보기"
+    }
+  },
+  "fileEvents": {
+    "title": "파일 이벤트",
+    "add": "파일 트리거 추가",
+    "position": "파일 트리거 {{position, number}}",
+    "enable": "파일 트리거 사용",
+    "priorityHint": "각 파일 이벤트에 대해 일치하는 첫 번째 활성 트리거가 이 계획을 시작합니다.",
+    "drag": "파일 트리거 {{position, number}}의 우선순위를 바꾸려면 끌어서 이동하세요",
+    "moveUp": "파일 트리거 {{position, number}} 위로 이동",
+    "moveDown": "파일 트리거 {{position, number}} 아래로 이동",
+    "remove": "파일 트리거 {{position, number}} 제거",
+    "kind": {
+      "created": "추가됨",
+      "modified": "수정됨",
+      "moved": "이동 또는 이름 변경됨",
+      "deleted": "삭제됨"
+    },
+    "category": {
+      "music": "음악 파일",
+      "track_attachment": "트랙 첨부 파일",
+      "album_image": "앨범 이미지",
+      "album_attachment": "기타 앨범 첨부 파일",
+      "directory": "폴더",
+      "all_files": "모든 파일"
+    },
+    "conditions": {
+      "title": "일치 조건",
+      "logic": "어느 그룹이든 일치하면 됩니다. 그룹 안에서는 모든 행이 일치해야 하며, 행마다 값은 하나만 일치해도 됩니다.",
+      "group": "조건 그룹 {{position, number}}",
+      "add": "조건 그룹 추가",
+      "remove": "조건 그룹 {{position, number}} 제거",
+      "event": "이벤트",
+      "type": "파일 유형",
+      "include": "사용자 지정 파일 패턴",
+      "includeHint": "확장자, 파일 이름 또는 glob을 한 줄에 하나씩 입력하세요. 대소문자는 구분하지 않습니다. 예: {{examples}}.",
+      "location": "위치",
+      "locationHint": "이 폴더를 기준으로 한 상대 경로로 glob을 한 줄에 하나씩 입력하세요(예: {{pattern}}). 비워 두면 모든 위치와 일치합니다.",
+      "exclude": "제외 패턴",
+      "excludeHint": "제외 항목은 모든 그룹보다 우선합니다. 패턴을 한 줄에 하나씩 입력하세요(예: {{pattern}}).",
+      "choose": "하나 이상 선택",
+      "noOptions": "일치하는 옵션 없음",
+      "eventRequired": "이벤트를 하나 이상 선택하세요.",
+      "typeRequired": "파일 유형을 선택하거나 사용자 지정 파일 패턴을 입력하세요.",
+      "incomplete": "일치 조건을 완성하세요."
+    },
+    "scopeLabel": "처리 범위",
+    "scope": {
+      "unit": "관련 음악 단위",
+      "folder": "변경된 폴더",
+      "tree": "변경된 폴더 및 하위 폴더",
+      "source": "전체 자동화 폴더"
+    },
+    "scopeExamples": {
+      "unit": "{{file}} 변경 시 해당 음악 단위를 선택합니다.",
+      "folder": "{{file}} 변경 시 {{folder}}에 바로 있는 파일을 선택합니다.",
+      "tree": "{{file}} 변경 시 {{folder}} 및 하위 폴더의 파일을 선택합니다.",
+      "source": "{{file}} 변경 시 이 자동화 폴더 전체에서 처리를 시작할 수 있습니다."
+    },
+    "scopeRisk": "단계 규칙이 허용하는 경우 이 범위의 다른 파일을 변경하거나 삭제할 수 있습니다.",
+    "includeUnmatched": "일치하지 않는 이벤트도 대기 시간에 포함",
+    "includeUnmatchedHint": "이 이벤트는 일치하는 배치의 대기 시간만 연장합니다.",
+    "summary": {
+      "match": "{{events}} · {{types}} · {{location}}",
+      "anyLocation": "모든 위치",
+      "moreGroups_one": "또는 그룹 {{count, number}}개 더",
+      "moreGroups_other": "또는 그룹 {{count, number}}개 더",
+      "scope": "처리 범위 · {{scope}}"
+    },
+    "quiet": {
+      "title": "파일 이벤트 대기 시간",
+      "seconds": "대기 시간(초)",
+      "secondsHint": "마지막으로 집계된 변경 후 이 시간만큼 기다린 다음 배치를 대기열에 넣습니다. 기본값은 10초입니다.",
+      "modeLabel": "변경 집계 방식",
+      "mode": {
+        "source": "자동화 폴더 전체",
+        "folder": "변경된 폴더별로 따로",
+        "scope": "처리 범위별로 따로"
+      },
+      "includeIgnored": "무시할 경로도 대기 시간에 포함",
+      "includeIgnoredHint": "무시할 경로에 대한 쓰기는 일치하는 배치의 대기 시간만 연장합니다."
+    },
+    "listener": {
+      "scan": "스캔 검색",
+      "sourceStatus": "{{source}} · {{status}}",
+      "ready": "준비됨",
+      "inactive": "비활성",
+      "issue": "서비스 문제"
     }
   },
   "plans": {

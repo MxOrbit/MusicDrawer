@@ -1,6 +1,7 @@
 import { Badge, Button, Group, NativeSelect, Text, VisuallyHidden } from '@mantine/core';
 import { IconInfoCircle } from '@tabler/icons-react';
 import { useEffect, type ReactNode } from 'react';
+import { isListenerJob } from '../queue/listenerQueue';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router';
 import { isJobActive, processedCount, type Job, type WorkflowStepSummary, type WorkflowSummary } from '../../api/types';
@@ -86,8 +87,8 @@ export function WorkflowView({ job, summary, renderResults }: { job: Job; summar
       <div className={page.header}>
         <div className={page.jobTitle}>
           <RunBackLink job={job} />
-          <h2 className={page.title}>{job.origin?.trigger === 'scan_added'
-            ? `${t('listenerDetail.batch')} · ${job.origin.plan_name}` : t('jobKind.workflow')}</h2>
+          <h2 className={page.title}>{isListenerJob(job)
+            ? `${t('listenerDetail.batch')} · ${job.origin?.plan_name}` : t('jobKind.workflow')}</h2>
           <StatusBadge status={job.status} />
           <TriggerChip job={job} />
           <span className={page.meta}>

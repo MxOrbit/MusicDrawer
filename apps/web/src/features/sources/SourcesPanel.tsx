@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import type { AutomationPlan, Job, ListenerView, PlanTrigger, Schedule, Source, SourceView } from '../../api/types';
 import { useListeners } from '../listeners/useListeners';
 import { AffectedRunsNotice, type AutomationNotice } from './AffectedRunsNotice';
+import { FileTriggerSummary } from './FileTriggerSummary';
 import { FolderScope } from './FolderScope';
 import { DEFAULT_GRACE_SECONDS, pauseReason, taskKind } from './form';
 import { sourceFolderLabel } from './labels';
@@ -160,7 +161,7 @@ function DirectoryCard({ source, sources, listener, listenerUnavailable, onSetti
           <Text size="xs" className={classes.path}><bdi>{ignore.join(' · ')}</bdi></Text>
         </div> : null}
         {listener ? <DirectoryListener listener={listener} headingId={`${titleId}-name`} /> : null}
-        {listenerUnavailable && plans.some((plan) => plan.triggers?.some(({ event }) => event === 'scan_added'))
+        {listenerUnavailable && plans.some((plan) => plan.triggers?.some(({ event, files }) => event === 'scan_added' || files))
           ? <Text size="sm" c="var(--md-ink-muted)">{t('sources.listener.unavailable')}</Text> : null}
         {plans.length > 0 ? (
           <ul className={classes.planList} role="list" aria-label={sourceFolderLabel(t, directory)}>
@@ -182,26 +183,38 @@ function DirectoryCard({ source, sources, listener, listenerUnavailable, onSetti
 
 function DirectoryListener({ listener, headingId }: { listener: ListenerView; headingId: string }) {
   const { t } = useTranslation();
-  const { source_id, enabled, incident, current, backlog, latest } = listener;
-  const health = incident ? 'incident' : enabled ? 'ready' : 'paused';
+  const { source_id, scan_enabled, files_enabled, incident, current, backlog, latest } = listener;
+  const issue = incident && (scan_enabled || files_enabled);
   const batch = current ?? latest;
 
   return (
     <Stack gap={4} className={classes.listener}>
-      <Group gap="xs" justify="space-between">
-        <Group gap="xs">
-          <Badge color={incident ? 'yellow' : enabled ? 'teal' : 'gray'} variant="light">{t(`sources.listener.${health}`)}</Badge>
+      <Group gap="xs" justify="space-between" align="flex-start">
+        <Group gap={6}>
+          <ListenerSourceStatus label={t('fileEvents.listener.scan')} enabled={scan_enabled} issue={Boolean(incident && !files_enabled)} />
+          <ListenerSourceStatus label={t('fileEvents.title')} enabled={files_enabled} issue={Boolean(incident)} />
           <Text size="xs" c="var(--md-ink-muted)">{t('sources.listener.backlog', { count: backlog })}</Text>
         </Group>
         <Anchor component={Link} to={`/automation/listeners/${encodeURIComponent(source_id)}`} size="sm" aria-describedby={headingId}>
           {t('sources.listener.history')}
         </Anchor>
       </Group>
-      {incident ? <Text size="sm"><bdi>{incident.message}</bdi></Text> : null}
+      {issue ? <Text size="sm"><bdi>{incident.message}</bdi></Text> : null}
       {batch ? <Anchor component={Link} to={`/jobs/${encodeURIComponent(batch.job.id)}`} size="sm" w="fit-content" aria-describedby={headingId}>
         {t(current ? 'sources.listener.currentBatch' : 'sources.listener.latestBatch', { status: t(`jobStatus.${batch.job.status}`) })}
       </Anchor> : null}
     </Stack>
+  );
+}
+
+function ListenerSourceStatus({ label, enabled, issue }: { label: string; enabled: boolean; issue: boolean }) {
+  const { t } = useTranslation();
+  const state = !enabled ? 'inactive' : issue ? 'issue' : 'ready';
+  const color = !enabled ? 'gray' : issue ? 'yellow' : 'teal';
+  return (
+    <Badge color={color} variant="light" classNames={{ root: classes.listenerBadge, label: classes.listenerBadgeLabel }}>
+      {t('fileEvents.listener.sourceStatus', { source: label, status: t(`fileEvents.listener.${state}`) })}
+    </Badge>
   );
 }
 
@@ -210,6 +223,7 @@ function PlanSummary({ source, plan }: { source: SourceView; plan: AutomationPla
   const reason = pauseReason(source.config.enabled, plan.enabled);
   const latest = source.latest_runs.find(({ plan_id }) => plan_id === plan.id);
   const headingId = `automation-plan-${source.id}-${plan.id}`;
+  let filePosition = 0;
 
   return (
     <li className={classes.plan}>
@@ -230,6 +244,7 @@ function PlanSummary({ source, plan }: { source: SourceView; plan: AutomationPla
         {plan.triggers?.length ? (
           <ul className={classes.savedTriggers} role="list">
             {plan.triggers.map((trigger) => <SavedTrigger key={trigger.id} trigger={trigger}
+              filePosition={trigger.files ? ++filePosition : undefined}
               reason={pauseReason(source.config.enabled, plan.enabled, trigger.enabled)} />)}
           </ul>
         ) : <Text size="xs" c="var(--md-ink-muted)">{t('plans.noTriggers')}</Text>}
@@ -241,12 +256,19 @@ function PlanSummary({ source, plan }: { source: SourceView; plan: AutomationPla
   );
 }
 
-function SavedTrigger({ trigger, reason }: { trigger: PlanTrigger; reason: ReturnType<typeof pauseReason> }) {
+function SavedTrigger({ trigger, filePosition, reason }: {
+  trigger: PlanTrigger;
+  filePosition?: number;
+  reason: ReturnType<typeof pauseReason>;
+}) {
   const { t } = useTranslation();
 
   return (
     <li>
-      {trigger.schedule ? <SavedSchedule schedule={trigger.schedule} paused={reason !== undefined} />
+      {trigger.files ? <Stack gap={2}>
+        <Text size="sm" fw={500}>{t('fileEvents.position', { position: filePosition })}</Text>
+        <FileTriggerSummary files={trigger.files} />
+      </Stack> : trigger.schedule ? <SavedSchedule schedule={trigger.schedule} paused={reason !== undefined} />
         : <Text size="sm">{t('plans.scanAdded.title')}</Text>}
       {reason ? <Text size="xs" c="var(--md-ink-muted)">{t(`sources.status.${reason}`)}</Text> : null}
     </li>

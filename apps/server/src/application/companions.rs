@@ -11,7 +11,11 @@ use crate::{
         jobs::Job,
         organization::AttachmentPolicy,
     },
-    infrastructure::filesystem::{FileIdentity, activity::MoveBusy, attachments, cue},
+    infrastructure::filesystem::{
+        FileIdentity,
+        activity::{MoveBusy, publishing},
+        attachments, cue,
+    },
 };
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -163,7 +167,7 @@ impl CompanionWork {
                 &moved.current,
                 false,
                 moved.checkpoint.as_ref(),
-                job.automation_ignore(),
+                job.output_ignore(),
             )
             .await?;
         if next.is_some() {
@@ -345,8 +349,7 @@ impl Entry {
             Step::Done => None,
         };
         if let Some(target) = target
-            && (options.job.automation_ignores(&self.path)
-                || options.job.automation_ignores(&target))
+            && (options.job.automation_ignores(&self.path) || options.job.output_ignored(&target))
         {
             self.step = Step::Done;
             self.result = Some(AttachmentResult {
@@ -416,6 +419,8 @@ impl Entry {
                     self.step = Step::PublishCue(revised);
                     return Ok(());
                 }
+                let _source = publishing(intent.source_path());
+                let _target = publishing(intent.target_path());
                 let before = intent.activity(root).ok();
                 let step = cue::advance(root, intent, false);
                 if let Some(before) = before

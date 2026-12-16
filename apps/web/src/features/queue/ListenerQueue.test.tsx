@@ -33,7 +33,7 @@ function makeBatch(id: string, status: Job['status'], endedAt: number | null = n
 }
 
 function view(overrides: Partial<ListenerView>): ListenerView {
-  return { source_id: sourceId, directory, enabled: true, current: null, backlog: 0, latest: null, incident: null, visible_until: null, ...overrides };
+  return { source_id: sourceId, directory, enabled: true, scan_enabled: true, files_enabled: false, current: null, backlog: 0, latest: null, incident: null, visible_until: null, ...overrides };
 }
 
 function listenerNode(batch: ListenerBatch, overrides: Partial<QueueNode> = {}) {

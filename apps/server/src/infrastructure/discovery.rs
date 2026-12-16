@@ -65,9 +65,18 @@ pub fn walk_filtered(
     root: &Path,
     directory: &str,
     mut should_ignore: impl FnMut(&str) -> bool,
+    visit: impl FnMut(Result<String, WalkError>) -> bool,
+) -> Result<()> {
+    walk_scoped(root, directory, |path, _| should_ignore(path), visit)
+}
+
+pub(crate) fn walk_scoped(
+    root: &Path,
+    directory: &str,
+    mut should_ignore: impl FnMut(&str, bool) -> bool,
     mut visit: impl FnMut(Result<String, WalkError>) -> bool,
 ) -> Result<()> {
-    if should_ignore(directory) {
+    if should_ignore(directory, true) {
         return Ok(());
     }
     let selected = resolve_directory(root, directory).context("open discovery directory")?;
@@ -95,7 +104,7 @@ pub fn walk_filtered(
                     .unwrap_or(Path::new(directory))
                     .to_string_lossy()
                     .into_owned();
-                if should_ignore(&relative) {
+                if should_ignore(&relative, true) && should_ignore(&relative, false) {
                     continue;
                 }
                 let cause = match error.into_io_error() {
@@ -111,7 +120,11 @@ pub fn walk_filtered(
 
         let relative = entry.path().strip_prefix(root)?;
         let file_type = entry.file_type();
-        if entry.depth() != 0 && relative.to_str().is_some_and(&mut should_ignore) {
+        if entry.depth() != 0
+            && relative
+                .to_str()
+                .is_some_and(|path| should_ignore(path, file_type.is_dir()))
+        {
             if file_type.is_dir() {
                 walker.skip_current_dir();
             }
@@ -582,6 +595,7 @@ impl ScanRoot {
         directory: &str,
         candidates: Option<&[String]>,
         should_ignore: impl Fn(&str) -> bool,
+        ignore_directory: impl Fn(&str) -> bool,
         mut visit: impl FnMut(ScanEvent) -> bool,
         running: impl Fn() -> bool,
     ) {
@@ -601,7 +615,7 @@ impl ScanRoot {
             {
                 continue;
             }
-            if should_ignore(&path) {
+            if should_ignore(&path) && ignore_directory(&path) {
                 if !visit(ScanEvent::Excluded(path)) {
                     break;
                 }
@@ -613,11 +627,15 @@ impl ScanRoot {
                 self.probe(&path)
             };
             let continue_walk = match selection {
+                Ok(ScanPath::Directory(_)) if ignore_directory(&path) => {
+                    visit(ScanEvent::Excluded(path))
+                }
                 Ok(ScanPath::Directory(stamp)) => {
                     let walked = self.walk_directory(
                         path.clone(),
                         stamp,
                         &should_ignore,
+                        &ignore_directory,
                         &mut visit,
                         &running,
                     );
@@ -628,7 +646,9 @@ impl ScanRoot {
                     last_recursive = Some(path.clone());
                     visit(ScanEvent::Missing(path, proof))
                 }
-                Ok(ScanPath::Audio(_)) if candidates.is_some() => visit(ScanEvent::Audio(path)),
+                Ok(ScanPath::Audio(_)) if candidates.is_some() && !should_ignore(&path) => {
+                    visit(ScanEvent::Audio(path))
+                }
                 Ok(ScanPath::Excluded) if candidates.is_some() => visit(ScanEvent::Excluded(path)),
                 Ok(ScanPath::Other) if candidates.is_some() => true,
                 Err(error) => visit(ScanEvent::Problem(WalkError::new(
@@ -658,6 +678,7 @@ impl ScanRoot {
         path: String,
         stamp: DirectoryStamp,
         should_ignore: &impl Fn(&str) -> bool,
+        ignore_directory: &impl Fn(&str) -> bool,
         visit: &mut impl FnMut(ScanEvent) -> bool,
         running: &impl Fn() -> bool,
     ) -> bool {
@@ -683,10 +704,18 @@ impl ScanRoot {
                         anyhow::anyhow!("directory changed before coverage could be verified"),
                     ))),
                 },
-                ScanEntry::Child(path) if should_ignore(&path) => visit(ScanEvent::Excluded(path)),
+                ScanEntry::Child(path) if should_ignore(&path) && ignore_directory(&path) => {
+                    visit(ScanEvent::Excluded(path))
+                }
                 ScanEntry::Child(path) => match self.probe(&path) {
+                    Ok(ScanPath::Directory(_)) if ignore_directory(&path) => {
+                        visit(ScanEvent::Excluded(path))
+                    }
                     Ok(ScanPath::Directory(stamp)) => {
                         self.add_directory(path, stamp, &mut pending, visit, running)
+                    }
+                    Ok(ScanPath::Audio(_)) if should_ignore(&path) => {
+                        visit(ScanEvent::Excluded(path))
                     }
                     Ok(ScanPath::Audio(_)) => visit(ScanEvent::Audio(path)),
                     Ok(ScanPath::Excluded) => visit(ScanEvent::Excluded(path)),
@@ -1135,6 +1164,7 @@ mod tests {
             "",
             None,
             |path| in_scope("a/nested", path),
+            |path| in_scope("a/nested", path),
             |event| {
                 match event {
                     ScanEvent::Audio(path) => states.push(("audio", path)),
@@ -1165,6 +1195,7 @@ mod tests {
         scan.walk(
             "",
             None,
+            |_| false,
             |_| false,
             |event| {
                 completed += usize::from(matches!(event, ScanEvent::Covered(..)));
@@ -1197,6 +1228,7 @@ mod tests {
                 "inbox/alive/found.wav".into(),
                 "outside.wav".into(),
             ]),
+            |_| false,
             |_| false,
             |event| {
                 match event {

@@ -602,6 +602,7 @@
     "empty": "Belum ada batch.",
     "input_one": "{{count, number}} trek baru",
     "input_other": "{{count, number}} trek baru",
+    "matches": "Peristiwa cocok · {{total, number}}",
     "fromScan": "Pemindaian sumber",
     "trigger": "Pemicu {{id}}"
   },
@@ -610,7 +611,8 @@
     "trigger": {
       "manual": "Eksekusi manual",
       "schedule": "Eksekusi terjadwal",
-      "scan_added": "Musik baru yang ditemukan oleh pemindaian"
+      "scan_added": "Musik baru yang ditemukan oleh pemindaian",
+      "filesystem": "Peristiwa berkas"
     }
   },
   "sources": {
@@ -647,6 +649,94 @@
       "affected_other": "{{count, number}} eksekusi terdampak akan dilanjutkan dengan pengaturan yang dikirim. Perubahan berlaku untuk eksekusi berikutnya.",
       "view": "Lihat eksekusi terdampak",
       "viewIndexed": "Lihat eksekusi terdampak {{index, number}}"
+    }
+  },
+  "fileEvents": {
+    "title": "Peristiwa berkas",
+    "add": "Tambah pemicu berkas",
+    "position": "Pemicu berkas {{position, number}}",
+    "enable": "Aktifkan pemicu berkas",
+    "priorityHint": "Untuk setiap peristiwa berkas, pemicu aktif pertama yang cocok akan memulai rencana ini.",
+    "drag": "Seret pemicu berkas {{position, number}} untuk mengubah prioritasnya",
+    "moveUp": "Pindahkan pemicu berkas {{position, number}} ke atas",
+    "moveDown": "Pindahkan pemicu berkas {{position, number}} ke bawah",
+    "remove": "Hapus pemicu berkas {{position, number}}",
+    "kind": {
+      "created": "Ditambahkan",
+      "modified": "Diubah",
+      "moved": "Dipindahkan atau diganti nama",
+      "deleted": "Dihapus"
+    },
+    "category": {
+      "music": "Berkas musik",
+      "track_attachment": "Lampiran trek",
+      "album_image": "Gambar album",
+      "album_attachment": "Lampiran album lainnya",
+      "directory": "Folder",
+      "all_files": "Semua berkas"
+    },
+    "conditions": {
+      "title": "Kondisi pencocokan",
+      "logic": "Grup mana pun dapat cocok. Dalam satu grup, setiap baris harus cocok, dan salah satu nilai dalam baris sudah cukup.",
+      "group": "Grup kondisi {{position, number}}",
+      "add": "Tambah grup kondisi",
+      "remove": "Hapus grup kondisi {{position, number}}",
+      "event": "Peristiwa",
+      "type": "Jenis berkas",
+      "include": "Pola berkas khusus",
+      "includeHint": "Gunakan satu ekstensi, nama berkas, atau glob per baris. Pencocokan tidak membedakan huruf besar-kecil. Contohnya: {{examples}}.",
+      "location": "Lokasi",
+      "locationHint": "Gunakan satu glob per baris, relatif terhadap folder ini, seperti {{pattern}}. Biarkan kosong untuk mencocokkan semua lokasi.",
+      "exclude": "Pola pengecualian",
+      "excludeHint": "Pengecualian didahulukan dari semua grup. Gunakan satu pola per baris, seperti {{pattern}}.",
+      "choose": "Pilih satu atau lebih",
+      "noOptions": "Tidak ada opsi yang cocok",
+      "eventRequired": "Pilih setidaknya satu peristiwa.",
+      "typeRequired": "Pilih jenis berkas atau masukkan pola berkas khusus.",
+      "incomplete": "Lengkapi kondisi pencocokan."
+    },
+    "scopeLabel": "Cakupan pemrosesan",
+    "scope": {
+      "unit": "Unit musik terkait",
+      "folder": "Folder yang berubah",
+      "tree": "Folder yang berubah dan subfoldernya",
+      "source": "Seluruh folder otomatisasi"
+    },
+    "scopeExamples": {
+      "unit": "Perubahan pada {{file}} memilih unit musiknya.",
+      "folder": "Perubahan pada {{file}} memilih berkas yang berada langsung di {{folder}}.",
+      "tree": "Perubahan pada {{file}} memilih berkas di {{folder}} dan subfoldernya.",
+      "source": "Perubahan pada {{file}} dapat memulai pemrosesan di seluruh folder otomatisasi ini."
+    },
+    "scopeRisk": "Langkah dapat mengubah atau menghapus berkas lain dalam cakupan ini jika aturannya mengizinkan.",
+    "includeUnmatched": "Hitung peristiwa yang tidak cocok ke masa tenang",
+    "includeUnmatchedHint": "Peristiwa ini hanya memperpanjang masa tenang batch yang cocok.",
+    "summary": {
+      "match": "{{events}} · {{types}} · {{location}}",
+      "anyLocation": "Lokasi mana pun",
+      "moreGroups_one": "Atau {{count, number}} grup lainnya",
+      "moreGroups_other": "Atau {{count, number}} grup lainnya",
+      "scope": "Cakupan pemrosesan · {{scope}}"
+    },
+    "quiet": {
+      "title": "Masa tenang peristiwa berkas",
+      "seconds": "Masa tenang (detik)",
+      "secondsHint": "Tunggu selama ini setelah perubahan terakhir yang dihitung sebelum memasukkan batch ke antrean. Nilai bawaannya 10 detik.",
+      "modeLabel": "Penghitungan perubahan",
+      "mode": {
+        "source": "Di seluruh folder otomatisasi",
+        "folder": "Terpisah untuk setiap folder yang berubah",
+        "scope": "Terpisah untuk setiap cakupan pemrosesan"
+      },
+      "includeIgnored": "Hitung jalur yang diabaikan ke masa tenang",
+      "includeIgnoredHint": "Penulisan ke jalur yang diabaikan hanya memperpanjang masa tenang batch yang cocok."
+    },
+    "listener": {
+      "scan": "Penemuan pemindaian",
+      "sourceStatus": "{{source}} · {{status}}",
+      "ready": "Siap",
+      "inactive": "Nonaktif",
+      "issue": "Masalah layanan"
     }
   },
   "plans": {

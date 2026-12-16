@@ -602,6 +602,7 @@
     "empty": "尚无批次。",
     "input_one": "{{count, number}} 首新曲目",
     "input_other": "{{count, number}} 首新曲目",
+    "matches": "匹配事件 · {{total, number}}",
     "fromScan": "来源扫描",
     "trigger": "触发器 {{id}}"
   },
@@ -610,7 +611,8 @@
     "trigger": {
       "manual": "手动运行",
       "schedule": "定时运行",
-      "scan_added": "扫描发现的新音乐"
+      "scan_added": "扫描发现的新音乐",
+      "filesystem": "文件事件"
     }
   },
   "sources": {
@@ -647,6 +649,94 @@
       "affected_other": "{{count, number}} 个受影响的运行将按提交时的设置继续。更改将应用于之后的运行。",
       "view": "查看受影响的运行",
       "viewIndexed": "查看受影响的运行 {{index, number}}"
+    }
+  },
+  "fileEvents": {
+    "title": "文件事件",
+    "add": "添加文件触发器",
+    "position": "文件触发器 {{position, number}}",
+    "enable": "启用文件触发器",
+    "priorityHint": "每个文件事件只会由第一个匹配的已启用触发器启动此计划。",
+    "drag": "拖动文件触发器 {{position, number}} 以调整优先级",
+    "moveUp": "上移文件触发器 {{position, number}}",
+    "moveDown": "下移文件触发器 {{position, number}}",
+    "remove": "移除文件触发器 {{position, number}}",
+    "kind": {
+      "created": "新增",
+      "modified": "修改",
+      "moved": "移动或重命名",
+      "deleted": "删除"
+    },
+    "category": {
+      "music": "音乐文件",
+      "track_attachment": "曲目附件",
+      "album_image": "专辑图片",
+      "album_attachment": "其他专辑附件",
+      "directory": "目录",
+      "all_files": "所有文件"
+    },
+    "conditions": {
+      "title": "匹配条件",
+      "logic": "任一组匹配即可。组内每一行都必须匹配，同一行中任一值匹配即可。",
+      "group": "条件组 {{position, number}}",
+      "add": "添加条件组",
+      "remove": "移除条件组 {{position, number}}",
+      "event": "事件",
+      "type": "文件类型",
+      "include": "自定义文件模式",
+      "includeHint": "每行填写一个扩展名、文件名或 glob。匹配时不区分大小写，例如 {{examples}}。",
+      "location": "位置",
+      "locationHint": "每行填写一个相对于此目录的 glob，例如 {{pattern}}。留空可匹配任意位置。",
+      "exclude": "排除模式",
+      "excludeHint": "排除项优先于所有条件组。每行填写一个模式，例如 {{pattern}}。",
+      "choose": "请选择一个或多个",
+      "noOptions": "没有匹配的选项",
+      "eventRequired": "请至少选择一个事件。",
+      "typeRequired": "请选择文件类型或输入自定义文件模式。",
+      "incomplete": "请补全匹配条件。"
+    },
+    "scopeLabel": "处理范围",
+    "scope": {
+      "unit": "关联音乐单元",
+      "folder": "发生变更的目录",
+      "tree": "发生变更的目录及子目录",
+      "source": "整个自动化目录"
+    },
+    "scopeExamples": {
+      "unit": "{{file}} 发生变更时，会选中其所属音乐单元。",
+      "folder": "{{file}} 发生变更时，会选中 {{folder}} 中的直属文件。",
+      "tree": "{{file}} 发生变更时，会选中 {{folder}} 及其子目录中的文件。",
+      "source": "{{file}} 发生变更时，可开始处理整个自动化目录。"
+    },
+    "scopeRisk": "步骤规则允许时，可能会更改或删除此范围内的其他文件。",
+    "includeUnmatched": "将未匹配事件计入静默期",
+    "includeUnmatchedHint": "这些事件只会延长匹配批次的静默期。",
+    "summary": {
+      "match": "{{events}} · {{types}} · {{location}}",
+      "anyLocation": "任意位置",
+      "moreGroups_one": "另有 {{count, number}} 个条件组",
+      "moreGroups_other": "另有 {{count, number}} 个条件组",
+      "scope": "处理范围 · {{scope}}"
+    },
+    "quiet": {
+      "title": "文件事件静默期",
+      "seconds": "静默期（秒）",
+      "secondsHint": "在最后一次计入的变更后等待这段时间，再将批次加入队列。默认为 10 秒。",
+      "modeLabel": "变更统计方式",
+      "mode": {
+        "source": "整个自动化目录",
+        "folder": "按每个发生变更的目录分别统计",
+        "scope": "按每个处理范围分别统计"
+      },
+      "includeIgnored": "将忽略路径计入静默期",
+      "includeIgnoredHint": "对忽略路径的写入只会延长匹配批次的静默期。"
+    },
+    "listener": {
+      "scan": "扫描发现",
+      "sourceStatus": "{{source}} · {{status}}",
+      "ready": "就绪",
+      "inactive": "未启用",
+      "issue": "服务异常"
     }
   },
   "plans": {

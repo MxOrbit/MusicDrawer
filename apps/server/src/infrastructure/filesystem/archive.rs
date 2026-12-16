@@ -540,6 +540,7 @@ fn apply_entries(
             }
         }
         let next = relative_path(&anchor, part);
+        let publication = activity::publishing(&next);
         // Also sync a recovered mkdir whose parent may not have reached disk.
         let created = if let Some(source) = source_for_mkdir {
             if target.id() != source.id() {
@@ -576,6 +577,7 @@ fn apply_entries(
                         current.st_dev == entry.st_dev && current.st_ino == entry.st_ino
                     })
                 {
+                    publication.confirm(None, Some(activity::EntryStamp::of(&entry)));
                     evidence.created_directory(next.clone(), &anchor, &before, &entry);
                 }
                 anchor = next;

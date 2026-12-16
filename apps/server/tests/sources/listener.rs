@@ -45,7 +45,7 @@ struct Listener {
 #[derive(Debug, Deserialize)]
 struct Batch {
     job: Job,
-    scan_id: String,
+    scan_id: Option<String>,
     input_count: i64,
     ended_at: Option<i64>,
 }
@@ -313,7 +313,7 @@ fn assert_batch(batch: &Batch, source: &Source, scan: &Job, plan: &str, trigger:
     assert_eq!(origin.trigger_id, trigger);
     assert!(origin.schedule.is_none());
     assert!(origin.tick.is_none());
-    assert_eq!(batch.scan_id, scan.id);
+    assert_eq!(batch.scan_id.as_deref(), Some(scan.id.as_str()));
     assert_eq!(batch.input_count, count);
 }
 
@@ -321,6 +321,61 @@ fn sorted_paths(rows: &[JobFile]) -> Vec<&str> {
     let mut paths = item_paths(rows);
     paths.sort_unstable();
     paths
+}
+
+#[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "requires access to macOS FSEvents")]
+async fn file_markers_share_a_plan_with_scans_and_keep_overlapping_runs() -> Result<()> {
+    let fixture = Fixture::new().await?;
+    fixture.wav("Inbox/Album/Disc/track.wav", "Existing")?;
+    fixture.wav("Inbox/Album/.cache/protected.wav", "Ignored")?;
+    fixture.wav("Inbox/Other/other.wav", "Unrelated")?;
+    let mut mixed = plan("mixed", [scan_step()]);
+    let triggers = mixed["triggers"].as_array_mut().unwrap();
+    triggers.push(scan_added("first-import", true));
+    for (id, pattern, scope) in [
+        ("marker", "*.done", "tree"),
+        ("track", "wav", "unit"),
+        ("fallback", "*", "source"),
+    ] {
+        triggers.push(json!({"id":id,"files":{
+            "scope":scope,
+            "groups":[{"events":["created","modified","moved"], "include":[pattern]}]
+        }}));
+    }
+    let mut config = source_config("Inbox", 0, [mixed]);
+    config["ignore"] = json!(["**/.cache/**"]);
+    config["quiet"] = json!({"seconds":1});
+    let source = fixture.source(config).await?;
+    fixture.wav("Inbox/Album/Disc/new.wav", "New")?;
+    fs::write(fixture.root.join("Inbox/Album/download.done"), "OK")?;
+    let batches = fixture.finished_batches(&source, 2).await?;
+    for batch in &batches {
+        let origin = batch.job.origin.as_ref().unwrap();
+        assert_eq!(origin.trigger, Trigger::Filesystem);
+        assert!(batch.scan_id.is_none());
+        let event = origin.file_event.as_ref().unwrap();
+        assert!(event.first_at <= event.last_at);
+        assert_eq!(event.count, batch.input_count as u64);
+        let rows = fixture.items(&batch.job).await?;
+        match origin.trigger_id.as_str() {
+            "marker" => assert_eq!(
+                sorted_paths(&rows),
+                ["Inbox/Album/Disc/new.wav", "Inbox/Album/Disc/track.wav"]
+            ),
+            "track" => assert_eq!(sorted_paths(&rows), ["Inbox/Album/Disc/new.wav"]),
+            _ => panic!("unexpected match {origin:?}"),
+        }
+    }
+    assert_ne!(
+        batches[0].job.origin.as_ref().unwrap().trigger_id,
+        batches[1].job.origin.as_ref().unwrap().trigger_id
+    );
+    fixture.assert_history(&[]).await?;
+    let manual = fixture.scan("Inbox/Other").await?;
+    let batches = fixture.finished_batches(&source, 3).await?;
+    assert_batch(&batches[0], &source, &manual, "mixed", "first-import", 1);
+    Ok(())
 }
 
 #[tokio::test]

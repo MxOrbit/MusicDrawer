@@ -303,6 +303,7 @@ async fn interrupted_album_copy_retains_proven_abandoned_stage() -> Result<()> {
             },
             protected_dirs: vec![String::new()],
             ignores: std::sync::Arc::new(|_| false),
+            event_directories: None,
             busy_timeout: Duration::ZERO,
             active_files: None,
             live_activity: None,

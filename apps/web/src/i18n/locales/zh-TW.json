@@ -602,6 +602,7 @@
     "empty": "尚無批次。",
     "input_one": "{{count, number}} 首新曲目",
     "input_other": "{{count, number}} 首新曲目",
+    "matches": "符合的事件 · {{total, number}}",
     "fromScan": "來源掃描",
     "trigger": "觸發器 {{id}}"
   },
@@ -610,7 +611,8 @@
     "trigger": {
       "manual": "手動執行",
       "schedule": "排程執行",
-      "scan_added": "掃描發現的新音樂"
+      "scan_added": "掃描發現的新音樂",
+      "filesystem": "檔案事件"
     }
   },
   "sources": {
@@ -647,6 +649,94 @@
       "affected_other": "{{count, number}} 個受影響的執行將依提交時的設定繼續。變更將套用至之後的執行。",
       "view": "查看受影響的執行",
       "viewIndexed": "查看受影響的執行 {{index, number}}"
+    }
+  },
+  "fileEvents": {
+    "title": "檔案事件",
+    "add": "新增檔案觸發器",
+    "position": "檔案觸發器 {{position, number}}",
+    "enable": "啟用檔案觸發器",
+    "priorityHint": "每個檔案事件會由第一個符合的已啟用觸發器啟動此計畫。",
+    "drag": "拖曳檔案觸發器 {{position, number}} 以變更優先順序",
+    "moveUp": "上移檔案觸發器 {{position, number}}",
+    "moveDown": "下移檔案觸發器 {{position, number}}",
+    "remove": "移除檔案觸發器 {{position, number}}",
+    "kind": {
+      "created": "新增",
+      "modified": "修改",
+      "moved": "移動或重新命名",
+      "deleted": "刪除"
+    },
+    "category": {
+      "music": "音樂檔案",
+      "track_attachment": "曲目附件",
+      "album_image": "專輯圖片",
+      "album_attachment": "其他專輯附件",
+      "directory": "資料夾",
+      "all_files": "所有檔案"
+    },
+    "conditions": {
+      "title": "符合條件",
+      "logic": "任一條件群組符合即可。群組內每一列都必須符合，而同一列中的任一個值即可。",
+      "group": "條件群組 {{position, number}}",
+      "add": "新增條件群組",
+      "remove": "移除條件群組 {{position, number}}",
+      "event": "事件",
+      "type": "檔案類型",
+      "include": "自訂檔案模式",
+      "includeHint": "每行輸入一個副檔名、檔名或 glob。比對時不區分大小寫。例如 {{examples}}。",
+      "location": "位置",
+      "locationHint": "每行輸入一個相對於此資料夾的 glob，例如 {{pattern}}。留空可符合任何位置。",
+      "exclude": "排除模式",
+      "excludeHint": "排除條件優先於所有群組。每行輸入一個模式，例如 {{pattern}}。",
+      "choose": "請選擇一或多個",
+      "noOptions": "沒有符合的選項",
+      "eventRequired": "請至少選擇一個事件。",
+      "typeRequired": "請選擇檔案類型或輸入自訂檔案模式。",
+      "incomplete": "請補齊符合條件。"
+    },
+    "scopeLabel": "處理範圍",
+    "scope": {
+      "unit": "相關音樂單元",
+      "folder": "發生變更的資料夾",
+      "tree": "發生變更的資料夾及子資料夾",
+      "source": "整個自動化資料夾"
+    },
+    "scopeExamples": {
+      "unit": "{{file}} 發生變更時，會選取其音樂單元。",
+      "folder": "{{file}} 發生變更時，會選取 {{folder}} 中的直屬檔案。",
+      "tree": "{{file}} 發生變更時，會選取 {{folder}} 及其子資料夾中的檔案。",
+      "source": "{{file}} 發生變更時，可開始處理整個自動化資料夾。"
+    },
+    "scopeRisk": "若步驟規則允許，可能會變更或刪除此範圍內的其他檔案。",
+    "includeUnmatched": "將未符合的事件計入靜默期",
+    "includeUnmatchedHint": "這些事件只會延長相符批次的靜默期。",
+    "summary": {
+      "match": "{{events}} · {{types}} · {{location}}",
+      "anyLocation": "任何位置",
+      "moreGroups_one": "另有 {{count, number}} 個條件群組",
+      "moreGroups_other": "另有 {{count, number}} 個條件群組",
+      "scope": "處理範圍 · {{scope}}"
+    },
+    "quiet": {
+      "title": "檔案事件靜默期",
+      "seconds": "靜默期（秒）",
+      "secondsHint": "在最後一次計入的變更後等待這段時間，再將批次排入佇列。預設為 10 秒。",
+      "modeLabel": "變更計算方式",
+      "mode": {
+        "source": "整個自動化資料夾",
+        "folder": "依每個發生變更的資料夾分別計算",
+        "scope": "依每個處理範圍分別計算"
+      },
+      "includeIgnored": "將忽略的路徑計入靜默期",
+      "includeIgnoredHint": "對忽略路徑的寫入只會延長相符批次的靜默期。"
+    },
+    "listener": {
+      "scan": "掃描發現",
+      "sourceStatus": "{{source}} · {{status}}",
+      "ready": "就緒",
+      "inactive": "未啟用",
+      "issue": "服務異常"
     }
   },
   "plans": {

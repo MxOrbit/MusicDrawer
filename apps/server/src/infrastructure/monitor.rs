@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -6,9 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use notify::event::{AccessKind, AccessMode, CreateKind, MetadataKind, ModifyKind, RemoveKind};
-use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use rustix::fs::{AtFlags, FileType, Stat, statat};
+use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
+use rustix::fs::{AtFlags, Stat, statat};
 use rustix::io::Errno;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -22,21 +21,30 @@ use super::filesystem::{
 use crate::domain::{
     lyrics::{LyricAnalysis, LyricIssue, LyricState, analyze_bytes, analyze_prefix},
     media::PreferredLyrics,
-    music_unit::{is_lyric, lyric_suffix},
+    music_unit::lyric_suffix,
+    sources::FileEventKind,
 };
 
-const MAX_PATHS: usize = 256;
-const COALESCE: Duration = Duration::from_millis(300);
+mod candidates;
+mod notifications;
+#[cfg(test)]
+mod tests;
+
+use notifications::WatchQueue;
+
+pub(crate) const COALESCE: Duration = Duration::from_millis(300);
 const HEALTH_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug)]
 pub struct WatchEvent {
     pub source_id: String,
-    /// The event path. None asks for a rescan of the source.
-    pub path: Option<String>,
-    /// Scan hints relative to the library root. The flag counts an audio path
-    /// in the queue summary. Directory hints are still needed for coverage.
-    pub candidates: Vec<(String, bool)>,
+    /// Library-root relative. For paired moves this is the destination.
+    pub path: String,
+    pub from: Option<String>,
+    pub kind: FileEventKind,
+    pub directory: bool,
+    /// Affected audio paths, including paths that have disappeared.
+    pub candidates: Vec<String>,
     pub window: EventWindow,
 }
 
@@ -95,37 +103,15 @@ struct Shared {
 
 struct Registration {
     source_id: String,
-    directory: String,
-    queue: Arc<WatchQueue>,
-    native: Mutex<Native>,
-}
-
-struct WatchQueue {
     root: PathBuf,
-    selected: PathBuf,
-    #[cfg(target_os = "macos")]
-    registration: (Instant, jiff::Timestamp),
-    pending: Mutex<Pending>,
-    invalidated: AtomicBool,
+    directory: String,
+    native: Mutex<Result<Native, String>>,
 }
 
-#[derive(Default)]
-struct Pending {
-    rescan: Option<EventWindow>,
-    paths: BTreeMap<String, PendingPath>,
-}
-
-struct PendingPath {
-    may_be_directory: bool,
-    #[cfg(target_os = "macos")]
-    file_created: bool,
-    window: EventWindow,
-}
-
-#[derive(Default)]
 struct Native {
-    watcher: Option<(RecommendedWatcher, Vec<DirectoryId>)>,
-    recovering: bool,
+    _watcher: RecommendedWatcher,
+    ancestors: Vec<DirectoryId>,
+    queue: Arc<WatchQueue>,
 }
 
 struct SourceChanges {
@@ -157,32 +143,45 @@ impl Monitor {
             directory.is_empty() || valid_relative(directory),
             "invalid relative music directory"
         );
-        let mut sources = self.shared.sources.lock().unwrap();
-        if sources
+        if self
+            .shared
+            .sources
+            .lock()
+            .unwrap()
             .get(source_id)
-            .is_some_and(|source| source.queue.root == root && source.directory == directory)
+            .is_some_and(|source| source.root == root && source.directory == directory)
         {
             return Ok(());
         }
+        let native = Native::attach(root, directory, &self.shared.wake);
         let source = Arc::new(Registration {
             source_id: source_id.into(),
+            root: root.to_owned(),
             directory: directory.into(),
-            queue: Arc::new(WatchQueue {
-                root: root.to_owned(),
-                selected: root.join(directory),
-                #[cfg(target_os = "macos")]
-                registration: (Instant::now(), jiff::Timestamp::now()),
-                pending: Mutex::default(),
-                invalidated: AtomicBool::new(false),
-            }),
-            native: Mutex::default(),
+            native: Mutex::new(native),
         });
-        let previous = sources.insert(source_id.into(), source.clone());
-        drop(sources);
+        let previous = self
+            .shared
+            .sources
+            .lock()
+            .unwrap()
+            .insert(source_id.into(), source);
         drop(previous);
-        source.refresh(&self.shared.wake);
         self.shared.wake.notify_one();
         Ok(())
+    }
+
+    pub fn unregister(&mut self, id: &str) {
+        let removed = self.shared.sources.lock().unwrap().remove(id);
+        drop(removed);
+    }
+
+    pub fn failure(&self, id: &str) -> Option<String> {
+        let source = self.shared.sources.lock().unwrap().get(id)?.clone();
+        match &*source.native.lock().unwrap() {
+            Ok(native) => native.queue.failure(),
+            Err(message) => Some(message.clone()),
+        }
     }
 }
 
@@ -196,15 +195,6 @@ impl Drop for Monitor {
 }
 
 impl MonitorEvents {
-    /// An observed event may still be queued in the callback or resolving scan hints.
-    pub fn has_buffered_events(&self) -> bool {
-        self.work.is_some()
-            || self.shared.sources.lock().unwrap().values().any(|source| {
-                let pending = source.queue.pending.lock().unwrap();
-                pending.rescan.is_some() || !pending.paths.is_empty()
-            })
-    }
-
     /// Return one bounded coalesced batch. Safe to cancel in a Tokio select.
     pub async fn recv(&mut self) -> Option<Vec<WatchEvent>> {
         loop {
@@ -253,15 +243,7 @@ impl MonitorEvents {
                     sources
                         .into_iter()
                         .filter_map(|source| {
-                            let repair = source.queue.invalidated.load(Ordering::Acquire);
-                            if health || repair {
-                                source.refresh(&wake);
-                            }
-                            let events = if flush || repair {
-                                source.queue.collect(&source.source_id)
-                            } else {
-                                Vec::new()
-                            };
+                            let events = source.poll(&wake, health, flush);
                             (!events.is_empty()).then_some(SourceChanges { source, events })
                         })
                         .collect()
@@ -273,265 +255,104 @@ impl MonitorEvents {
             if timeout_at(deadline, self.shared.wake.notified())
                 .await
                 .is_ok()
+                && self.flush_at.is_none()
             {
-                self.flush_at
-                    .get_or_insert_with(|| Instant::now() + COALESCE);
+                // A split rename may already have spent most of its coalescing
+                // interval in the queue when another source triggered a flush.
+                self.flush_at = self
+                    .shared
+                    .sources
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .filter_map(|source| {
+                        source
+                            .native
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .ok()?
+                            .queue
+                            .flush_at()
+                    })
+                    .min();
             }
         }
     }
 }
 
 impl Registration {
-    fn refresh(&self, wake: &Arc<Notify>) {
-        let mut native = self.native.lock().unwrap();
-        let queue = &self.queue;
-        let invalidated = queue.invalidated.swap(false, Ordering::AcqRel);
-        let opened = open_directory(&queue.root, &self.directory);
-        if !invalidated
-            && let (Some((_, identity)), Ok(opened)) = (&native.watcher, &opened)
-            && *identity == opened.ancestors
-        {
-            return;
-        }
-
-        let had_watch = native.watcher.take().is_some();
-        let result = opened.and_then(|opened| {
-            let callback_queue = queue.clone();
-            let event_wake = wake.clone();
-            let mut watcher = RecommendedWatcher::new(
-                move |event| callback_queue.on_event(event, &event_wake),
-                Config::default().with_follow_symlinks(false),
-            )?;
-            watcher.watch(&queue.selected, RecursiveMode::Recursive)?;
-            ensure!(
-                opened.ancestors == open_directory(&queue.root, &self.directory)?.ancestors,
-                "watch directory changed during registration"
-            );
-            Ok((watcher, opened.ancestors))
-        });
-        match result {
-            Ok(watcher) => {
-                native.watcher = Some(watcher);
-                if had_watch || native.recovering || invalidated {
-                    queue.pending.lock().unwrap().rescan(EventWindow::now());
-                    wake.notify_one();
+    // Called on the single blocking worker owned by MonitorEvents. Keep the
+    // registration lock out of watch installation and filesystem inspection.
+    fn poll(&self, wake: &Arc<Notify>, health: bool, flush: bool) -> Vec<WatchEvent> {
+        let current = self
+            .native
+            .lock()
+            .unwrap()
+            .as_ref()
+            .ok()
+            .map(|native| (native.queue.clone(), native.ancestors.clone()));
+        if let Some((queue, ancestors)) = current {
+            if queue.failure().is_none() {
+                if !health && queue.flush_at().is_none() {
+                    return Vec::new();
                 }
-                native.recovering = false;
-            }
-            Err(error) => {
-                if !native.recovering {
-                    tracing::warn!(source_id = %self.source_id, %error, "music watch unavailable");
-                }
-                native.recovering = true;
-                if had_watch {
-                    queue.pending.lock().unwrap().rescan(EventWindow::now());
-                    wake.notify_one();
-                }
-            }
-        }
-    }
-}
-
-impl WatchQueue {
-    fn on_event(&self, event: notify::Result<Event>, wake: &Notify) {
-        let Ok(event) = event else {
-            self.invalidate(wake);
-            return;
-        };
-        if event.need_rescan() || event.info() == Some("root changed") {
-            self.invalidate(wake);
-            return;
-        }
-        if matches!(event.kind, EventKind::Access(kind) if kind != AccessKind::Close(AccessMode::Write))
-            || event.kind == EventKind::Modify(ModifyKind::Metadata(MetadataKind::AccessTime))
-        {
-            return;
-        }
-        let may_be_directory = matches!(
-            event.kind,
-            EventKind::Create(CreateKind::Any | CreateKind::Folder | CreateKind::Other)
-                | EventKind::Remove(RemoveKind::Any | RemoveKind::Folder | RemoveKind::Other)
-                | EventKind::Modify(ModifyKind::Name(_))
-                | EventKind::Any
-                | EventKind::Other
-        );
-        #[cfg(target_os = "macos")]
-        let file_created = event.kind == EventKind::Create(CreateKind::File);
-        if matches!(
-            event.kind,
-            EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
-        ) && event.paths.iter().any(|path| path == &self.selected)
-        {
-            self.invalidate(wake);
-            return;
-        }
-        let mut pending = self.pending.lock().unwrap();
-        let window = EventWindow::now();
-        for path in event.paths {
-            let Some(relative) = self.relative(&path) else {
-                continue;
-            };
-            if let Some(rescan) = pending.rescan.as_mut() {
-                rescan.merge(window);
-            } else {
-                pending
-                    .paths
-                    .entry(relative.into())
-                    .and_modify(|change| {
-                        change.may_be_directory |= may_be_directory;
-                        #[cfg(target_os = "macos")]
-                        {
-                            change.file_created |= file_created;
+                match open_directory(&self.root, &self.directory) {
+                    Ok(opened) if opened.ancestors == ancestors => {
+                        if flush {
+                            return queue.collect(&self.source_id, wake);
                         }
-                        change.window.merge(window);
-                    })
-                    .or_insert(PendingPath {
-                        may_be_directory,
-                        #[cfg(target_os = "macos")]
-                        file_created,
-                        window,
-                    });
-            }
-            if pending.paths.len() > MAX_PATHS {
-                pending.rescan(window);
-            }
-        }
-        if pending.rescan.is_some() || !pending.paths.is_empty() {
-            wake.notify_one();
-        }
-    }
-
-    fn invalidate(&self, wake: &Notify) {
-        self.invalidated.store(true, Ordering::Release);
-        self.pending.lock().unwrap().rescan(EventWindow::now());
-        wake.notify_one();
-    }
-
-    fn relative<'a>(&self, path: &'a Path) -> Option<&'a str> {
-        if path
-            .strip_prefix(&self.selected)
-            .ok()?
-            .as_os_str()
-            .is_empty()
-        {
-            return None;
-        }
-        let relative = path.strip_prefix(&self.root).ok()?.to_str()?;
-        (valid_relative(relative) && !is_staging_path(relative)).then_some(relative)
-    }
-
-    fn collect(&self, source_id: &str) -> Vec<WatchEvent> {
-        let mut pending = std::mem::take(&mut *self.pending.lock().unwrap());
-        let rescan = |window| WatchEvent {
-            source_id: source_id.into(),
-            path: None,
-            candidates: Vec::new(),
-            window,
-        };
-        if let Some(window) = pending.rescan {
-            return vec![rescan(window)];
-        }
-        let mut events = Vec::new();
-        let mut count = 0;
-        let mut observed = None::<EventWindow>;
-        while let Some((path, change)) = pending.paths.pop_first() {
-            let mut paths = BTreeMap::new();
-            let collected = self.collect_path(&path, &change, &mut paths);
-            if matches!(collected, Ok(false)) {
-                continue;
-            }
-            let window = observed.get_or_insert(change.window);
-            window.merge(change.window);
-            if collected.is_err() || count + paths.len() > MAX_PATHS {
-                pending.rescan(*window);
-                return vec![rescan(pending.rescan.unwrap())];
-            }
-            count += paths.len();
-            events.push(WatchEvent {
-                source_id: source_id.into(),
-                path: Some(path),
-                candidates: paths.into_iter().map(|(path, dir)| (path, !dir)).collect(),
-                window: change.window,
-            });
-        }
-        events
-    }
-
-    fn collect_path(
-        &self,
-        path: &str,
-        change: &PendingPath,
-        paths: &mut BTreeMap<String, bool>,
-    ) -> Result<bool> {
-        let may_be_directory = change.may_be_directory;
-        let (parent, name) = match open_parent(&self.root, path) {
-            Ok(pinned) => pinned,
-            Err(error) if missing(&error) => {
-                if may_be_directory || is_music(Path::new(path)) {
-                    paths.insert(path.into(), !is_music(Path::new(path)));
+                        return Vec::new();
+                    }
+                    Ok(_) => queue.fail("watch directory replaced".into()),
+                    Err(error) => queue.fail(format!("watch directory unavailable: {error:#}")),
                 }
-                return Ok(true);
             }
-            Err(error) => return Err(error),
-        };
-        let entry = stat_entry(&parent, name)?;
-        let kind = entry.map(|entry| FileType::from_raw_mode(entry.st_mode));
-        #[cfg(target_os = "macos")]
-        if change.file_created
-            && !may_be_directory
-            && kind == Some(FileType::RegularFile)
-            && let Some(stat) = entry
-            && self.created_before_registration(&stat, change.window)
-        {
-            return Ok(false);
-        }
-        let prefix = path.rsplit_once('/').map_or("", |(directory, _)| directory);
-        if is_music(Path::new(name)) {
-            collect_siblings(
-                &parent,
-                lyrics::displaced_owners(&parent, name)?,
-                prefix,
-                paths,
-            )?;
-        }
-        if kind == Some(FileType::Directory) {
-            if may_be_directory && open_directory(&self.root, path).is_ok() {
-                paths.insert(path.into(), true);
+            if !queue.ready_to_retry() {
+                return Vec::new();
             }
-        } else if kind == Some(FileType::RegularFile) && is_music(Path::new(name)) {
-            paths.insert(path.into(), false);
-        } else if is_lyric(name) {
-            collect_siblings(&parent, lyrics::owners(&parent, name)?, prefix, paths)?;
-        } else if kind.is_none() && (may_be_directory || is_music(Path::new(name))) {
-            paths.insert(path.into(), !is_music(Path::new(name)));
+            // Release the failed watch before retrying. Inotify can be at
+            // the per-user watch limit precisely because this watch failed.
+            let message = queue.failure().expect("failed watch is ready to retry");
+            let previous = std::mem::replace(&mut *self.native.lock().unwrap(), Err(message));
+            drop(previous);
         }
-        Ok(true)
-    }
-
-    #[cfg(target_os = "macos")]
-    fn created_before_registration(&self, stat: &Stat, window: EventWindow) -> bool {
-        let (started, wall) = self.registration;
-        if window.last > started + HEALTH_INTERVAL || window.first_at < wall.as_millisecond() {
-            return false;
+        if health {
+            let replacement = Native::attach(&self.root, &self.directory, wake);
+            let previous = std::mem::replace(&mut *self.native.lock().unwrap(), replacement);
+            drop(previous);
         }
-        let cutoff = (wall.as_second(), i64::from(wall.subsec_nanosecond()));
-        [
-            (stat.st_birthtime, stat.st_birthtime_nsec),
-            (stat.st_ctime, stat.st_ctime_nsec),
-            (stat.st_mtime, stat.st_mtime_nsec),
-        ]
-        .into_iter()
-        .all(|stamp| stamp.1 != 0 && stamp < cutoff)
+        Vec::new()
     }
 }
 
-impl Pending {
-    fn rescan(&mut self, window: EventWindow) {
-        let rescan = self.rescan.get_or_insert(window);
-        rescan.merge(window);
-        for path in std::mem::take(&mut self.paths).into_values() {
-            rescan.merge(path.window);
-        }
+impl Native {
+    fn attach(root: &Path, directory: &str, wake: &Arc<Notify>) -> Result<Self, String> {
+        Self::watch(root, directory, wake)
+            .map_err(|error| format!("music watch unavailable: {error:#}"))
+    }
+
+    fn watch(root: &Path, directory: &str, wake: &Arc<Notify>) -> Result<Self> {
+        let opened = open_directory(root, directory)?;
+        // Each attachment owns a fresh callback queue, even on recovery at
+        // the same path. A late callback cannot enter a replacement watch.
+        let queue = Arc::new(WatchQueue::new(root, directory));
+        let callback_queue = queue.clone();
+        let event_wake = wake.clone();
+        let mut watcher = RecommendedWatcher::new(
+            move |event| callback_queue.on_event(event, &event_wake),
+            Config::default().with_follow_symlinks(false),
+        )?;
+        watcher.watch(&root.join(directory), RecursiveMode::Recursive)?;
+        ensure!(
+            opened.ancestors == open_directory(root, directory)?.ancestors,
+            "watch directory changed during registration"
+        );
+        Ok(Self {
+            _watcher: watcher,
+            ancestors: opened.ancestors,
+            queue,
+        })
     }
 }
 
@@ -570,32 +391,6 @@ fn stat_entry(parent: &PinnedDirectory, name: &str) -> Result<Option<Stat>> {
         Err(Errno::NOENT | Errno::NAMETOOLONG) => Ok(None),
         Err(error) => Err(error).with_context(|| format!("inspect {name:?}")),
     }
-}
-
-fn collect_siblings(
-    parent: &PinnedDirectory,
-    candidates: Vec<String>,
-    prefix: &str,
-    output: &mut BTreeMap<String, bool>,
-) -> Result<()> {
-    for name in candidates {
-        if !valid_relative(&name)
-            || !stat_entry(parent, &name)?
-                .is_some_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile)
-        {
-            continue;
-        }
-        let path = if prefix.is_empty() {
-            name
-        } else {
-            format!("{prefix}/{name}")
-        };
-        output.insert(path, false);
-        if output.len() > MAX_PATHS {
-            break;
-        }
-    }
-    Ok(())
 }
 
 /// Return a path-independent file version and the same audio identity that
@@ -781,12 +576,10 @@ fn lyric_identities(parent: &PinnedDirectory, audio: &str) -> Result<Vec<LyricEn
 }
 
 #[cfg(test)]
-mod tests {
+mod fingerprint_tests {
     use std::{fs, os::unix::fs::symlink};
 
-    use notify::event::{DataChange, Flag, RenameMode};
     use tempfile::tempdir;
-    use tokio::time::timeout;
 
     use super::*;
 
@@ -799,11 +592,7 @@ mod tests {
         fs::write(root.join("song.mp3"), b"two")?;
         let before = version(&root, "song.wav")?;
         let dir = open_directory(&root, "")?;
-        let routing = || -> Result<_> {
-            let mut output = BTreeMap::new();
-            collect_siblings(&dir, lyrics::owners(&dir, "song.en.lrc")?, "", &mut output)?;
-            Ok(output.into_keys().collect::<Vec<_>>())
-        };
+        let routing = || lyrics::owners(&dir, "song.en.lrc");
         fs::write(root.join("song.en.lrc"), b"words")?;
         assert_eq!(routing()?, ["song.mp3", "song.wav"]);
         let with_lyrics = version(&root, "song.wav")?;
@@ -882,224 +671,5 @@ mod tests {
         )?;
         assert_ne!(fingerprint(&root, "archive/renamed.mp3")?.1, audio);
         Ok(())
-    }
-
-    #[test]
-    #[cfg(target_os = "macos")]
-    fn late_create_suppression_keeps_moves_edits_deletions_and_uncertain_events() -> Result<()> {
-        let temp = tempdir()?;
-        let root = temp.path().canonicalize()?;
-        let selected = root.join("incoming");
-        fs::create_dir(&selected)?;
-        for name in ["old.wav", "edited.wav", "gone.wav", "other.wav"] {
-            fs::write(selected.join(name), "original")?;
-        }
-        fs::write(root.join("outside.wav"), "import")?;
-        let queue = WatchQueue {
-            root: root.clone(),
-            selected: selected.clone(),
-            registration: (Instant::now(), jiff::Timestamp::now()),
-            pending: Mutex::default(),
-            invalidated: AtomicBool::new(false),
-        };
-        let wake = Notify::new();
-        let send = |name: &str, kind| {
-            queue.on_event(Ok(Event::new(kind).add_path(selected.join(name))), &wake);
-        };
-        let create = EventKind::Create(CreateKind::File);
-        let write = EventKind::Modify(ModifyKind::Data(DataChange::Content));
-        for name in ["old.wav", "edited.wav", "gone.wav"] {
-            send(name, create);
-            send(name, write);
-        }
-        let edited = fs::OpenOptions::new()
-            .write(true)
-            .open(selected.join("edited.wav"))?;
-        let modified = edited.metadata()?.modified()?;
-        std::io::Write::write_all(&mut &edited, b"replaced")?;
-        edited.set_times(fs::FileTimes::new().set_modified(modified))?;
-        fs::remove_file(selected.join("gone.wav"))?;
-        send("gone.wav", EventKind::Remove(RemoveKind::File));
-        fs::rename(root.join("outside.wav"), selected.join("moved.wav"))?;
-        send("moved.wav", create);
-        send(
-            "moved.wav",
-            EventKind::Modify(ModifyKind::Name(RenameMode::To)),
-        );
-        fs::write(selected.join("fresh.wav"), "new")?;
-        send("fresh.wav", create);
-        send("other.wav", write);
-        let paths: Vec<_> = queue
-            .collect("source")
-            .into_iter()
-            .flat_map(|event| event.candidates.into_iter().map(|(path, _)| path))
-            .collect();
-        assert_eq!(
-            paths,
-            [
-                "incoming/edited.wav",
-                "incoming/fresh.wav",
-                "incoming/gone.wav",
-                "incoming/moved.wav",
-                "incoming/other.wav"
-            ]
-        );
-        let stat = rustix::fs::stat(selected.join("old.wav"))?;
-        let (start, wall) = queue.registration;
-        assert!(
-            !queue.created_before_registration(
-                &stat,
-                EventWindow::at(start, wall.as_millisecond() - 1)
-            )
-        );
-        assert!(!queue.created_before_registration(
-            &stat,
-            EventWindow::at(start + HEALTH_INTERVAL * 2, wall.as_millisecond())
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn coalesces_bounded_hints_and_emits_sticky_rescans() -> Result<()> {
-        let temp = tempdir()?;
-        let root = fs::canonicalize(temp.path())?;
-        let queue = WatchQueue {
-            root: root.clone(),
-            selected: root.clone(),
-            #[cfg(target_os = "macos")]
-            registration: (Instant::now(), jiff::Timestamp::now()),
-            pending: Mutex::default(),
-            invalidated: AtomicBool::new(false),
-        };
-        let wake = Notify::new();
-        let on_event = |kind, path: &str| {
-            queue.on_event(Ok(Event::new(kind).add_path(root.join(path))), &wake);
-        };
-
-        fs::create_dir(root.join("album.mp3"))?;
-        fs::write(root.join("album.mp3/track.mp3"), "")?;
-        fs::write(root.join("read.mp3"), "")?;
-        fs::write(root.join(".musicdrawer-fake.tmp"), "")?;
-        symlink("read.mp3", root.join("link.mp3"))?;
-        let file_created = EventKind::Create(CreateKind::File);
-        let changed = EventKind::Modify(ModifyKind::Data(DataChange::Content));
-        on_event(
-            EventKind::Access(AccessKind::Close(AccessMode::Read)),
-            "read.mp3",
-        );
-        let moved = EventKind::Modify(ModifyKind::Name(RenameMode::To));
-        on_event(moved, ".musicdrawer-fake.tmp");
-        assert!(queue.pending.lock().unwrap().paths.is_empty());
-        on_event(file_created, "link.mp3");
-        on_event(changed, "album.mp3/track.mp3");
-        on_event(moved, "album.mp3");
-        on_event(changed, "album.mp3/track.mp3");
-        assert!(
-            queue
-                .collect("test")
-                .iter()
-                .any(|event| event.candidates.contains(&("album.mp3".into(), false)))
-        );
-
-        for index in 0..=MAX_PATHS {
-            on_event(changed, &format!("track-{index}.flac"));
-        }
-        assert!(queue.pending.lock().unwrap().paths.is_empty());
-        on_event(changed, "read.mp3");
-        assert!(
-            queue
-                .collect("test")
-                .iter()
-                .any(|event| event.path.is_none())
-        );
-        on_event(changed, "read.mp3");
-        assert!(
-            queue
-                .collect("test")
-                .iter()
-                .any(|event| event.candidates.contains(&("read.mp3".into(), true)))
-        );
-
-        queue.on_event(
-            Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan)),
-            &wake,
-        );
-        assert!(queue.invalidated.load(Ordering::Acquire));
-        assert!(
-            queue
-                .collect("test")
-                .iter()
-                .any(|event| event.path.is_none())
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    #[cfg_attr(target_os = "macos", ignore = "requires access to macOS FSEvents")]
-    async fn native_watch_routes_lyrics_and_recovers_removed_source() -> Result<()> {
-        let temp = tempdir()?;
-        let root = fs::canonicalize(temp.path())?;
-        let selected = root.join("incoming");
-        fs::create_dir(&selected)?;
-        fs::write(selected.join("track.mp3"), "audio")?;
-        let (mut monitor, mut events) = Monitor::new()?;
-        monitor.register("test", &root, "incoming")?;
-
-        fs::write(selected.join("track.LrC"), "first line")?;
-        receive(&mut events, Some("incoming/track.mp3"))
-            .await
-            .context("create lyrics")?;
-        fs::remove_file(selected.join("track.LrC"))?;
-        receive(&mut events, Some("incoming/track.mp3"))
-            .await
-            .context("remove lyrics")?;
-
-        fs::write(selected.join("track.zh-Hant.VtT"), "WEBVTT\n")?;
-        receive(&mut events, Some("incoming/track.mp3"))
-            .await
-            .context("create language subtitle")?;
-        fs::remove_file(selected.join("track.zh-Hant.VtT"))?;
-        receive(&mut events, Some("incoming/track.mp3"))
-            .await
-            .context("remove language subtitle")?;
-
-        let staged = root.join("staged");
-        fs::create_dir(&staged)?;
-        fs::write(staged.join("import.flac"), "audio")?;
-        fs::rename(&staged, selected.join("album"))?;
-        receive(&mut events, Some("incoming/album")).await?;
-
-        fs::rename(&selected, root.join("old"))?;
-        receive(&mut events, None).await?;
-        fs::create_dir(&selected)?;
-        fs::write(selected.join("during-gap.mp3"), "audio")?;
-        receive(&mut events, None).await?;
-        fs::write(selected.join("after-attach.mp3"), "audio")?;
-        receive(&mut events, Some("incoming/after-attach.mp3")).await?;
-
-        drop(monitor);
-        assert!(events.recv().await.is_none());
-        Ok(())
-    }
-
-    async fn receive(events: &mut MonitorEvents, path: Option<&str>) -> Result<()> {
-        timeout(Duration::from_secs(8), async {
-            while let Some(batch) = events.recv().await {
-                if batch.iter().any(|event| {
-                    event.source_id == "test"
-                        && match path {
-                            None => event.path.is_none(),
-                            Some(path) => {
-                                event.candidates.iter().any(|candidate| candidate.0 == path)
-                            }
-                        }
-                }) {
-                    return Ok(());
-                }
-            }
-            anyhow::bail!("monitor closed");
-        })
-        .await
-        .with_context(|| format!("waiting for watch path {path:?}"))?
     }
 }

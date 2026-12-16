@@ -107,7 +107,7 @@ export function ListenerQueueRow({ item, selected, onNavigate }: ListenerQueueRo
             : batch.job.kind !== 'workflow' ? <div>{t(`jobKind.${batch.job.kind}`)}</div> : null}
           <div className={classes.counts}>
             {job?.origin?.plan_name ? <span>{job.origin.plan_name}</span> : null}
-            <span>{t('queue.listener.inputs', { count: batch.input_count })}</span>
+            <span>{job?.origin?.file_event ? t('listenerDetail.matches', { total: batch.input_count }) : t('queue.listener.inputs', { count: batch.input_count })}</span>
             {active && backlog > 0 ? <span>{t('queue.listener.backlog', { count: backlog })}</span> : null}
             {failure && batch.job.failed > 0 ? <span>{t('queue.listener.failures', { count: batch.job.failed })}</span> : null}
           </div>

@@ -8,6 +8,7 @@ use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::activity::{EntryStamp, publishing};
 use super::{
     DirectoryId, FileIdentity, PinnedDirectory, archive::suffix, denied_path, directory_path,
     open_directory, open_parent, relative_path, release_archive::directory_names, reopen,
@@ -937,13 +938,15 @@ fn advance_with(
             return Ok(Step::Conflict(error));
         }
         let next_path = relative_path(&intent.prefix, part);
-        match fs::mkdirat(&dir, part, Mode::from_raw_mode(0o777)) {
-            Ok(()) | Err(Errno::EXIST) => {}
+        let publication = publishing(&next_path);
+        let created = match fs::mkdirat(&dir, part, Mode::from_raw_mode(0o777)) {
+            Ok(()) => stat(&dir, part).ok().flatten(),
+            Err(Errno::EXIST) => None,
             Err(error) => {
                 return Err(anyhow::Error::from(error)
                     .context(format!("Create link destination directory {next_path:?}")));
             }
-        }
+        };
         sync_move_directory(&dir, &intent.prefix)?;
         let mut next = intent.clone();
         next.prefix = next_path.clone();
@@ -952,7 +955,15 @@ fn advance_with(
             .descend(OsStr::new(part))
             .with_context(|| format!("Open link destination directory {next_path:?}"))
         {
-            Ok(()) => next.ancestors = dir.ancestors,
+            Ok(()) => {
+                if let Some(entry) = created
+                    && let Ok(opened) = fs::fstat(&dir)
+                    && EntryStamp::of(&entry).same_directory(&EntryStamp::of(&opened))
+                {
+                    publication.confirm(None, Some(EntryStamp::of(&entry)));
+                }
+                next.ancestors = dir.ancestors;
+            }
             Err(error) if denied_path(&error) => return Ok(Step::Conflict(error)),
             Err(error) => return Err(error),
         }
@@ -1051,9 +1062,10 @@ fn advance_with(
         })
     };
     let mut visible = visible;
+    let publication = publishing(path);
     // Keep both verified inodes live until reconciliation. If some writer
     // removes one of the names, its inode cannot be reused during exchange.
-    let _pins = if !visible.moved(replacement) {
+    let pins = if !visible.moved(replacement) {
         let staged_link = staged()?;
         if published_only {
             if staged_link.may_be_displaced(replacement) {
@@ -1229,6 +1241,16 @@ fn advance_with(
         return Ok(Step::Conflict(anyhow::anyhow!(
             "Published link {path:?} differs from the staged replacement"
         )));
+    }
+    if let Some((installed, old)) = pins.as_ref()
+        && let Ok(after) = fs::fstat(installed)
+        && change_time(&after) == link.changed
+    {
+        let before = old.as_ref().and_then(|fd| fs::fstat(fd).ok());
+        publication.confirm(
+            before.as_ref().map(EntryStamp::of),
+            Some(EntryStamp::of(&after)),
+        );
     }
     sync_move_directory(&dir, parent)?;
     Ok(Step::Done(Receipt {

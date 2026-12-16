@@ -1,6 +1,7 @@
 import { Alert, Button, Group, Loader, SegmentedControl, Text } from '@mantine/core';
 import { IconArrowLeft, IconInfoCircle, IconTag } from '@tabler/icons-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { isListenerJob } from '../queue/listenerQueue';
 import { useTranslation } from 'react-i18next';
 import { Link, useParams } from 'react-router';
 import { ApiError } from '../../api/errors';
@@ -113,7 +114,7 @@ function JobFrame({ job, run = job, step, children }: { job: Job; run?: Job; ste
   const active = isJobActive(run);
   const cleanup = job.kind === 'cleanup_scan';
   const folder = job.directory === '' ? t('directoryPicker.root') : `/${job.directory}`;
-  const listener = run.origin?.trigger === 'scan_added';
+  const listener = isListenerJob(run);
   const repeat = !listener && !active && run === job && job.selected_count == null && (cleanup || (job.kind === 'scan' && !job.can_resume));
 
   return (

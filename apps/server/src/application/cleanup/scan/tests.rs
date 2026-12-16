@@ -26,6 +26,7 @@ fn input(root: &Path, categories: &[CleanupCategory]) -> ScanInput {
         },
         protected_dirs: Vec::new(),
         ignores: Arc::new(|_| false),
+        event_directories: None,
         busy_timeout: Duration::from_millis(1),
         active_files: None,
         live_activity: None,
@@ -52,6 +53,52 @@ fn find<'a>(records: &'a [CleanupRecord], path: &str) -> &'a CleanupRecord {
         .iter()
         .find(|record| record.candidate.entry.path == path)
         .unwrap_or_else(|| panic!("missing {path:?} in {records:?}"))
+}
+
+#[test]
+fn event_scope_cleanup_protects_ancestors_other_owners_and_unselected_lyrics() -> Result<()> {
+    use crate::{application::queued, domain::jobs::JobKind};
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::create_dir_all(root.join("A/Sub"))?;
+    for path in [
+        "A/song.lrc",
+        "A/song.zh.lrc",
+        "A/song.en.lrc",
+        "A/other.lrc",
+        "A/Sub/song.lrc",
+    ] {
+        fs::write(root.join(path), b"")?;
+    }
+    fs::write(root.join("A/song.en.wav"), [])?;
+    let run = |scope, paths: &[&str]| -> Result<Vec<_>> {
+        let job = queued(JobKind::CleanupScan, String::new())?.with_file_event(scope, paths);
+        let mut scan = input(&root, &[OrphanLyrics, EmptySidecarLyrics, EmptyDirectory]);
+        scan.ignores = super::super::cleanup_ignore(&job, Arc::new(root.clone()));
+        scan.event_directories = Some((scope, Arc::new(job.automation_directory_ignore())));
+        let mut results: Vec<_> = collect(scan)?
+            .into_iter()
+            .map(|row| row.candidate.entry.path)
+            .collect();
+        results.sort();
+        Ok(results)
+    };
+    assert!(run(FileScope::Unit, &[])?.is_empty());
+    assert_eq!(
+        run(FileScope::Unit, &["A/song.wav"])?,
+        ["A/song.lrc", "A/song.zh.lrc"]
+    );
+    assert_eq!(
+        run(FileScope::Folder, &["A"])?,
+        [
+            "A/other.lrc",
+            "A/song.en.lrc",
+            "A/song.lrc",
+            "A/song.zh.lrc"
+        ]
+    );
+    assert_eq!(run(FileScope::Tree, &["A"])?.len(), 5);
+    Ok(())
 }
 
 #[test]

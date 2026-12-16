@@ -129,7 +129,7 @@ fn plan(entries: Vec<AdmissionEntry>) -> Vec<QueueNode> {
         let listener = job
             .origin
             .as_ref()
-            .filter(|origin| origin.trigger == crate::domain::sources::Trigger::ScanAdded);
+            .filter(|origin| origin.trigger.is_listener());
         nodes.push(QueueNode {
             position: entry.position,
             id,
@@ -169,12 +169,71 @@ mod tests {
             inventory::{InventoryObservation, ObservationChange},
             jobs::{JobKind, JobPhase, TagSelection, WorkflowStep},
             media::Media,
+            sources::FileScope,
         },
         infrastructure::{
             providers::Providers,
             storage::{AlbumDirectory, ManagedLink, Store},
         },
     };
+
+    #[tokio::test]
+    async fn event_scope_pending_scan_claims_only_direct_files_and_their_aliases() -> Result<()> {
+        let store = Store::connect("sqlite::memory:").await?;
+        let job = |kind| -> Result<Job> {
+            Ok(queued(kind, "Inbox".into())?.with_file_event(FileScope::Folder, &["Inbox/A"]))
+        };
+        let run = job(JobKind::Workflow)?;
+        let mut tag = job(JobKind::Tag)?;
+        tag.selection = Some(TagSelection::Paths { paths: Vec::new() });
+        let steps = [
+            WorkflowStep {
+                key: "scan".into(),
+                job: job(JobKind::Scan)?,
+                files: None,
+            },
+            WorkflowStep {
+                key: "tag".into(),
+                job: tag,
+                files: None,
+            },
+        ];
+        store.create_workflow(&run, "root", &steps).await?;
+        for (target, alias) in [("Inbox/A/a.wav", "A"), ("Inbox/A/Sub/b.wav", "B")] {
+            assert!(
+                store
+                    .save_managed_link(
+                        "root",
+                        &ManagedLink {
+                            target_path: target.into(),
+                            link_path: format!("Aliases/{alias}/song.wav"),
+                            receipt: "receipt".into(),
+                        },
+                        None
+                    )
+                    .await?
+            );
+        }
+        for directory in [
+            "Inbox/A",
+            "Inbox/A/Sub",
+            "Inbox/AB",
+            "Aliases/A",
+            "Aliases/B",
+        ] {
+            store
+                .create_scoped(&queued(JobKind::Scan, directory.into())?, "root")
+                .await?;
+        }
+        let nodes = plan(store.admission_queue().await?);
+        assert_eq!(nodes[0].listener_source_id.as_deref(), Some("library"));
+        assert_eq!(nodes[1].blockers[0].id, run.id);
+        assert_eq!(nodes[4].blockers[0].id, run.id);
+        for index in [2, 3, 5] {
+            assert!(nodes[index].blockers.is_empty(), "{index}");
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn workflow_keeps_fifo_claims_until_its_last_use_of_each_scope() -> Result<()> {

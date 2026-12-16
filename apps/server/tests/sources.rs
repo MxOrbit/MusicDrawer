@@ -285,10 +285,9 @@ async fn sources_default_to_no_plans_and_a_scan_plan_refreshes_nested_files() ->
 
     let source = create_source(&app, json!({"directory":"Inbox"})).await?;
     assert_eq!(source.revision, 1);
-    assert_eq!(
-        serde_json::to_value(&source.config)?,
-        source_config("Inbox", 300, [])
-    );
+    let mut defaults = source_config("Inbox", 300, []);
+    defaults["quiet"] = json!({"mode":"source","seconds":10,"include_ignored":false});
+    assert_eq!(serde_json::to_value(&source.config)?, defaults);
     assert!(jobs(&app).await?.is_empty());
 
     let (source, affected) =

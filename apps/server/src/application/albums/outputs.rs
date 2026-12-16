@@ -227,7 +227,7 @@ impl Application {
         let key = self.inventory_root_key()?;
         let source = &member.path;
         let proposed = &destination.path;
-        if job.automation_ignores(proposed) {
+        if job.output_ignored(proposed) {
             return Ok(OutputPath::Rejected(Box::new(
                 super::excluded_archive_path(source, proposed),
             )));
@@ -239,7 +239,7 @@ impl Application {
         match output {
             ArchiveOutput::Copy => {
                 for record in self.store.archive_outputs(key, source, proposed).await? {
-                    if job.automation_ignores(&record.target) {
+                    if job.output_ignored(&record.target) {
                         continue;
                     }
                     if self.existing_copy(&record).await? {
@@ -250,7 +250,7 @@ impl Application {
             }
             ArchiveOutput::Link => {
                 for row in self.store.managed_links(key, source).await? {
-                    if job.automation_ignores(&row.link_path)
+                    if job.output_ignored(&row.link_path)
                         || !merge_audio::same_output_name(&row.link_path, proposed)
                     {
                         continue;
@@ -309,7 +309,7 @@ impl Application {
         })
         .await??;
         if let OutputPath::Planned(path, _) = &planned
-            && job.automation_ignores(path)
+            && job.output_ignored(path)
         {
             return Ok(OutputPath::Rejected(Box::new(
                 super::excluded_archive_path(source, path),
@@ -347,15 +347,15 @@ impl Application {
         .await??;
         let mut candidates = BTreeMap::<_, Vec<_>>::new();
         for lyric in lyrics {
-            if job.automation_ignores(&lyric) {
+            if job.output_ignored(&lyric) {
                 continue;
             }
             for row in self.store.managed_links(key, &lyric).await? {
-                if !job.automation_ignores(&row.link_path)
+                if !job.output_ignored(&row.link_path)
                     && let Some(receipt) = row.proven_receipt()
                     && let Some(candidate) =
                         merge_audio::link_gap_candidate(&member.path, proposed, available, &receipt)
-                    && !job.automation_ignores(&candidate.1)
+                    && !job.output_ignored(&candidate.1)
                 {
                     candidates.entry(candidate).or_default().push(receipt);
                 }

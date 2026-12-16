@@ -18,6 +18,8 @@ use crate::{
         diagnostics::FileErrorStage,
         jobs::{Job, JobPhase, JobStatus},
         lyrics,
+        music_unit::is_lyric,
+        sources::FileScope,
     },
     infrastructure::filesystem::{
         activity::{GuardResult, try_guard},
@@ -45,6 +47,30 @@ impl std::fmt::Display for PreviewError {
     }
 }
 impl std::error::Error for PreviewError {}
+
+fn cleanup_ignore(job: &Job, root: Arc<std::path::PathBuf>) -> scan::IgnorePath {
+    let ignored = job.automation_ignore();
+    let unit = job.event_scope() == Some(FileScope::Unit);
+    Arc::new(move |path| {
+        if ignored(path) {
+            return true;
+        }
+        if !unit || !is_lyric(path) {
+            return false;
+        }
+        // A literal language-suffixed track can own the lyric instead. A
+        // shared lyric must also be protected from a partial selection.
+        let Ok((directory, name)) = open_parent(&root, path) else {
+            return true;
+        };
+        let prefix = &path[..path.len() - name.len()];
+        crate::infrastructure::filesystem::lyrics::owners(&directory, name).map_or(true, |owners| {
+            owners
+                .iter()
+                .any(|owner| ignored(&format!("{prefix}{owner}")))
+        })
+    })
+}
 
 impl Application {
     pub(super) async fn run_cleanup_scan(&self, job: &Job) -> Result<()> {
@@ -94,7 +120,11 @@ impl Application {
             directory: job.directory.clone(),
             options,
             protected_dirs,
-            ignores: Arc::new(job.automation_ignore()),
+            ignores: cleanup_ignore(job, self.root.clone()),
+            event_directories: job.event_scope().map(|scope| {
+                let ignored: scan::IgnorePath = Arc::new(job.automation_directory_ignore());
+                (scope, ignored)
+            }),
             busy_timeout: self.queue.file_busy_timeout,
             active_files: Some(self.queue.active_files.clone()),
             live_activity: Some((self.activity.clone(), job.id.clone())),

@@ -22,7 +22,7 @@ use super::{
     Application, queue,
     recovery::{self, RecoveryEvidence},
     root_key,
-    scan::{IgnorePath, LibraryMount},
+    scan::LibraryMount,
 };
 use crate::{
     application::{
@@ -274,7 +274,7 @@ impl Application {
         };
         let mut stopped = cancel_only.then(|| Rejected::new(CleanupReason::Interrupted, &path));
         let mut preflight = !checkpointed;
-        let ignores: IgnorePath = Arc::new(job.automation_ignore());
+        let ignores = super::cleanup_ignore(job, self.root.clone());
 
         loop {
             queue::check_cancelled()?;
@@ -339,7 +339,7 @@ impl Application {
             let _permit = self.queue.active_slot().await?;
             let operand = next_path.clone();
             let ignores = ignores.clone();
-            let worked = queue::spawn_publication(move || {
+            let worked = queue::spawn_publication(self.activity.recording(move || {
                 let next_path = operand;
                 ensure!(root_key(&root)? == root_binding, conflict(&next_path));
                 ensure!(
@@ -493,7 +493,7 @@ impl Application {
                     &parent.ancestors,
                 )?;
                 Ok::<_, anyhow::Error>(Transition::Prepared(Box::new(stage), alias))
-            })
+            }))
             .await?;
             drop(_permit);
 
@@ -663,20 +663,12 @@ impl Application {
                     !matches!(saved, Publish::Stale),
                     "cleanup inventory changed before publication"
                 );
-                let stamp = activity::entry_stamp(&self.root, &effect.path)?;
-                self.activity.record_entry(&effect.path, None, stamp);
-            } else {
-                if library_delete {
-                    if let Some(confirmed) = &journal.library_inventory {
-                        self.retire_library_audio(key, &effect.path, confirmed)
-                            .await?;
-                    }
-                    self.forget_stale_library_links(key, &effect.path).await?;
+            } else if library_delete {
+                if let Some(confirmed) = &journal.library_inventory {
+                    self.retire_library_audio(key, &effect.path, confirmed)
+                        .await?;
                 }
-                let present = activity::entry_stamp(&self.root, &effect.path)?;
-                if present.is_none() {
-                    self.activity.record_entry(&effect.path, None, None);
-                }
+                self.forget_stale_library_links(key, &effect.path).await?;
             }
             journal.applied += 1;
             journal.unapplied_alias = None;

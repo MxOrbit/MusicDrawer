@@ -32,7 +32,7 @@ pub struct EntryStamp {
 
 impl EntryStamp {
     #[allow(clippy::unnecessary_cast)] // Stat field widths differ by architecture.
-    pub(super) fn of(stat: &Stat) -> Self {
+    pub(crate) fn of(stat: &Stat) -> Self {
         Self {
             inode: DirectoryId {
                 device: stat.st_dev as u64,
@@ -49,11 +49,31 @@ impl EntryStamp {
         }
     }
 
-    fn same_after_move(&self, found: &Self) -> bool {
+    pub(crate) fn same_after_move(&self, found: &Self) -> bool {
         self == &Self {
             changed: self.changed,
             ..found.clone()
         }
+    }
+
+    pub(crate) fn directory(&self) -> bool {
+        FileType::from_raw_mode(self.mode as _) == FileType::Directory
+    }
+
+    pub(crate) fn same_directory(&self, other: &Self) -> bool {
+        self.directory()
+            && self
+                == &Self {
+                    links: self.links,
+                    size: self.size,
+                    modified: self.modified,
+                    changed: self.changed,
+                    ..other.clone()
+                }
+    }
+
+    pub(super) fn change_time(&self) -> (i64, i64) {
+        self.changed
     }
 }
 
@@ -71,6 +91,8 @@ pub fn entry_stamp(root: &Path, path: &str) -> Result<Option<EntryStamp>> {
 
 mod writes;
 pub(crate) use writes::{OwnChange, WriteEvidence};
+mod publications;
+pub(crate) use publications::{Publication, Publications, publishing};
 
 pub enum GuardResult {
     Ready(FileGuard),
@@ -87,6 +109,10 @@ pub struct FileGuard {
 }
 
 impl FileGuard {
+    pub(crate) fn stamp(&self) -> &EntryStamp {
+        &self.stamp
+    }
+
     pub fn file(&self) -> &File {
         &self.reader.file
     }

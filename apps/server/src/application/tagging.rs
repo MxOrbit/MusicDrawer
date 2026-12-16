@@ -132,7 +132,7 @@ impl Application {
             let activity = self.activity.clone();
             let outcome = track
                 .stage(Stage::Write, async {
-                    spawn_blocking(move || {
+                    spawn_blocking(self.activity.recording(move || {
                         let step = if published_only {
                             tagging::reconcile(&root, &intent)?
                         } else {
@@ -165,7 +165,7 @@ impl Application {
                             _ => None,
                         };
                         anyhow::Ok((step, replacement, evidence, intent))
-                    })
+                    }))
                     .await
                     .context("joining tag write")
                     .and_then(|r| r)

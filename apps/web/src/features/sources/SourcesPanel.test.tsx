@@ -10,6 +10,10 @@ import { defaultTaggingOptions } from '../tagging/options';
 import { SourcesPanel } from './SourcesPanel';
 
 const t = appI18n.t;
+const listenerStatus = (source: 'scan' | 'files', state: 'ready' | 'inactive' | 'issue') => t('fileEvents.listener.sourceStatus', {
+  source: t(source === 'scan' ? 'fileEvents.listener.scan' : 'fileEvents.title'),
+  status: t(`fileEvents.listener.${state}`),
+});
 const plan: AutomationPlan = {
   id: 'nightly', name: 'Nightly', enabled: true,
   steps: [{ id: 'scan', task: { kind: 'scan' }, mode: 'whole_directory' }],
@@ -98,6 +102,7 @@ it('saves a scan discovery trigger alongside a schedule and refreshes the folder
     } } },
   ], triggers: [timer] }] });
   const listener: ListenerView = { source_id: source.id, directory: source.config.directory, enabled: true,
+    scan_enabled: true, files_enabled: false,
     incident: null, current: null, backlog: 0, latest: null, visible_until: null };
   const { api, sourceRequests } = createFakeApi({ jobs: [], items: {}, sources: [source], listeners: [listener] });
   const listeners = vi.spyOn(api, 'listListeners').mockResolvedValueOnce([]);
@@ -125,7 +130,8 @@ it('saves a scan discovery trigger alongside a schedule and refreshes the folder
     timer, { id: expect.any(String), event: 'scan_added', enabled: true, overrides: [] },
   ]);
 
-  expect(await screen.findByText(t('sources.listener.ready'))).toBeVisible();
+  expect(await screen.findByText(listenerStatus('scan', 'ready'))).toBeVisible();
+  expect(screen.getByText(listenerStatus('files', 'inactive'))).toBeVisible();
   expect(listeners.mock.calls.length).toBeGreaterThanOrEqual(2);
   await user.click(screen.getByRole('link', { name: t('plans.edit') }));
   const reopened = within(await screen.findByRole('dialog'));
@@ -165,6 +171,7 @@ it('reports the pause source at all three levels and saves or removes a paused e
 
   await user.click(screen.getByRole('button', { name: t('folderAutomation.editTitle') }));
   const settings = within(await screen.findByRole('dialog'));
+  expect(settings.queryByLabelText(t('fileEvents.quiet.seconds'))).not.toBeInTheDocument();
   await user.click(settings.getByRole('switch', { name: t('folderAutomation.enable') }));
   await user.click(settings.getByRole('button', { name: t('folderAutomation.save') }));
   await screen.findByText(t('folderAutomation.saved'));
@@ -183,15 +190,16 @@ it('reports the pause source at all three levels and saves or removes a paused e
   expect(preview).not.toHaveBeenCalled();
 });
 
-it('shows listener health and batch links for each folder and refreshes listeners on removal', async () => {
+it('keeps scan discovery ready during a file listener incident and preserves batch links', async () => {
   const paused = makeSource({ directory: 'Paused', enabled: false }, 'paused-source');
   const failed = makeSource({ directory: 'Offline' }, 'offline-source');
   const current = { job: makeJob({ id: 'current-batch', status: 'running' }), scan_id: 'scan-1', input_count: 12, ended_at: null };
   const latest = { job: makeJob({ id: 'latest-batch', status: 'failed' }), scan_id: 'scan-2', input_count: 4, ended_at: 500 };
   const { api } = createFakeApi({ jobs: [], items: {}, sources: [paused, failed], listeners: [
-    { source_id: failed.id, directory: failed.config.directory, enabled: true, incident: { id: 'incident-1', message: 'Storage is offline' },
+    { source_id: failed.id, directory: failed.config.directory, enabled: true, scan_enabled: true, files_enabled: true,
+      incident: { id: 'incident-1', message: 'Filesystem notifications failed' },
       current: null, backlog: 0, latest, visible_until: null },
-    { source_id: paused.id, directory: paused.config.directory, enabled: false, incident: null,
+    { source_id: paused.id, directory: paused.config.directory, enabled: false, scan_enabled: false, files_enabled: false, incident: null,
       current, backlog: 2, latest: current, visible_until: null },
   ] });
   const listeners = vi.spyOn(api, 'listListeners');
@@ -199,14 +207,16 @@ it('shows listener health and batch links for each folder and refreshes listener
   render(<Providers api={api}><SourcesPanel onJobStarted={vi.fn()} /></Providers>);
 
   const pausedFolder = within((await screen.findByRole('heading', { name: '/Paused' })).closest('li')!);
-  expect(await pausedFolder.findByText(t('sources.listener.paused'))).toBeVisible();
+  expect(await pausedFolder.findByText(listenerStatus('scan', 'inactive'))).toBeVisible();
+  expect(pausedFolder.getByText(listenerStatus('files', 'inactive'))).toBeVisible();
   expect(pausedFolder.getByText(t('sources.listener.backlog', { count: 2 }))).toBeVisible();
   expect(pausedFolder.getByRole('link', { name: t('sources.listener.history') })).toHaveAttribute('href', '/automation/listeners/paused-source');
   expect(pausedFolder.getByRole('link', { name: t('sources.listener.currentBatch', { status: t('jobStatus.running') }) }))
     .toHaveAttribute('href', '/jobs/current-batch');
   const offlineFolder = within(screen.getByRole('heading', { name: '/Offline' }).closest('li')!);
-  expect(offlineFolder.getByText(t('sources.listener.incident'))).toBeVisible();
-  expect(offlineFolder.getByText('Storage is offline')).toBeVisible();
+  expect(offlineFolder.getByText(listenerStatus('scan', 'ready'))).toBeVisible();
+  expect(offlineFolder.getByText(listenerStatus('files', 'issue'))).toBeVisible();
+  expect(offlineFolder.getByText('Filesystem notifications failed')).toBeVisible();
   expect(offlineFolder.getByRole('link', { name: t('sources.listener.latestBatch', { status: t('jobStatus.failed') }) }))
     .toHaveAttribute('href', '/jobs/latest-batch');
 
@@ -216,6 +226,115 @@ it('shows listener health and batch links for each folder and refreshes listener
   await screen.findByText(t('folderAutomation.deleted'));
   expect(listeners.mock.calls.length).toBeGreaterThanOrEqual(2);
   expect(screen.queryByRole('heading', { name: '/Paused' })).not.toBeInTheDocument();
+});
+
+it('edits file match groups and reorders file triggers independently of the steps and other triggers', async () => {
+  const marker: PlanTrigger = { id: 'marker', enabled: true, files: {
+    groups: [{ events: ['created'], include: ['*.done'] }], scope: 'tree',
+  } };
+  const scan: PlanTrigger = { id: 'discover', enabled: true, event: 'scan_added' };
+  const source = makeSource({ plans: [{ ...plan, steps: [
+    ...plan.steps, { id: 'tag', task: { kind: 'rule', rule_id: tagRule.id, task_kind: 'tag' }, mode: 'incremental' },
+  ], triggers: [marker, plan.triggers![0]!, scan] }] });
+  const { api, sourceRequests } = createFakeApi({ jobs: [], items: {}, sources: [source], rules: [tagRule] });
+  const user = userEvent.setup();
+  render(<Providers api={api}><SourcesPanel onJobStarted={vi.fn()} /></Providers>);
+
+  await user.click(await screen.findByRole('link', { name: t('plans.edit') }));
+  const editor = within(await screen.findByRole('dialog'));
+  const toggle = (position: number) => editor.getByRole('button', { name: t('fileEvents.position', { position }) });
+  const first = within(toggle(1).closest('li')!);
+  expect(toggle(1)).toHaveAttribute('aria-expanded', 'false');
+  expect(first.getByText(t('fileEvents.scopeRisk'))).toBeVisible();
+
+  await user.click(editor.getByRole('button', { name: t('fileEvents.add') }));
+  const added = toggle(2).closest('li')!;
+  const card = within(added);
+  expect(toggle(2)).toHaveFocus();
+  expect(card.getByRole('switch', { name: t('fileEvents.includeUnmatched') })).toBeChecked();
+  await user.click(card.getByRole('button', { name: t('fileEvents.conditions.add') }));
+  const save = editor.getByRole('button', { name: t('plans.save') });
+  await user.click(toggle(2));
+  await user.click(save);
+  expect(sourceRequests).toHaveLength(0);
+  expect(toggle(2)).toHaveAttribute('aria-expanded', 'true');
+
+  const group = within(card.getByRole('group', { name: t('fileEvents.conditions.group', { position: 2 }) }));
+  expect(group.getByText(t('fileEvents.conditions.eventRequired'))).toBeVisible();
+  expect(group.getByText(t('fileEvents.conditions.typeRequired'))).toBeVisible();
+  const events = group.getByRole('combobox', { name: t('fileEvents.conditions.event') });
+  await user.type(events, t('fileEvents.kind.modified'));
+  await user.keyboard('{ArrowDown}{Enter}{Escape}');
+  expect(group.queryByText(t('fileEvents.conditions.eventRequired'))).not.toBeInTheDocument();
+  fireEvent.change(group.getByRole('textbox', { name: t('fileEvents.conditions.include') }), { target: { value: 'cover.jpg\n*.png' } });
+  fireEvent.change(group.getByRole('textbox', { name: t('fileEvents.conditions.location') }), { target: { value: 'Downloads/**' } });
+  fireEvent.change(card.getByRole('textbox', { name: t('fileEvents.conditions.exclude') }), { target: { value: 'Temp/**' } });
+  await user.click(card.getByRole('radio', { name: t('fileEvents.scope.folder') }));
+  await user.click(card.getByRole('switch', { name: t('fileEvents.includeUnmatched') }));
+  await user.selectOptions(card.getByRole('combobox', {
+    name: t('plans.overrideLabel', { position: 2, task: t('jobKind.tag') }),
+  }), 'imported');
+  expect(card.queryByRole('button', { name: t('sources.runNow') })).not.toBeInTheDocument();
+
+  card.getByRole('button', { name: t('fileEvents.moveUp', { position: 2 }) }).focus();
+  await user.keyboard('{Enter}');
+  expect(toggle(1).closest('li')).toBe(added);
+  const down = card.getByRole('button', { name: t('fileEvents.moveDown', { position: 1 }) });
+  expect(down).toHaveFocus();
+  await user.keyboard('{Enter}');
+  expect(toggle(2).closest('li')).toBe(added);
+  const dataTransfer = { setData: vi.fn(), effectAllowed: 'none', dropEffect: 'none' };
+  fireEvent.dragStart(editor.getByRole('img', { name: t('plans.dragStep', { position: 1 }) }), { dataTransfer });
+  fireEvent.drop(added, { dataTransfer });
+  expect(toggle(2).closest('li')).toBe(added);
+  fireEvent.dragEnd(editor.getByRole('img', { name: t('plans.dragStep', { position: 1 }) }), { dataTransfer });
+  fireEvent.dragStart(card.getByRole('img', { name: t('fileEvents.drag', { position: 2 }) }), { dataTransfer });
+  fireEvent.drop(toggle(1).closest('li')!, { dataTransfer });
+  expect(toggle(1).closest('li')).toBe(added);
+
+  await user.click(save);
+  await screen.findByText(t('plans.saved'));
+  const config = sourceRequests[0]?.config?.plans?.[0];
+  expect(config?.steps.map(({ id }) => id)).toEqual(['scan', 'tag']);
+  expect(config?.triggers).toMatchObject([
+    {
+      files: { groups: [
+        { events: ['created', 'moved'], categories: ['music'], include: [], paths: [] },
+        { events: ['modified'], categories: [], include: ['cover.jpg', '*.png'], paths: ['Downloads/**'] },
+      ], exclude: ['Temp/**'], scope: 'folder', include_unmatched: false },
+      overrides: [{ step_id: 'tag', mode: 'imported' }],
+    },
+    plan.triggers![0]!,
+    scan,
+    marker,
+  ]);
+});
+
+it('shows quiet settings for a configured paused file trigger and saves them independently of write grace', async () => {
+  const source = makeSource({ grace_seconds: 42, plans: [{
+    ...plan, enabled: false, triggers: [{ id: 'files', enabled: false, files: { groups: [{ events: ['created'], categories: ['music'] }] } }],
+  }] });
+  const { api, sourceRequests } = createFakeApi({ jobs: [], items: {}, sources: [source] });
+  const user = userEvent.setup();
+  render(<Providers api={api}><SourcesPanel onJobStarted={vi.fn()} /></Providers>);
+
+  await user.click(await screen.findByRole('button', { name: t('folderAutomation.editTitle') }));
+  const settings = within(await screen.findByRole('dialog'));
+  const seconds = settings.getByLabelText(t('fileEvents.quiet.seconds'));
+  const mode = settings.getByRole('combobox', { name: t('fileEvents.quiet.modeLabel') });
+  const ignored = settings.getByRole('switch', { name: t('fileEvents.quiet.includeIgnored') });
+  expect(seconds).toHaveValue('10');
+  expect(mode).toHaveValue('source');
+  expect(ignored).not.toBeChecked();
+  await user.clear(seconds);
+  await user.type(seconds, '0');
+  await user.selectOptions(mode, 'scope');
+  await user.click(ignored);
+  await user.click(settings.getByRole('button', { name: t('folderAutomation.save') }));
+  await screen.findByText(t('folderAutomation.saved'));
+  expect(sourceRequests[0]?.config).toMatchObject({
+    grace_seconds: 42, quiet: { seconds: 0, mode: 'scope', include_ignored: true }, plans: source.config.plans,
+  });
 });
 
 it('reorders steps with both controls and drag while keeping overrides on the same step', async () => {

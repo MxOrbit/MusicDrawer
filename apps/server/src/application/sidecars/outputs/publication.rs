@@ -63,12 +63,12 @@ impl Application {
         };
         let activity = self.activity.clone();
         let root = self.root.clone();
-        let ignored = job.automation_ignore();
-        let (mut work, result) = spawn_publication(move || {
+        let ignored = job.output_ignore();
+        let (mut work, result) = spawn_publication(self.activity.recording(move || {
             let mut work = work;
             let step = work.advance_protected(&root, &activity, guard, prior, ignored);
             (work, step)
-        })
+        }))
         .await?;
         let step = match result {
             Ok(step) => step,

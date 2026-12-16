@@ -4,14 +4,18 @@ use anyhow::{Context, Result, ensure};
 
 use super::super::{
     Pool, Store, enum_value,
-    listeners::clear_paused_listener_incident,
+    listeners::{clear_paused_listener_incident, insert_listener_batch},
     task_rules::{RuleConflict, check_rule_directories, lock_task_rule, task_rule_kind_name},
 };
-use crate::domain::{
-    jobs::{Job, JobKind, WorkflowStep},
-    sources::{
-        JobOrigin, PlanResult, PlanStep, PlanTrigger, Source, SourceConfig, StepTask, Trigger,
+use crate::{
+    domain::{
+        jobs::{Job, JobKind, JobStatus, TagSelection, WorkflowStep},
+        sources::{
+            JobOrigin, PlanResult, PlanStep, PlanTrigger, Source, SourceConfig, StepMode, StepTask,
+            Trigger, contains_path,
+        },
     },
+    infrastructure::discovery::valid_segment,
 };
 
 // Root, source, then rule rows in ID order. Rule writers never take a root
@@ -136,6 +140,7 @@ fn affects_run(old: &SourceConfig, new: &SourceConfig, plan_id: &str, trigger_id
     if old.enabled != new.enabled
         || old.grace_seconds != new.grace_seconds
         || old.ignore != new.ignore
+        || (trigger.files.is_some() && old.quiet != new.quiet)
     {
         return true;
     }
@@ -281,6 +286,9 @@ pub(super) fn resolved_rules<'a, 'config>(
                 && step_origin.plan_id == origin.plan_id
                 && step_origin.trigger_id == origin.trigger_id
                 && step_origin.trigger == origin.trigger
+                && step_origin.file_event == origin.file_event
+                && step_origin.event_paths == origin.event_paths
+                && step_origin.event_identities == origin.event_identities
                 && step_origin.mode == trigger.mode(config)
                 && step_origin.mode.applicable(config.task.kind()),
             "automation step does not match its plan"
@@ -312,6 +320,56 @@ pub(super) fn resolved_rules<'a, 'config>(
     }
     ensure!(configs.next().is_none(), "incomplete automation run");
     Ok(rules)
+}
+
+fn file_input_count(
+    config: &SourceConfig,
+    trigger: &PlanTrigger,
+    origin: &JobOrigin,
+    run: &Job,
+    steps: &[WorkflowStep],
+) -> Result<i64> {
+    let filter = trigger.files.as_ref().context("missing file trigger")?;
+    let event = origin.file_event.as_ref().context("missing file event")?;
+    ensure!(
+        event.count > 0
+            && event.first_at <= event.last_at
+            && &event.filter == filter
+            && event.scope == filter.scope
+            && event.quiet == config.quiet
+            && origin.ignore == config.ignore
+            && origin.grace_seconds == config.grace_seconds
+            && origin.event_paths.iter().all(|path| {
+                contains_path(&config.directory, path)
+                    && (path.is_empty() || path.split('/').all(valid_segment))
+            })
+            && run.status == JobStatus::Queued,
+        "listener run does not match its file event"
+    );
+    let mut scanned = false;
+    for step in steps {
+        let job = &step.job;
+        let step_origin = job
+            .origin
+            .as_ref()
+            .context("missing listener step origin")?;
+        ensure!(
+            job.status == JobStatus::Queued
+                && step_origin.ignore == origin.ignore
+                && step_origin.excluded_directories == origin.excluded_directories
+                && step_origin.grace_seconds == origin.grace_seconds,
+            "listener step does not match its file event"
+        );
+        if scanned && job.kind == JobKind::Tag && step_origin.mode == StepMode::Imported {
+            ensure!(
+                step.files.is_none()
+                    && matches!(&job.selection, Some(TagSelection::Paths { paths }) if paths.is_empty()),
+                "an imported listener step after a scan must start with an empty selection"
+            );
+        }
+        scanned |= job.kind == JobKind::Scan;
+    }
+    Ok(i64::try_from(event.count)?)
 }
 
 impl Store {
@@ -409,8 +467,10 @@ impl Store {
         let origin = plan_run_origin(run, steps)?;
         ensure!(
             origin.source_id == source.id
-                && matches!(origin.trigger, Trigger::Manual | Trigger::Schedule)
-                && (origin.trigger == Trigger::Schedule) == tick.is_some(),
+                && origin.trigger != Trigger::ScanAdded
+                && (origin.trigger == Trigger::Schedule) == tick.is_some()
+                && (origin.trigger == Trigger::Filesystem) == origin.file_event.is_some()
+                && (origin.trigger == Trigger::Filesystem || origin.event_paths.is_empty()),
             "automation run origin does not match its submission"
         );
         with_inventory_write!(&self.pool, tx, pg, &source.root_key, {
@@ -428,8 +488,13 @@ impl Store {
                     .find(|trigger| {
                         trigger.enabled
                             && trigger.id == origin.trigger_id
-                            && trigger.schedule.is_some()
                             && trigger.event.is_none()
+                            && match origin.trigger {
+                                Trigger::Filesystem => {
+                                    trigger.files.is_some() && trigger.schedule.is_none()
+                                }
+                                _ => trigger.schedule.is_some() && trigger.files.is_none(),
+                            }
                     })
                     .map(|trigger| (plan, trigger))
             }) else {
@@ -443,6 +508,17 @@ impl Store {
                         .all(|step| step.job.directory == config.directory),
                 "automation job directory does not match its source"
             );
+            let file_count = if origin.trigger == Trigger::Filesystem {
+                ensure!(
+                    origin.plan_name == plan.name
+                        && origin.schedule.is_none()
+                        && origin.tick.is_none(),
+                    "listener run does not match its plan"
+                );
+                Some(file_input_count(&config, trigger, origin, run, steps)?)
+            } else {
+                None
+            };
             if let Some(due) = tick {
                 let tick = sqlx::query(
                     "INSERT INTO source_trigger_ticks (source_id, plan_id, trigger_id, due)
@@ -461,10 +537,29 @@ impl Store {
                     return Ok(false);
                 }
             }
-            let versions = resolved_rules(plan.steps.iter(), trigger, origin, steps)?;
+            let versions = if file_count.is_some() {
+                resolved_rules(plan.listener_steps(), trigger, origin, steps)?
+            } else {
+                resolved_rules(plan.steps.iter(), trigger, origin, steps)?
+            };
             ensure!(lock_rule_versions!(&mut *tx, pg, versions), RuleConflict);
             lock_queue!(&mut *tx);
             write_plan!(&mut *tx, pg, source.root_key.as_str(), run, steps);
+            if let Some(count) = file_count {
+                // The placeholder has a complete (empty) set of bindings. A
+                // preceding scan may append verified bindings while it is queued.
+                sqlx::query(
+                    "UPDATE jobs SET inputs_sealed = TRUE
+                     WHERE selection IS NOT NULL AND selected_count = 0 AND kind = 'tag'
+                       AND id IN (
+                           SELECT job_id FROM source_runs WHERE run_id = $1 AND mode = 'imported'
+                       )",
+                )
+                .bind(&run.id)
+                .execute(&mut *tx)
+                .await?;
+                insert_listener_batch!(&mut *tx, &run.id, &source.id, None::<&str>, count);
+            }
             tx.commit().await?;
             Ok(true)
         })

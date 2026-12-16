@@ -29,6 +29,7 @@ use crate::{
         },
         jobs::{ItemStatus, Job, JobItem, JobPhase},
         media::Media,
+        sources::FileScope,
     },
     infrastructure::{
         audio::is_music,
@@ -551,6 +552,13 @@ impl Application {
                 .unwrap_or_default(),
             ignores: Arc::new(job.automation_ignore()),
         };
+        let event = job.event_roots();
+        let candidates = candidates.or(match &event {
+            // Keep the normal root availability checks for whole-source scans.
+            Some((FileScope::Source, roots)) if !roots.is_empty() => None,
+            Some((_, roots)) => Some(roots.as_slice()),
+            None => None,
+        });
         scan.run(candidates).boxed().await
     }
 
@@ -634,12 +642,14 @@ impl Scan<'_> {
         let targeted = candidates.is_some();
         let walk_candidates = candidates.map(<[String]>::to_vec);
         let ignores = self.ignores.clone();
+        let ignore_directory = self.job.automation_directory_ignore();
         let root = self.root.clone();
         let walker = spawn_blocking(move || {
             root.walk(
                 &directory,
                 walk_candidates.as_deref(),
                 |path| ignores(path),
+                ignore_directory,
                 |event| tx.blocking_send(event).is_ok(),
                 || !tx.is_closed(),
             );
@@ -721,8 +731,11 @@ impl Scan<'_> {
             .set_progress(&self.job.id, JobPhase::Finalizing, None, None);
         self.sweep(&coverage, targeted).boxed().await?;
         let scopes = candidates.unwrap_or(std::slice::from_ref(&self.job.directory));
+        let ignored_directory = self.job.automation_directory_ignore();
         for scope in scopes {
-            if in_scope(&self.job.directory, scope) && !(self.ignores)(scope) {
+            if in_scope(&self.job.directory, scope)
+                && (!(self.ignores)(scope) || !ignored_directory(scope))
+            {
                 self.app
                     .revalidate_managed_links(self.key, scope, self.ignores.as_ref(), false)
                     .boxed()

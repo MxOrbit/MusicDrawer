@@ -6119,6 +6119,50 @@
           "replaced"
         ]
       },
+      "FileCategory": {
+        "type": "string",
+        "enum": [
+          "music",
+          "track_attachment",
+          "album_image",
+          "album_attachment",
+          "directory",
+          "all_files"
+        ]
+      },
+      "FileCondition": {
+        "type": "object",
+        "required": [
+          "events"
+        ],
+        "properties": {
+          "categories": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileCategory"
+            }
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileEventKind"
+            }
+          },
+          "include": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "FileError": {
         "type": "object",
         "required": [
@@ -6149,6 +6193,65 @@
           "delete",
           "run"
         ]
+      },
+      "FileEventKind": {
+        "type": "string",
+        "enum": [
+          "created",
+          "modified",
+          "moved",
+          "deleted"
+        ]
+      },
+      "FileEventRecord": {
+        "type": "object",
+        "description": "A representative match and the effective settings at submission time.",
+        "required": [
+          "kind",
+          "path",
+          "first_at",
+          "last_at",
+          "count",
+          "scope",
+          "filter",
+          "quiet"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "filter": {
+            "$ref": "#/components/schemas/FileTrigger"
+          },
+          "first_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "from": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/FileEventKind"
+          },
+          "last_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "path": {
+            "type": "string"
+          },
+          "quiet": {
+            "$ref": "#/components/schemas/QuietSettings"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/FileScope"
+          }
+        }
       },
       "FileRecord": {
         "type": "object",
@@ -6290,6 +6393,42 @@
             ]
           }
         }
+      },
+      "FileScope": {
+        "type": "string",
+        "enum": [
+          "unit",
+          "folder",
+          "tree",
+          "source"
+        ]
+      },
+      "FileTrigger": {
+        "type": "object",
+        "required": [
+          "groups"
+        ],
+        "properties": {
+          "exclude": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileCondition"
+            }
+          },
+          "include_unmatched": {
+            "type": "boolean"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/FileScope"
+          }
+        },
+        "additionalProperties": false
       },
       "FileWaiting": {
         "type": "object",
@@ -6647,11 +6786,27 @@
           "grace_seconds"
         ],
         "properties": {
+          "event_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "excluded_directories": {
             "type": "array",
             "items": {
               "type": "string"
             }
+          },
+          "file_event": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/FileEventRecord"
+              }
+            ]
           },
           "grace_seconds": {
             "type": "integer",
@@ -7239,7 +7394,10 @@
             "$ref": "#/components/schemas/Job"
           },
           "scan_id": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -7264,6 +7422,8 @@
           "source_id",
           "directory",
           "enabled",
+          "scan_enabled",
+          "files_enabled",
           "incident",
           "current",
           "backlog",
@@ -7291,6 +7451,9 @@
           "enabled": {
             "type": "boolean"
           },
+          "files_enabled": {
+            "type": "boolean"
+          },
           "incident": {
             "oneOf": [
               {
@@ -7310,6 +7473,9 @@
                 "$ref": "#/components/schemas/ListenerBatch"
               }
             ]
+          },
+          "scan_enabled": {
+            "type": "boolean"
           },
           "source_id": {
             "type": "string"
@@ -7571,6 +7737,16 @@
               },
               {
                 "$ref": "#/components/schemas/ScanEvent"
+              }
+            ]
+          },
+          "files": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/FileTrigger"
               }
             ]
           },
@@ -7899,6 +8075,38 @@
             "format": "int64"
           }
         }
+      },
+      "QuietMode": {
+        "type": "string",
+        "enum": [
+          "source",
+          "folder",
+          "scope"
+        ]
+      },
+      "QuietSettings": {
+        "type": "object",
+        "properties": {
+          "include_ignored": {
+            "type": "boolean",
+            "default": false
+          },
+          "mode": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/QuietMode"
+              }
+            ],
+            "default": "source"
+          },
+          "seconds": {
+            "type": "integer",
+            "format": "int32",
+            "default": 10,
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "RecordsRequest": {
         "type": "object",
@@ -8743,6 +8951,9 @@
             "items": {
               "$ref": "#/components/schemas/AutomationPlan"
             }
+          },
+          "quiet": {
+            "$ref": "#/components/schemas/QuietSettings"
           }
         },
         "additionalProperties": false
@@ -9158,7 +9369,8 @@
         "enum": [
           "manual",
           "schedule",
-          "scan_added"
+          "scan_added",
+          "filesystem"
         ]
       },
       "UnitSelection": {

@@ -80,7 +80,7 @@ pub(super) async fn prepare(
     if let Some(path) = intent
         .affected_paths()
         .iter()
-        .find(|path| journal.job.automation_ignores(path))
+        .find(|path| journal.job.output_ignored(path))
     {
         return Ok(State::Finished(Outcome::Protected(excluded_archive_issue(
             path,
@@ -280,7 +280,7 @@ async fn apply_move(
     let unit = unit.clone();
     let mut checkpoint = work.clone();
     let activity = app.activity.clone();
-    let (result, intent, previous) = spawn_publication(move || {
+    let (result, intent, previous) = spawn_publication(app.activity.recording(move || {
         let mut latest = movement.intent.clone();
         let mut intent = latest.clone();
         let unpublished = intent.unpublished(&root)?;
@@ -333,7 +333,7 @@ async fn apply_move(
             activity.record_own(&root, evidence);
         }
         Ok((Some(item), latest, previous))
-    })
+    }))
     .await?
     .map_err(|error| {
         if check_cancelled().is_err() {

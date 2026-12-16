@@ -228,7 +228,7 @@ pub(in crate::application::albums) async fn before_placement(
         .map(|(path, _)| path.clone())
         .collect();
     if !paths.is_empty() && source != standard {
-        let ignored = job.automation_ignore();
+        let ignored = job.output_ignore();
         if let Some(path) = work.plan.winner.paths().find(|path| ignored(path)) {
             return Ok(Some(excluded_archive_issue(path)));
         }
@@ -540,7 +540,7 @@ async fn advance(
                 let standard = work.standard.clone();
                 app.check_pending_retargets(&scopes).await?;
                 app.check_commit_grace(job, path, false).await?;
-                let ignored = job.automation_ignore();
+                let ignored = job.output_ignore();
                 let excluded = scopes.iter().find(|path| ignored(path));
                 let protection = if let Some(excluded) = excluded {
                     Some(excluded_archive_issue(excluded))

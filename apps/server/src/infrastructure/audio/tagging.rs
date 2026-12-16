@@ -1469,6 +1469,7 @@ fn advance_mode(
                     }
                     anyhow::bail!("music file changed before exchange");
                 }
+                let publication = activity::publishing(&intent.path);
                 if let Err(error) = exchange(&dir, &temp_name, name) {
                     if error == Errno::BUSY || would_block(error) {
                         return Err(TagBusy::Locked.into());
@@ -1514,6 +1515,16 @@ fn advance_mode(
                     );
                 }
                 current_parent()?;
+                if let Ok(stat) = fs::fstat(&staged)
+                    && _replacement_guard
+                        .stamp()
+                        .same_after_move(&activity::EntryStamp::of(&stat))
+                {
+                    publication.confirm(
+                        Some(guard.stamp().clone()),
+                        Some(activity::EntryStamp::of(&stat)),
+                    );
+                }
                 unlink_checked(&dir, &temp_name, &source_id)?;
                 finished(replacement)
             }

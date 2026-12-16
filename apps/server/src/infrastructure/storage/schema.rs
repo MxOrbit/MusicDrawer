@@ -96,7 +96,7 @@ where
         CREATE TABLE IF NOT EXISTS listener_batches (
             run_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
             source_id TEXT NOT NULL,
-            scan_id TEXT NOT NULL,
+            scan_id TEXT,
             input_count BIGINT NOT NULL CHECK (input_count > 0),
             ordinal BIGINT NOT NULL
         );

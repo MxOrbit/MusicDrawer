@@ -1436,12 +1436,37 @@ export interface components {
         };
         /** @enum {string} */
         FileAvailability: "available" | "unreadable" | "removed" | "replaced";
+        /** @enum {string} */
+        FileCategory: "music" | "track_attachment" | "album_image" | "album_attachment" | "directory" | "all_files";
+        FileCondition: {
+            categories?: components["schemas"]["FileCategory"][];
+            events: components["schemas"]["FileEventKind"][];
+            include?: string[];
+            paths?: string[];
+        };
         FileError: {
             message: string;
             stage: components["schemas"]["FileErrorStage"];
         };
         /** @enum {string} */
         FileErrorStage: "discover" | "read" | "plan" | "move" | "link" | "copy" | "write" | "verify" | "fingerprint" | "delete" | "run";
+        /** @enum {string} */
+        FileEventKind: "created" | "modified" | "moved" | "deleted";
+        /** @description A representative match and the effective settings at submission time. */
+        FileEventRecord: {
+            /** Format: int64 */
+            count: number;
+            filter: components["schemas"]["FileTrigger"];
+            /** Format: int64 */
+            first_at: number;
+            from?: string | null;
+            kind: components["schemas"]["FileEventKind"];
+            /** Format: int64 */
+            last_at: number;
+            path: string;
+            quiet: components["schemas"]["QuietSettings"];
+            scope: components["schemas"]["FileScope"];
+        };
         FileRecord: {
             availability: components["schemas"]["FileAvailability"];
             id: string;
@@ -1468,6 +1493,14 @@ export interface components {
             change: components["schemas"]["InventoryChange"];
             file: null | components["schemas"]["FileRecord"];
             replaced_file_id?: string | null;
+        };
+        /** @enum {string} */
+        FileScope: "unit" | "folder" | "tree" | "source";
+        FileTrigger: {
+            exclude?: string[];
+            groups: components["schemas"]["FileCondition"][];
+            include_unmatched?: boolean;
+            scope?: components["schemas"]["FileScope"];
         };
         FileWaiting: {
             /** Format: int64 */
@@ -1550,7 +1583,9 @@ export interface components {
         /** @enum {string} */
         JobKind: "scan" | "cleanup_scan" | "library_delete" | "find_duplicates" | "tag" | "refine" | "archive_music" | "workflow";
         JobOrigin: {
+            event_paths?: string[];
             excluded_directories: string[];
+            file_event?: null | components["schemas"]["FileEventRecord"];
             /** Format: int32 */
             grace_seconds: number;
             ignore: string[];
@@ -1707,7 +1742,7 @@ export interface components {
             /** Format: int64 */
             input_count: number;
             job: components["schemas"]["Job"];
-            scan_id: string;
+            scan_id: string | null;
         };
         ListenerIncident: {
             id: string;
@@ -1719,8 +1754,10 @@ export interface components {
             current: null | components["schemas"]["ListenerBatch"];
             directory: string;
             enabled: boolean;
+            files_enabled: boolean;
             incident: null | components["schemas"]["ListenerIncident"];
             latest: null | components["schemas"]["ListenerBatch"];
+            scan_enabled: boolean;
             source_id: string;
             /** Format: int64 */
             visible_until: number | null;
@@ -1784,6 +1821,7 @@ export interface components {
         PlanTrigger: {
             enabled?: boolean;
             event?: null | components["schemas"]["ScanEvent"];
+            files?: null | components["schemas"]["FileTrigger"];
             id: string;
             overrides?: components["schemas"]["ModeOverride"][];
             schedule?: null | components["schemas"]["Schedule"];
@@ -1887,6 +1925,19 @@ export interface components {
             ordinal: number;
             /** Format: int64 */
             total: number;
+        };
+        /** @enum {string} */
+        QuietMode: "source" | "folder" | "scope";
+        QuietSettings: {
+            /** @default false */
+            include_ignored: boolean;
+            /** @default source */
+            mode: components["schemas"]["QuietMode"];
+            /**
+             * Format: int32
+             * @default 10
+             */
+            seconds: number;
         };
         RecordsRequest: {
             ids: string[];
@@ -2098,6 +2149,7 @@ export interface components {
             grace_seconds?: number;
             ignore?: string[];
             plans?: components["schemas"]["AutomationPlan"][];
+            quiet?: components["schemas"]["QuietSettings"];
         };
         SourceLookup: {
             catalog: components["schemas"]["Catalog"];
@@ -2234,7 +2286,7 @@ export interface components {
             unit_selection?: components["schemas"]["UnitSelection"];
         };
         /** @enum {string} */
-        Trigger: "manual" | "schedule" | "scan_added";
+        Trigger: "manual" | "schedule" | "scan_added" | "filesystem";
         UnitSelection: {
             directory?: string | null;
             disposition?: components["schemas"]["LoserDisposition"];

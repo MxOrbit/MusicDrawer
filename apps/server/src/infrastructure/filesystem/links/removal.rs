@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use super::super::activity::{EntryStamp, publishing};
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{self, Access, AtFlags, Mode, RenameFlags};
 use rustix::io::Errno;
@@ -293,7 +294,8 @@ impl RemovalRun<'_> {
     fn quarantine(&self, stage: &PinnedDirectory, proof: &Stage) -> Result<RemovalStep> {
         let expected = &self.removal.receipt.link;
         let mut slot = observe(stage, SLOT)?;
-        let _pin = if slot == Entry::Absent {
+        let publication = publishing(self.removal.link_path());
+        let pin = if slot == Entry::Absent {
             if let Some(result) = self.check_alias()? {
                 return self.finish(stage, proof, result);
             }
@@ -326,6 +328,11 @@ impl RemovalRun<'_> {
             unreachable!("matched a symlink")
         };
         self.check_stage(proof)?;
+        if let Some(pin) = pin.as_ref()
+            && let Ok(entry) = fs::fstat(pin)
+        {
+            publication.confirm(Some(EntryStamp::of(&entry)), None);
+        }
         sync_staging(stage, self.directory, &self.temp, self.parent)?;
         Ok(self.removal.checkpoint(Stage {
             quarantined: Some(link),

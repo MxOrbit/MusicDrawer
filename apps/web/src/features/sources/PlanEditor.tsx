@@ -12,8 +12,11 @@ import { RuleEditor } from '../rules/RuleEditor';
 import { isRuleNameValid, newRuleForm } from '../rules/form';
 import { ruleError, useRules } from '../rules/queries';
 import { AffectedRunsNotice, type AutomationNotice } from './AffectedRunsNotice';
-import { clearUnusedTargetExtras, hasPlanDraftChanges, moveStep, newScanAddedTrigger, newScheduleTrigger, newStep, pauseReason, planConfig, planDraft, stepConfig, stepKinds,
+import { validFileTrigger } from './fileEventForm';
+import { clearUnusedTargetExtras, hasPlanDraftChanges, moveFileTrigger, moveItem, newFileTrigger, newScanAddedTrigger, newScheduleTrigger, newStep,
+  pauseReason, planConfig, planDraft, stepConfig, stepKinds,
   withoutStep, type StepDraft, type TriggerDraft } from './form';
+import { PlanFileTriggerCard } from './PlanFileTriggerCard';
 import { PlanScanAddedCard } from './PlanScanAddedCard';
 import { PlanScheduleCard } from './PlanScheduleCard';
 import { PlanStepCard } from './PlanStepCard';
@@ -42,13 +45,17 @@ export function PlanEditor({ source, currentSource, original, focusStepId, focus
   const [saved] = useState(() => planDraft(original));
   const [draft, setDraft] = useState(saved);
   const [expanded, setExpanded] = useState(() => new Set(focusStepId ? [focusStepId] : []));
-  const [dragId, setDragId] = useState<string | null>(null);
+  const [expandedFiles, setExpandedFiles] = useState(new Set<string>());
+  const [stepDragId, setStepDragId] = useState<string | null>(null);
+  const [fileDragId, setFileDragId] = useState<string | null>(null);
+  const [fileFocus, setFileFocus] = useState<{ id: string; request: number } | null>(null);
   const [attempted, setAttempted] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [ruleDialog, setRuleDialog] = useState<RuleDialog | null>(null);
   const [notice, setNotice] = useState<AutomationNotice | null>(null);
   const ruleDialogTrigger = useRef<HTMLButtonElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
+  const addFileButton = useRef<HTMLButtonElement>(null);
 
   const rules = useRules();
   const catalogs = useCatalogs();
@@ -80,6 +87,8 @@ export function PlanEditor({ source, currentSource, original, focusStepId, focus
   const dirty = hasPlanDraftChanges(draft, saved);
   const hasSchedule = draft.triggers.some(({ kind }) => kind === 'schedule');
   const hasScanEvent = draft.triggers.some(({ kind }) => kind === 'scan_added');
+  const fileTriggers = draft.triggers.filter((trigger) => trigger.kind === 'files');
+  const otherTriggers = draft.triggers.filter((trigger) => trigger.kind !== 'files');
   const triggerPositions = { schedule: 0, scan_added: 0 };
   const canRunSavedPlan = original !== undefined && sourceCurrent && !dirty && !ruleDialog;
   const directory = source.config.directory;
@@ -115,6 +124,11 @@ export function PlanEditor({ source, currentSource, original, focusStepId, focus
         const invalid = draft.steps.filter((step) => !stepConfig(step, draft.triggers, catalogs.data, directory));
         return new Set([...current, ...invalid.map(({ id }) => id)]);
       });
+      const invalidFiles = fileTriggers.filter(({ files }) => !validFileTrigger(files));
+      if (invalidFiles.length > 0) {
+        setExpandedFiles((current) => new Set([...current, ...invalidFiles.map(({ id }) => id)]));
+        focusFileTrigger(invalidFiles[0]!.id);
+      }
       return;
     }
     let plans: AutomationPlan[];
@@ -132,9 +146,18 @@ export function PlanEditor({ source, currentSource, original, focusStepId, focus
     }));
   }
 
-  function reorder(id: string, to: number) {
+  function reorderStep(id: string, to: number) {
     if (busy) return;
-    setDraft((current) => ({ ...current, steps: moveStep(current.steps, current.steps.findIndex((step) => step.id === id), to) }));
+    setDraft((current) => ({ ...current, steps: moveItem(current.steps, current.steps.findIndex((step) => step.id === id), to) }));
+  }
+
+  function reorderFileTrigger(id: string, to: number) {
+    if (busy) return;
+    setDraft((current) => ({ ...current, triggers: moveFileTrigger(current.triggers, id, to) }));
+  }
+
+  function focusFileTrigger(id: string) {
+    setFileFocus((current) => ({ id, request: (current?.request ?? 0) + 1 }));
   }
 
   function editTrigger(next: TriggerDraft) {
@@ -148,6 +171,10 @@ export function PlanEditor({ source, currentSource, original, focusStepId, focus
       if (trigger.kind === 'scan_added' && current.triggers.some(({ kind }) => kind === 'scan_added')) return current;
       return { ...current, triggers: [...current.triggers, trigger] };
     });
+    if (trigger.kind === 'files') {
+      setExpandedFiles((current) => new Set(current).add(trigger.id));
+      focusFileTrigger(trigger.id);
+    }
   }
 
   function removeTrigger(id: string) {
@@ -212,7 +239,7 @@ export function PlanEditor({ source, currentSource, original, focusStepId, focus
                     {draft.steps.map((step, index) => (
                       <PlanStepCard key={step.id} step={step} triggers={draft.triggers} index={index} total={draft.steps.length} directory={directory}
                         catalogs={catalogs.data} rules={rules.data} expanded={expanded.has(step.id)} focused={focusStepId === step.id}
-                        focusKey={focusKey} dragId={dragId} onDrag={setDragId} showErrors={attempted} onChange={editStep} onMove={reorder}
+                        focusKey={focusKey} dragId={stepDragId} onDrag={setStepDragId} showErrors={attempted} onChange={editStep} onMove={reorderStep}
                         onToggle={() => setExpanded((current) => {
                           const next = new Set(current);
                           if (next.has(step.id)) next.delete(step.id);
@@ -238,8 +265,8 @@ export function PlanEditor({ source, currentSource, original, focusStepId, focus
                     </Group>
                   </Group>
                   {draft.triggers.length === 0 ? <Text size="sm" c="var(--md-ink-muted)">{t('plans.noTriggers')}</Text> : null}
-                  <ul className={classes.editList} role="list">
-                    {draft.triggers.map((trigger) => {
+                  {otherTriggers.length > 0 ? <ul className={classes.editList} role="list">
+                    {otherTriggers.map((trigger) => {
                       const position = ++triggerPositions[trigger.kind];
                       const reason = pauseReason(folderEnabled, draft.enabled, trigger.enabled);
                       const onRemove = () => removeTrigger(trigger.id);
@@ -253,7 +280,39 @@ export function PlanEditor({ source, currentSource, original, focusStepId, focus
                         showErrors={attempted} onChange={editTrigger} onRemove={onRemove}
                         onRun={() => { if (!busy && !deleting && canRunSavedPlan && !reason) run.mutate(trigger.id); }} />;
                     })}
-                  </ul>
+                  </ul> : null}
+                  <section aria-labelledby="plan-file-triggers-heading" className={classes.fileTriggers}>
+                    <Stack gap="xs">
+                      <Group justify="space-between">
+                        <Title order={4} size="h6" id="plan-file-triggers-heading">{t('fileEvents.title')}</Title>
+                        <Button ref={addFileButton} variant="light" size="compact-sm" leftSection={<IconPlus size={15} />}
+                          className={classes.wrapButton} onClick={() => addTrigger(newFileTrigger())}>{t('fileEvents.add')}</Button>
+                      </Group>
+                      {fileTriggers.length > 0 ? <>
+                        <Text size="sm" c="var(--md-ink-muted)">{t('fileEvents.priorityHint')}</Text>
+                        <ol className={classes.editList} role="list">
+                          {fileTriggers.map((trigger, index) => (
+                            <PlanFileTriggerCard key={trigger.id} trigger={trigger} index={index} total={fileTriggers.length}
+                              steps={draft.steps} reason={pauseReason(folderEnabled, draft.enabled, trigger.enabled)}
+                              expanded={expandedFiles.has(trigger.id)} focusKey={fileFocus?.id === trigger.id ? String(fileFocus.request) : undefined}
+                              dragId={fileDragId} onDrag={setFileDragId} showErrors={attempted} onChange={editTrigger} onMove={reorderFileTrigger}
+                              onToggle={() => setExpandedFiles((current) => {
+                                const next = new Set(current);
+                                if (next.has(trigger.id)) next.delete(trigger.id);
+                                else next.add(trigger.id);
+                                return next;
+                              })} onRemove={() => {
+                                removeTrigger(trigger.id);
+                                setExpandedFiles((current) => new Set([...current].filter((id) => id !== trigger.id)));
+                                const next = fileTriggers[index + 1] ?? fileTriggers[index - 1];
+                                if (next) focusFileTrigger(next.id);
+                                else addFileButton.current?.focus();
+                              }} />
+                          ))}
+                        </ol>
+                      </> : null}
+                    </Stack>
+                  </section>
                 </Stack>
               </section>
             </Stack>

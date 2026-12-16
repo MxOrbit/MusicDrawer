@@ -504,7 +504,7 @@ impl Application {
             let root = self.root.clone();
             let intent = removal.intent;
             let proofs = proofs.clone();
-            let (old, step) = spawn_blocking(move || {
+            let (old, step) = spawn_blocking(self.activity.recording(move || {
                 let step = (|| {
                     if !proofs.is_empty() && intent.unpublished(&root)? {
                         aliases::preflight(&root, &proofs)?;
@@ -512,7 +512,7 @@ impl Application {
                     disk::advance(&root, &intent, check_content)
                 })();
                 (intent, step)
-            })
+            }))
             .await?;
             removal.intent = old;
             let step = match step {

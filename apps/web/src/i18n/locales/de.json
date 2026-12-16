@@ -602,6 +602,7 @@
     "empty": "Noch keine Batches.",
     "input_one": "{{count, number}} neuer Titel",
     "input_other": "{{count, number}} neue Titel",
+    "matches": "Passende Ereignisse · {{total, number}}",
     "fromScan": "Quell-Scan",
     "trigger": "Auslöser {{id}}"
   },
@@ -610,7 +611,8 @@
     "trigger": {
       "manual": "Manueller Lauf",
       "schedule": "Geplanter Lauf",
-      "scan_added": "Durch Scan gefundene neue Musik"
+      "scan_added": "Durch Scan gefundene neue Musik",
+      "filesystem": "Datei-Ereignis"
     }
   },
   "sources": {
@@ -647,6 +649,94 @@
       "affected_other": "{{count, number}} betroffene Läufe werden mit ihren übermittelten Einstellungen fortgesetzt. Änderungen gelten für künftige Läufe.",
       "view": "Betroffenen Lauf anzeigen",
       "viewIndexed": "Betroffenen Lauf {{index, number}} anzeigen"
+    }
+  },
+  "fileEvents": {
+    "title": "Datei-Ereignisse",
+    "add": "Dateiauslöser hinzufügen",
+    "position": "Dateiauslöser {{position, number}}",
+    "enable": "Dateiauslöser aktivieren",
+    "priorityHint": "Für jedes Datei-Ereignis startet der erste aktivierte Auslöser, der übereinstimmt, diesen Plan.",
+    "drag": "Dateiauslöser {{position, number}} ziehen, um seine Priorität zu ändern",
+    "moveUp": "Dateiauslöser {{position, number}} nach oben verschieben",
+    "moveDown": "Dateiauslöser {{position, number}} nach unten verschieben",
+    "remove": "Dateiauslöser {{position, number}} entfernen",
+    "kind": {
+      "created": "Hinzugefügt",
+      "modified": "Geändert",
+      "moved": "Verschoben oder umbenannt",
+      "deleted": "Gelöscht"
+    },
+    "category": {
+      "music": "Musikdateien",
+      "track_attachment": "Begleitdateien von Titeln",
+      "album_image": "Albumbilder",
+      "album_attachment": "Weitere Album-Begleitdateien",
+      "directory": "Ordner",
+      "all_files": "Alle Dateien"
+    },
+    "conditions": {
+      "title": "Trefferbedingungen",
+      "logic": "Jede Gruppe kann übereinstimmen. Innerhalb einer Gruppe müssen alle Zeilen übereinstimmen, und ein beliebiger Wert in einer Zeile genügt.",
+      "group": "Bedingungsgruppe {{position, number}}",
+      "add": "Bedingungsgruppe hinzufügen",
+      "remove": "Bedingungsgruppe {{position, number}} entfernen",
+      "event": "Ereignis",
+      "type": "Dateityp",
+      "include": "Benutzerdefinierte Dateimuster",
+      "includeHint": "Gib pro Zeile eine Erweiterung, einen Dateinamen oder ein Glob-Muster ein. Die Groß-/Kleinschreibung wird ignoriert. Beispiele: {{examples}}.",
+      "location": "Ort",
+      "locationHint": "Gib pro Zeile ein Glob-Muster relativ zu diesem Ordner ein, z. B. {{pattern}}. Lass das Feld leer, um jeden Ort zuzulassen.",
+      "exclude": "Ausschlussmuster",
+      "excludeHint": "Ausschlüsse haben Vorrang vor allen Gruppen. Gib ein Muster pro Zeile ein, z. B. {{pattern}}.",
+      "choose": "Eines oder mehrere auswählen",
+      "noOptions": "Keine passenden Optionen",
+      "eventRequired": "Wähle mindestens ein Ereignis aus.",
+      "typeRequired": "Wähle einen Dateityp aus oder gib ein benutzerdefiniertes Dateimuster ein.",
+      "incomplete": "Vervollständige die Trefferbedingungen."
+    },
+    "scopeLabel": "Verarbeitungsbereich",
+    "scope": {
+      "unit": "Zugehörige Musikeinheiten",
+      "folder": "Geänderter Ordner",
+      "tree": "Geänderter Ordner und Unterordner",
+      "source": "Gesamter Automatisierungsordner"
+    },
+    "scopeExamples": {
+      "unit": "Eine Änderung an {{file}} wählt seine Musikeinheit aus.",
+      "folder": "Eine Änderung an {{file}} wählt die Dateien direkt in {{folder}} aus.",
+      "tree": "Eine Änderung an {{file}} wählt die Dateien in {{folder}} und seinen Unterordnern aus.",
+      "source": "Eine Änderung an {{file}} kann die Verarbeitung in diesem gesamten Automatisierungsordner starten."
+    },
+    "scopeRisk": "Schritte können andere Dateien in diesem Bereich ändern oder löschen, wenn ihre Regeln es zulassen.",
+    "includeUnmatched": "Nicht passende Ereignisse zur Ruhezeit zählen",
+    "includeUnmatchedHint": "Diese Ereignisse verlängern nur die Ruhezeit eines passenden Batches.",
+    "summary": {
+      "match": "{{events}} · {{types}} · {{location}}",
+      "anyLocation": "Jeder Ort",
+      "moreGroups_one": "Oder {{count, number}} weitere Gruppe",
+      "moreGroups_other": "Oder {{count, number}} weitere Gruppen",
+      "scope": "Verarbeitungsbereich · {{scope}}"
+    },
+    "quiet": {
+      "title": "Ruhezeit für Datei-Ereignisse",
+      "seconds": "Ruhezeit (Sekunden)",
+      "secondsHint": "Warte nach der letzten gezählten Änderung so lange, bevor ein Batch eingereiht wird. Die Vorgabe beträgt 10 Sekunden.",
+      "modeLabel": "Zählweise der Änderungen",
+      "mode": {
+        "source": "Im gesamten Automatisierungsordner",
+        "folder": "Getrennt für jeden geänderten Ordner",
+        "scope": "Getrennt für jeden Verarbeitungsbereich"
+      },
+      "includeIgnored": "Ignorierte Pfade zur Ruhezeit zählen",
+      "includeIgnoredHint": "Schreibvorgänge in ignorierte Pfade verlängern nur die Ruhezeit eines passenden Batches."
+    },
+    "listener": {
+      "scan": "Scan-Erkennung",
+      "sourceStatus": "{{source}} · {{status}}",
+      "ready": "Bereit",
+      "inactive": "Inaktiv",
+      "issue": "Dienstproblem"
     }
   },
   "plans": {

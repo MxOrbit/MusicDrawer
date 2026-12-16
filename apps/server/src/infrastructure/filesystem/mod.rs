@@ -1087,6 +1087,8 @@ fn apply_move(
         if audio.position == Position::Ready || intent.merge.is_some() {
             check_cancelled()?;
         }
+        let departure = activity::publishing(&source_path);
+        let arrival = activity::publishing(&destination_path);
         operation_error = rename_move(
             directory,
             plan,
@@ -1096,6 +1098,14 @@ fn apply_move(
             kind,
         );
         if operation_error.is_none() {
+            if let Some(before) = latest.as_ref().map(activity::EntryStamp::of)
+                && let Ok(Some(entry)) = stat(target, &plan.destination)
+                && before.same_after_move(&activity::EntryStamp::of(&entry))
+                && matches!(stat(directory, &plan.source), Ok(None))
+            {
+                departure.confirm(Some(before), None);
+                arrival.confirm(None, Some(activity::EntryStamp::of(&entry)));
+            }
             sync()?;
         }
     }

@@ -20,7 +20,7 @@ import classes from './Page.module.css';
 
 const KINDS: readonly JobKind[] = ['scan', 'tag', 'archive_music', 'find_duplicates', 'cleanup_scan', 'library_delete', 'refine', 'workflow'];
 const STATUSES: readonly JobStatus[] = ['queued', 'running', 'completed', 'partially_completed', 'partially_failed', 'failed', 'cancelled', 'interrupted'];
-const TRIGGERS = ['manual', 'automatic', 'scan_added'] as const;
+const TRIGGERS = ['manual', 'automatic', 'scan_added', 'filesystem'] as const;
 
 type HistoryRow = { node: QueueNode; job?: Job } | { node?: undefined; job: Job };
 
@@ -89,14 +89,15 @@ export function HistoryPage() {
   const [kind, setKind] = useState('');
   const [status, setStatus] = useState('');
   const [trigger, setTrigger] = useState('');
-  const matches = (kindValue: JobKind, statusValue: JobStatus, triggerValue: JobTrigger | 'scan_added' | undefined) =>
+  const matches = (kindValue: JobKind, statusValue: JobStatus, triggerValue: JobTrigger | 'scan_added' | 'filesystem' | undefined) =>
     KINDS.includes(kindValue) && (kind === '' || kindValue === kind)
     && (status === '' || statusValue === status) && (trigger === '' || triggerValue === trigger);
   const listeners = entries.flatMap((entry) => {
     if (entry.kind !== 'listener' || !entry.listener.active) return [];
     const { batch, node } = entry.listener;
     const cleanup = entry.listener.cleanup.filter((operation) => matches(operation.kind, operation.status, 'manual'));
-    const showBatch = batch && isJobActive(batch.job) && matches(batch.job.kind, node?.status ?? batch.job.status, 'scan_added');
+    const showBatch = batch && isJobActive(batch.job) && matches(batch.job.kind, node?.status ?? batch.job.status,
+      batch.job.origin?.trigger === 'filesystem' ? 'filesystem' : 'scan_added');
     if (!showBatch && cleanup.length === 0) return [];
     return [{ ...entry.listener, cleanup, batch: showBatch ? batch : null, node: showBatch ? node : undefined }];
   });
@@ -119,7 +120,7 @@ export function HistoryPage() {
             data={[{ value: '', label: t('history.allStatuses') }, ...STATUSES.map((value) => ({ value, label: t(`jobStatus.${value}`) }))]} />
           <NativeSelect size="xs" aria-label={t('history.trigger')} value={trigger} onChange={(event) => setTrigger(event.currentTarget.value)}
             data={[{ value: '', label: t('history.allTriggers') }, ...TRIGGERS.map((value) => ({
-              value, label: value === 'scan_added' ? t('origin.trigger.scan_added') : t(`trigger.${value}`),
+              value, label: value === 'scan_added' || value === 'filesystem' ? t(`origin.trigger.${value}`) : t(`trigger.${value}`),
             }))]} />
         </div>
       </div>

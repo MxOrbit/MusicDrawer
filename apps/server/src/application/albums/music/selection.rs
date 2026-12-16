@@ -449,7 +449,7 @@ impl MusicRun {
                         if strategy == UnitStrategy::Merge && matches!(candidate, Ok(Some(_))) {
                             let root = app.root.clone();
                             let read = input.clone();
-                            let ignored = job.automation_ignore();
+                            let ignored = job.output_ignore();
                             let _permit = app.queue.active_slot().await?;
                         let captured = queue::interruptible(tokio::task::spawn_blocking(move || {
                                     let member = &read.member;

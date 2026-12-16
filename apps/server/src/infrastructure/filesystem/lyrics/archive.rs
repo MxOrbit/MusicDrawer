@@ -342,11 +342,14 @@ impl WriteLyric {
                 name,
                 staged,
             } => {
-                let placed = stat(&directory, &self.name)?
-                    .as_ref()
-                    .and_then(FileIdentity::of)
-                    .as_ref()
-                    == Some(&staged.identity);
+                let path = relative_path(
+                    audio.rsplit_once('/').map_or("", |(parent, _)| parent),
+                    &self.name,
+                );
+                let publication = activity::publishing(&path);
+                let before = stat(&directory, &self.name)?;
+                let placed =
+                    before.as_ref().and_then(FileIdentity::of).as_ref() == Some(&staged.identity);
                 if !placed {
                     ensure!(!published_only, "archive lyric has not been published");
                     ensure!(read_entry(&directory, name)?.0 == *staged, ReadChanged);
@@ -404,6 +407,16 @@ impl WriteLyric {
                 }
                 fs::fsync(&directory)?;
                 current_output()?;
+                if !placed
+                    && let Ok(Some(after)) = stat(&directory, &self.name)
+                    && FileIdentity::of(&after).as_ref() == Some(&output.identity)
+                    && activity::EntryStamp::of(&after).change_time() == output.changed
+                {
+                    publication.confirm(
+                        before.as_ref().map(activity::EntryStamp::of),
+                        Some(activity::EntryStamp::of(&after)),
+                    );
+                }
                 self.state = State::Published {
                     output,
                     replaced: prior.as_ref().map(|old| old.identity.clone()),
