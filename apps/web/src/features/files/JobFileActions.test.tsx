@@ -86,6 +86,8 @@ it.each(['archive_music', 'tag', 'find_duplicates'] as const)('submits the stand
   await waitFor(() => expect(created).toMatchObject([{
     kind, directory: '', selection: { mode: 'retry_items', job_id: 'job-1', ids: ['file-1'] },
   }]));
+  expect(created[0]).not.toHaveProperty('remember_configuration');
+  await expect(api.getJobConfiguration({ kind, directory: 'Inbox' })).resolves.toEqual({ config: null });
   expect(store.read(jobView('job-1')).selected).toEqual(['file-1', 'file-2']);
   expect(window.location.pathname).toBe('/jobs/job-1');
 });

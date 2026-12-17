@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test';
+import { test } from './support/test.ts';
+import { expect } from '@playwright/test';
 import { copiedPaths, expectJobCounts, fileBrowser, fileRow, jobIdFromUrl, knownJobIds, newJobSince, openJob, openLibrary, queueRow, queueSection, rowCheckbox, runSelectionAction, selectionBar, showAllResults, showOnlyOutcome, startFolderJob } from './support/console.ts';
 import { COLLISION_PAIRS, EXPECTED_RENAME, EXPECTED_SCAN, FIXTURE_DIRECTORY, UNTAGGED_FILES } from './support/fixture.ts';
 import { allItems, pathExists } from './support/jobs.ts';

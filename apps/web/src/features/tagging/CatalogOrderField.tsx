@@ -1,8 +1,7 @@
-import { ActionIcon, Alert, Button, Checkbox, Group, MultiSelect, Pill, Stack } from '@mantine/core';
+import { ActionIcon, Alert, Button, Group, MultiSelect, Pill, Stack } from '@mantine/core';
 import { IconChevronLeft } from '@tabler/icons-react';
 import { useTranslation } from 'react-i18next';
 import type { Catalog } from '../../api/refinement';
-import type { RememberControl } from '../archive/preferences';
 import { useCatalogs } from '../refinement/queries';
 import { catalogName } from './catalogs';
 import classes from './TaggingFields.module.css';
@@ -12,12 +11,10 @@ interface CatalogOrderFieldProps {
   onChange: (catalogs: Catalog[]) => void;
   label?: string;
   description?: string;
-  /** Offers to keep the sources and their order for the next job. */
-  remember?: RememberControl;
 }
 
 /** The sources to ask and the order to ask them in, shared by every job that looks things up online. */
-export function CatalogOrderField({ value, onChange, label, description, remember }: CatalogOrderFieldProps) {
+export function CatalogOrderField({ value, onChange, label, description }: CatalogOrderFieldProps) {
   const { t, i18n } = useTranslation();
   const catalogs = useCatalogs();
   const available = catalogs.data ?? [];
@@ -44,19 +41,6 @@ export function CatalogOrderField({ value, onChange, label, description, remembe
         searchable
         withPillsReorder
         classNames={{ inputField: classes.searchField }}
-        inputContainer={remember ? (input) => (
-          <>
-            <Checkbox
-              mt="xs"
-              mb={6}
-              label={remember.label ?? t('tagging.rememberSources')}
-              checked={remember.checked}
-              disabled={catalogs.isPending || remember.disabled}
-              onChange={(event) => remember.onChange(event.currentTarget.checked)}
-            />
-            {input}
-          </>
-        ) : undefined}
         renderPill={({ option, value: catalog, onRemove, reorderProps, disabled }) => {
           const index = catalog === undefined ? -1 : value.indexOf(catalog);
           const name = catalogName(t, catalog ?? String(option.value));

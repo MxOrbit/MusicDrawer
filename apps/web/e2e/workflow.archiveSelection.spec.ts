@@ -1,5 +1,6 @@
+import { test } from './support/test.ts';
 import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 import type { Job, Source } from '../src/api/types';
 import {
   expectJobCounts, expectReasonCounts, fileBrowser, fileRow, inspector, openJob, openLibrary, openRunPanel, startSelectionAction,

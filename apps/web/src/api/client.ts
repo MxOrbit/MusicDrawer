@@ -15,7 +15,6 @@ import {
 import type { components, paths } from './schema';
 import type {
   AffectedRuns,
-  ArchivePreferences,
   CancelJob,
   CancelPreview,
   CancelScope,
@@ -30,6 +29,8 @@ import type {
   JobFile,
   JobFileDetails,
   JobOutcomeCount,
+  JobPreferenceResponse,
+  JobPreferenceScope,
   ListenerBatch,
   ListenerView,
   QueueNode,
@@ -42,7 +43,6 @@ import type {
   SourceConfig,
   SourceView,
   TaskRule,
-  TaggingPreferences,
   WorkflowSummary,
 } from './types';
 
@@ -136,7 +136,11 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
     },
 
     async createJob(body: CreateJobRequest): Promise<Job> {
-      return unwrap(await client.POST('/api/jobs', { body: body as components['schemas']['CreateJob'] }));
+      return unwrap(await client.POST('/api/jobs', { body }));
+    },
+
+    async getJobConfiguration(request: JobPreferenceScope, signal?: AbortSignal): Promise<JobPreferenceResponse> {
+      return unwrap(await client.POST('/api/jobs/preferences', { body: request, signal, cache: 'no-store' }));
     },
 
     async listRules(signal?: AbortSignal) {
@@ -295,14 +299,6 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       return url.toString();
     },
 
-    async getArchivePreferences(signal?: AbortSignal): Promise<ArchivePreferences> {
-      return unwrap(await client.GET('/api/archive/preferences', { signal, cache: 'no-store' }));
-    },
-
-    async getTaggingPreferences(signal?: AbortSignal): Promise<TaggingPreferences> {
-      return unwrap(await client.GET('/api/tagging/preferences', { signal, cache: 'no-store' }));
-    },
-
     async listCatalogs(signal?: AbortSignal): Promise<Catalog[]> {
       return unwrap(await client.GET('/api/refinement/catalogs', { signal }));
     },
@@ -403,8 +399,9 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       return unwrap(await client.POST('/api/refinement/preview', { body, signal }));
     },
 
-    async confirmRefinement(confirmationId: string): Promise<Job> {
-      return unwrap(await client.POST('/api/refinement/jobs', { body: { confirmation_id: confirmationId } }));
+    async confirmRefinement(confirmationId: string, rememberConfiguration?: boolean): Promise<Job> {
+      const body = { confirmation_id: confirmationId, remember_configuration: rememberConfiguration };
+      return unwrap(await client.POST('/api/refinement/jobs', { body }));
     },
 
     async resumeJob(id: string): Promise<Job> {

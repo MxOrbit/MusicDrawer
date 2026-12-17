@@ -28,12 +28,7 @@ use musicdrawer::{
         jobs::{ItemStatus, Job, JobKind, JobStatus},
     },
     http::router,
-    infrastructure::{
-        audio,
-        filesystem::FileIdentity,
-        providers::Providers,
-        storage::{JobPreferences, Store},
-    },
+    infrastructure::{audio, filesystem::FileIdentity, providers::Providers, storage::Store},
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -1083,7 +1078,7 @@ async fn a_durable_unreconciled_move_fences_source_and_destination() -> Result<(
     };
     library
         .store
-        .create_scoped_with_preferences(&job, &root_key, JobPreferences::default())
+        .create_scoped_with_preferences(&job, &root_key, false)
         .await?;
     library
         .store

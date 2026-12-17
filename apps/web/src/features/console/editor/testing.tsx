@@ -7,6 +7,8 @@ import { editorMessages } from './messages';
 import type { Catalog, EditorApi, EditorFile, EditorRelease, FileRecord, Job, RefinementPreview, RefinementRequest } from './types';
 import type { ReactElement } from 'react';
 
+type TestEditorApi = EditorApi & Pick<Api, 'getJobConfiguration'>;
+
 /** Makes the editor's own English messages available to tests before the shell merges them. */
 export function loadEditorMessages(): void {
   appI18n.addResourceBundle('en', 'translation', editorMessages.en, true, true);
@@ -42,7 +44,7 @@ export function makeRecord(id: string, media: Partial<NonNullable<FileRecord['me
 }
 
 export interface FakeEditor {
-  api: EditorApi;
+  api: TestEditorApi;
   previews: RefinementRequest[];
   confirmations: string[];
 }
@@ -56,6 +58,7 @@ export interface FakeEditorState {
   preview?: (request: RefinementRequest) => RefinementPreview;
   previewError?: Error;
   confirmError?: Error;
+  getJobConfiguration?: TestEditorApi['getJobConfiguration'];
   jobs?: Job[];
 }
 
@@ -63,7 +66,7 @@ export function createFakeEditor(state: FakeEditorState = {}): FakeEditor {
   const previews: RefinementRequest[] = [];
   const confirmations: string[] = [];
   const jobs = [...(state.jobs ?? [makeJob()])];
-  const api: EditorApi = {
+  const api: TestEditorApi = {
     async getRefinementFile(fileId) {
       const file = state.files?.[fileId];
       if (file === undefined) throw new ApiError(404, 'refinement_file_unavailable', 'missing');
@@ -84,6 +87,7 @@ export function createFakeEditor(state: FakeEditorState = {}): FakeEditor {
       if (state.confirmError !== undefined) throw state.confirmError;
       return jobs[0]!;
     },
+    getJobConfiguration: state.getJobConfiguration ?? (async () => ({ config: null })),
     async getJob() {
       return jobs.length > 1 ? (jobs.shift() as Job) : jobs[0]!;
     },

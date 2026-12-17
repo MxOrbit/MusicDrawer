@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import { test } from './support/test.ts';
+import { expect, type Page } from '@playwright/test';
 import { fileBrowser, inspector, knownJobIds, newJobSince, openLibrary, rowCheckbox, runSelectionAction } from './support/console.ts';
 import { EDITOR_FIXTURE, FIXTURE_ALBUM, FIXTURE_ARTIST } from './support/fixture.ts';
 import { allItems, readFolder, scanFolder, waitForCompletion } from './support/jobs.ts';

@@ -50,7 +50,6 @@
     "referenceLink": "{{plan}} · {{step}}",
     "inUse": "削除する前に、すべてのプランのステップからこのルールを外してください。",
     "scanOnly": "スキャンのみ",
-    "rememberMode": "この照合モードを記憶する",
     "load": "このタスクのルールを読み込む",
     "copied": "「{{name}}」（v{{version}}）のコピーを使用しています。変更はこのタスクにのみ適用されます。",
     "reset": "既定値と設定を復元",
@@ -95,6 +94,7 @@
     },
     "scopeTargets": "保存先フォルダー：{{directories}}。",
     "scopeExtras": "保存先フォルダーのほかの楽曲も整理する",
+    "scopeExtrasUnavailable": "移動元とは別の整理先フォルダーを選ぶか、この設定をオフにしてください。",
     "albums": "アルバム単位",
     "tracks": "曲単位",
     "albumScope": "アルバムタグのある曲",
@@ -561,6 +561,9 @@
     "disc": "ディスク番号"
   },
   "newJob": {
+    "rememberConfiguration": "今回の設定を記憶する",
+    "loadingConfiguration": "タスクの設定を読み込み中…",
+    "configurationLoadFailed": "保存した設定を読み込めませんでした。",
     "kindDescription": {
       "find_duplicates": "このフォルダーとサブフォルダーから、同じ録音のファイルを探します。スキャンではファイルを削除しません。スキャン後にグループごとに確認し、削除するファイルを選びます。",
       "scan": "このフォルダーとサブフォルダーにある音声ファイルから、既存のタグ、ジャケット画像、歌詞を読み取ります。ファイルは変更しません。",
@@ -960,7 +963,6 @@
     "selectCatalog": "取得元を1つ以上選択してください。",
     "removeCatalog": "{{name}}を削除",
     "moveCatalogEarlier": "{{name}}を前に移動",
-    "rememberSources": "取得元と順序を記憶する",
     "unavailableCatalogs": "利用できない取得元：{{names}}。取り除くか、サーバーで設定してください。",
     "catalogLoadFailed": "メタデータの取得元を読み込めませんでした。",
     "retryCatalogs": "再試行",
@@ -978,9 +980,7 @@
       "none": "サブフォルダーなし"
     },
     "folderTemplate": "フォルダーテンプレート",
-    "rememberFolderTemplate": "フォルダーテンプレートを記憶する",
     "filenameTemplate": "ファイル名テンプレート",
-    "rememberFilenameTemplate": "ファイル名テンプレートを記憶する",
     "exampleUnavailable": "テンプレートを修正するとプレビューが表示されます。",
     "errors": {
       "empty": "テンプレートを入力してください。",
@@ -1062,8 +1062,7 @@
       "strict": "アルバム名、曲目一覧、曲順を照合します。リリース版を一つに絞るために必要な場合は、アーティスト名も確認します。保存済みの緩やかな一致も、厳密な基準で確認し直します。",
       "relaxed": "タイトルの多少の違い、アーティストの別名、不完全な曲目一覧を許容します。根拠が弱い場合やリリース版を区別できない場合は、次の取得元を調べます。"
     },
-    "catalogOrder": "必要なアルバム情報がそろうまで、この順番で取得元を調べます。",
-    "rememberSources": "アーカイブとタグ付けで取得元と順序を記憶する"
+    "catalogOrder": "必要なアルバム情報がそろうまで、この順番で取得元を調べます。"
   },
   "automaticDecision": {
     "warning": "自動選択には誤りが生じることがあります。",
@@ -1663,7 +1662,6 @@
     "recordOf": "実行の記録",
     "jobDetails": "ジョブの詳細",
     "details": "詳細",
-    "targetFolder": "フォルダー {{folder}}",
     "targetMissing_one": "タグが不足している {{count, number}} 件",
     "targetMissing_other": "タグが不足している {{count, number}} 件",
     "started": "{{kind}} を開始しました",

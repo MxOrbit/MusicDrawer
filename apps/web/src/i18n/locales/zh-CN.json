@@ -50,7 +50,6 @@
     "referenceLink": "{{plan}} · {{step}}",
     "inUse": "删除前，请先从所有计划步骤中移除此规则。",
     "scanOnly": "仅扫描",
-    "rememberMode": "记住此匹配模式",
     "load": "为此任务加载规则",
     "copied": "正在使用「{{name}}」的副本（v{{version}}）。更改仅应用于此任务。",
     "reset": "恢复默认值和偏好设置",
@@ -95,6 +94,7 @@
     },
     "scopeTargets": "目标目录：{{directories}}。",
     "scopeExtras": "同时整理目标目录中的其他音乐",
+    "scopeExtrasUnavailable": "请选择与来源不同的目标文件夹，或关闭此选项。",
     "albums": "按专辑",
     "tracks": "按曲目",
     "albumScope": "带有专辑标签的曲目",
@@ -561,6 +561,9 @@
     "disc": "碟号"
   },
   "newJob": {
+    "rememberConfiguration": "记住本次配置",
+    "loadingConfiguration": "正在读取任务配置…",
+    "configurationLoadFailed": "无法读取已记住的配置。",
     "kindDescription": {
       "find_duplicates": "在所选文件夹及其子文件夹中查找同一录音的多个副本。扫描不会删除文件，完成后可逐组检查并选择要删除的文件。",
       "scan": "读取所选文件夹及其子文件夹中音频文件的现有标签、封面和歌词，不会修改文件。",
@@ -960,7 +963,6 @@
     "selectCatalog": "请选择至少一个来源。",
     "removeCatalog": "移除 {{name}}",
     "moveCatalogEarlier": "将 {{name}} 前移",
-    "rememberSources": "记住来源及顺序",
     "unavailableCatalogs": "不可用的来源：{{names}}。请移除这些来源，或在服务器上配置它们。",
     "catalogLoadFailed": "无法加载元数据来源。",
     "retryCatalogs": "重试",
@@ -978,9 +980,7 @@
       "none": "不创建子文件夹"
     },
     "folderTemplate": "文件夹模板",
-    "rememberFolderTemplate": "记住文件夹模板",
     "filenameTemplate": "文件名模板",
-    "rememberFilenameTemplate": "记住文件名模板",
     "exampleUnavailable": "修正模板后即可查看示例。",
     "errors": {
       "empty": "请输入模板。",
@@ -1062,8 +1062,7 @@
       "strict": "比较专辑名、曲目表和曲目位置。需要借助艺人来确认唯一发行版本时，也核对艺人名。已保存的宽松匹配须按严格规则重新验证。",
       "relaxed": "允许名称略有差异、使用艺人别名或曲目表不完整。证据不足或难以区分多个发行版本时，继续查询下一个来源。"
     },
-    "catalogOrder": "按此顺序查询来源，直到取得所需的专辑信息。",
-    "rememberSources": "记住来源和顺序（与补标签共用）"
+    "catalogOrder": "按此顺序查询来源，直到取得所需的专辑信息。"
   },
   "automaticDecision": {
     "warning": "自动选择可能出错。",
@@ -1663,7 +1662,6 @@
     "recordOf": "运行记录",
     "jobDetails": "任务详情",
     "details": "详情",
-    "targetFolder": "文件夹 {{folder}}",
     "targetMissing_one": "{{count, number}} 个缺少标签的文件",
     "targetMissing_other": "{{count, number}} 个缺少标签的文件",
     "started": "已开始{{kind}}",

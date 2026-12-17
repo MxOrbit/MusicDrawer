@@ -569,7 +569,8 @@ mod tests {
                             &[(input, "{}".into())],
                             "{}",
                             100,
-                            single_edit
+                            single_edit,
+                            None,
                         )
                         .await?,
                     Some(writer.id.clone())

@@ -63,7 +63,8 @@
   background: var(--md-surface);
 }
 
-.footer > [role='note'] {
+.footer > [role='note'],
+.rememberConfiguration {
   flex: 0 0 100%;
 }
 

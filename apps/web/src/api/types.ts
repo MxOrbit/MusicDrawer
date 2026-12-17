@@ -47,11 +47,12 @@ export type DuplicateMatchLevel = components['schemas']['MatchLevel'];
 type ApiTaggingOptions = NonNullable<Job['tagging']>;
 export type MatchMode = NonNullable<ApiTaggingOptions['match_mode']>;
 export type CreateJobRequest = components['schemas']['CreateJob'] & { kind: ConsoleJobKind };
+export type ManualJobConfig = components['schemas']['ManualJobConfig'];
+export type JobPreferenceScope = components['schemas']['JobPreferenceScope'] & { kind: ManualJobConfig['kind'] };
+export type JobPreferenceResponse = components['schemas']['JobPreferenceResponse'];
 export type TaskRule = components['schemas']['TaskRule'];
 export type RuleConfig = components['schemas']['RuleConfig'];
 export type RuleReference = components['schemas']['RuleReference'];
-export type ArchivePreferences = components['schemas']['ArchivePreferences'];
-export type TaggingPreferences = components['schemas']['TaggingPreferences'];
 /** Files of a job per stable reason code. A reason that is absent from the map has no files. */
 export type ReasonCounts = Record<string, number>;
 export type MediaSummary = components['schemas']['Media'];

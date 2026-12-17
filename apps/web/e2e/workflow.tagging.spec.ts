@@ -1,6 +1,7 @@
+import { test } from './support/test.ts';
 import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { expect, test, type APIRequestContext } from '@playwright/test';
-import { expectJobCounts, inspector, knownJobIds, newJobSince, openJob, openLibrary, queueSection, startFolderJob, startSelectionAction, submitAction } from './support/console.ts';
+import { expect, type APIRequestContext } from '@playwright/test';
+import { expectJobCounts, inspector, knownJobIds, newJobSince, openJob, openLibrary, queueSection, rowCheckbox, runSelectionAction, startFolderJob, startSelectionAction, submitAction } from './support/console.ts';
 import { EXPECTED_RENAME, FIXTURE_ALBUM, FIXTURE_DIRECTORY, SINGLES, SINGLES_DIRECTORY, wavFile } from './support/fixture.ts';
 import { allItems, createJob, jobStatus, musicPath, scanFolder, type ApiItem, type ApiJob } from './support/jobs.ts';
 import { text } from './support/text.ts';
@@ -37,6 +38,7 @@ test('tags only the files selected in the library', async ({ page, request }) =>
 
   const panel = await startSelectionAction(page, [single('Alpha').file, single('Beta').file], text('selection.tagFromSources'));
   await expect(panel.locator('form').getByText(text('actions.scope', { count: 2 }), { exact: true })).toBeVisible();
+  await panel.getByRole('switch', { name: text('newJob.rememberConfiguration') }).uncheck();
   const before = await knownJobIds(request);
   await submitAction(panel, 'tag');
   const tagJobId = await newJobSince(request, before, 'tag');
@@ -51,25 +53,29 @@ test('tags only the files selected in the library', async ({ page, request }) =>
 });
 
 test('tags a whole folder with the chosen match mode', async ({ page, request }) => {
+  const readPreferences = () => request.post('/api/jobs/preferences', { data: { kind: 'tag', directory: SINGLES_DIRECTORY } });
+  const previous = await readPreferences();
+  await expect(previous).toBeOK();
+  const saved = await previous.json();
   const submitted = page.waitForRequest((entry) => entry.method() === 'POST' && new URL(entry.url()).pathname === '/api/jobs'
     && entry.postDataJSON().kind === 'tag');
   const tagJobId = await startFolderJob(page, request, SINGLES_DIRECTORY, 'tag', async (panel) => {
     await expect(panel.getByRole('checkbox', { name: text('tagging.overwrite') })).not.toBeChecked();
-    const remember = panel.getByRole('checkbox', { name: text('rules.rememberMode'), exact: true });
+    const remember = panel.getByRole('switch', { name: text('newJob.rememberConfiguration'), exact: true });
     await expect(remember).toBeEnabled();
-    await expect(remember).not.toBeChecked();
+    await expect(remember).toBeChecked();
+    await remember.uncheck();
     await panel.getByRole('radiogroup', { name: text('tagging.matchMode') }).getByText(text('tagging.matchModes.relaxed'), { exact: true }).click();
     const cache = panel.getByRole('checkbox', { name: text('sourceCache.prefer'), exact: true });
     await expect(cache).toBeChecked();
     await cache.uncheck();
   });
   const payload = (await submitted).postDataJSON();
-  expect(payload).toMatchObject({ tagging: { match_mode: 'relaxed', prefer_cache: false } });
-  expect(payload).not.toHaveProperty('remember_match_mode');
+  expect(payload).toMatchObject({ remember_configuration: false, tagging: { match_mode: 'relaxed', prefer_cache: false } });
   await expectJobCounts(request, tagJobId, { failed: 0 });
-  const preferences = await request.get('/api/tagging/preferences');
+  const preferences = await readPreferences();
   await expect(preferences).toBeOK();
-  expect((await preferences.json()).match_mode ?? null).toBeNull();
+  expect(await preferences.json()).toEqual(saved);
 
   await openJob(page, tagJobId);
   await page.getByRole('button', { name: text('inspector.details') }).click();
@@ -105,6 +111,7 @@ test('tags every missing-tag file of an in-place archive job from the job page',
   const panel = inspector(page);
   await expect(panel.getByText(text('tagging.scopeMissing', { count: EXPECTED_RENAME.missingTags, folder: `/${FIXTURE_DIRECTORY}` }))).toBeVisible();
   const before = await knownJobIds(request);
+  await panel.getByRole('switch', { name: text('newJob.rememberConfiguration') }).uncheck();
   await submitAction(panel, 'tag');
   const tagJobId = await newJobSince(request, before, 'tag');
   expect(tagJobId).not.toBe(archive.id);
@@ -131,6 +138,7 @@ test('rejects a missing-tag follow-up after its last matching file has been remo
   const panel = inspector(page);
   await expect(panel.getByText(text('tagging.scopeMissing', { count: 1, folder: `/${directory}` }), { exact: true })).toBeVisible();
 
+  await expect(panel.getByRole('button', { name: text('newJob.submit.tag'), exact: true })).toBeEnabled();
   unlinkSync(musicPath(path));
   const observation = await request.post('/api/library/scan-file', { data: { path } });
   expect(observation.ok()).toBe(true);
@@ -146,4 +154,61 @@ test('rejects a missing-tag follow-up after its last matching file has been remo
   expect(await response.json()).toEqual({ code: 'selection_changed' });
   await expect(panel.getByRole('alert')).toBeVisible();
   expect(await knownJobIds(request)).toEqual(before);
+});
+
+test('uses the complete selection for configuration and submission across library pages', async ({ page, request }) => {
+  const directory = 'Paged Tag Configuration';
+  mkdirSync(musicPath(`${directory}/A`), { recursive: true });
+  mkdirSync(musicPath(`${directory}/B`), { recursive: true });
+  const first = 'first.wav';
+  const last = 'last.wav';
+  const wav = wavFile();
+  writeFileSync(musicPath(`${directory}/A/${first}`), wav);
+  for (let index = 0; index < 99; index += 1) {
+    writeFileSync(musicPath(`${directory}/A/middle-${String(index).padStart(2, '0')}.wav`), wav);
+  }
+  writeFileSync(musicPath(`${directory}/B/${last}`), wav);
+  const scan = await scanFolder(request, directory);
+  const selected = (await allItems(request, scan.id)).filter(({ path }) => path.endsWith(`/${first}`) || path.endsWith(`/${last}`));
+  const ids = selected.map(({ fileId }) => fileId).sort();
+  expect(ids).toHaveLength(2);
+
+  await openLibrary(page, directory);
+  await rowCheckbox(page, first).check();
+  await expect(rowCheckbox(page, last)).toHaveCount(0);
+  const [nextPage] = await Promise.all([
+    page.waitForResponse((entry) => {
+      const url = new URL(entry.url());
+      return url.pathname === '/api/library/files' && url.searchParams.get('offset') === '100';
+    }),
+    page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight)),
+  ]);
+  expect(nextPage.ok()).toBe(true);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await rowCheckbox(page, last).check();
+
+  const [configuration] = await Promise.all([
+    page.waitForResponse(entry => entry.request().method() === 'POST' && new URL(entry.url()).pathname === '/api/jobs/preferences'),
+    runSelectionAction(page, text('selection.tagFromSources')),
+  ]);
+  expect(configuration.ok()).toBe(true);
+  const scope = configuration.request().postDataJSON();
+  expect({ ...scope, selection: { ...scope.selection, ids: [...scope.selection.ids].sort() } }).toEqual({
+    kind: 'tag', selection: { mode: 'files', ids },
+  });
+  const panel = inspector(page);
+  await expect(panel.locator('form').getByText(text('actions.scope', { count: 2 }), { exact: true })).toBeVisible();
+  await panel.getByRole('switch', { name: text('newJob.rememberConfiguration') }).uncheck();
+
+  const before = await knownJobIds(request);
+  const [submitted] = await Promise.all([
+    page.waitForRequest(entry => entry.method() === 'POST' && new URL(entry.url()).pathname === '/api/jobs'),
+    submitAction(panel, 'tag'),
+  ]);
+  const body = submitted.postDataJSON();
+  expect(body).toMatchObject({ remember_configuration: false, selection: { mode: 'files' } });
+  expect([...body.selection.ids].sort()).toEqual(ids);
+  const id = await newJobSince(request, before, 'tag');
+  await expect.poll(async () => (await jobStatus(request, id)).state).toBe('finished');
+  expect((await allItems(request, id)).map(({ path }) => path).sort()).toEqual(selected.map(({ path }) => path).sort());
 });

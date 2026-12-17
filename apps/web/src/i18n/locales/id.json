@@ -50,7 +50,6 @@
     "referenceLink": "{{plan}} · {{step}}",
     "inUse": "Hapus aturan ini dari semua langkah rencana sebelum menghapusnya.",
     "scanOnly": "Hanya pindai",
-    "rememberMode": "Ingat mode pencocokan ini",
     "load": "Muat aturan untuk tugas ini",
     "copied": "Menggunakan salinan “{{name}}” (v{{version}}). Perubahan hanya berlaku untuk tugas ini.",
     "reset": "Pulihkan nilai bawaan dan preferensi",
@@ -95,6 +94,7 @@
     },
     "scopeTargets": "Folder tujuan: {{directories}}.",
     "scopeExtras": "Tata juga musik lain di folder tujuan",
+    "scopeExtrasUnavailable": "Pilih folder tujuan yang berbeda dari sumber atau nonaktifkan opsi ini.",
     "albums": "Berdasarkan album",
     "tracks": "Berdasarkan trek",
     "albumScope": "Trek dengan tag album",
@@ -561,6 +561,9 @@
     "disc": "nomor cakram"
   },
   "newJob": {
+    "rememberConfiguration": "Ingat konfigurasi ini",
+    "loadingConfiguration": "Memuat konfigurasi tugas…",
+    "configurationLoadFailed": "Konfigurasi tersimpan tidak dapat dimuat.",
     "kindDescription": {
       "find_duplicates": "Mencari salinan rekaman yang sama di folder ini dan subfoldernya. Setelah pemindaian selesai, Anda dapat meninjau tiap grup dan memilih salinan yang akan dihapus. Pemindaian tidak menghapus apa pun.",
       "scan": "Membaca tag, sampul, dan lirik yang sudah ada di file audio dalam folder ini dan subfoldernya. Tidak ada file yang diubah.",
@@ -960,7 +963,6 @@
     "selectCatalog": "Pilih setidaknya satu sumber.",
     "removeCatalog": "Hapus {{name}}",
     "moveCatalogEarlier": "Majukan {{name}}",
-    "rememberSources": "Ingat sumber dan urutannya",
     "unavailableCatalogs": "Sumber tidak tersedia: {{names}}. Hapus dari daftar atau konfigurasikan di server.",
     "catalogLoadFailed": "Sumber metadata tidak dapat dimuat.",
     "retryCatalogs": "Coba lagi",
@@ -978,9 +980,7 @@
       "none": "Tanpa subfolder"
     },
     "folderTemplate": "Templat folder",
-    "rememberFolderTemplate": "Ingat templat folder",
     "filenameTemplate": "Templat nama file",
-    "rememberFilenameTemplate": "Ingat templat nama file",
     "exampleUnavailable": "Perbaiki templat untuk melihat contoh.",
     "errors": {
       "empty": "Masukkan templat.",
@@ -1062,8 +1062,7 @@
       "strict": "Membandingkan judul album, daftar trek, dan urutan trek. Nama artis diperiksa jika membantu mengidentifikasi satu edisi rilis. Kecocokan longgar yang disimpan diperiksa kembali dengan aturan ketat.",
       "relaxed": "Mengizinkan sedikit perbedaan judul, nama lain artis, dan daftar trek yang tidak lengkap. Jika buktinya kurang atau edisinya sulit dibedakan, lanjut ke sumber berikutnya."
     },
-    "catalogOrder": "Sumber diperiksa dalam urutan ini sampai informasi album yang diperlukan ditemukan.",
-    "rememberSources": "Ingat sumber dan urutan untuk pengarsipan dan penandaan"
+    "catalogOrder": "Sumber diperiksa dalam urutan ini sampai informasi album yang diperlukan ditemukan."
   },
   "automaticDecision": {
     "warning": "Pilihan otomatis bisa keliru.",
@@ -1663,7 +1662,6 @@
     "recordOf": "Catatan proses",
     "jobDetails": "Rincian tugas",
     "details": "Rincian",
-    "targetFolder": "Folder {{folder}}",
     "targetMissing_one": "{{count, number}} file dengan tag kurang",
     "targetMissing_other": "{{count, number}} file dengan tag kurang",
     "started": "Tugas {{kind}} dimulai",

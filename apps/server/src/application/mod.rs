@@ -10,6 +10,8 @@ pub(crate) use duplicates::DuplicateError;
 pub(crate) mod library_album;
 mod library_scan;
 pub(crate) use library_scan::FileScanError;
+mod preferences;
+pub(crate) use preferences::MusicRootChanged;
 mod refinement;
 pub(crate) use refinement::RefinementError;
 pub(crate) mod listeners;
@@ -30,10 +32,7 @@ mod workflows;
 use crate::{
     domain::{
         diagnostics::{FileError, FileErrorStage},
-        jobs::{
-            ItemStatus, Job, JobItem, JobKind, JobPhase, JobStatus, JobTrigger, PreferenceUpdate,
-            TagSelection,
-        },
+        jobs::{ItemStatus, Job, JobItem, JobKind, JobPhase, JobStatus, JobTrigger, TagSelection},
         tagging::TaggingOptions,
     },
     infrastructure::{audio, discovery, filesystem, monitor, providers::Providers, storage::Store},
@@ -154,18 +153,24 @@ impl Application {
         job: Job,
         ids: Option<&[String]>,
         retry_source: Option<&str>,
-        preferences: PreferenceUpdate,
+        remember_configuration: bool,
     ) -> Result<Job> {
-        let root = self.inventory_root_key()?;
+        let root = self.verified_inventory_root().await?;
         match ids {
             Some(ids) => {
+                let memory = if remember_configuration && retry_source.is_none() {
+                    self.manual_selection_memory(root, &job.directory, ids)
+                        .await?
+                } else {
+                    None
+                };
                 self.store
-                    .create_selected_job(&job, root, ids, retry_source, preferences.into())
+                    .create_selected_job(&job, root, ids, retry_source, memory)
                     .await?
             }
             None => {
                 self.store
-                    .create_scoped_with_preferences(&job, root, preferences)
+                    .create_scoped_with_preferences(&job, root, remember_configuration)
                     .await?
             }
         }

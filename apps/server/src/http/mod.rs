@@ -10,7 +10,7 @@ mod sources;
 mod viewer;
 
 use crate::{
-    application::{Application, queued},
+    application::{Application, MusicRootChanged, queued},
     domain::{
         admission::QueueNode,
         cleanup::CleanupOptions,
@@ -20,7 +20,7 @@ use crate::{
             DuplicatePreview, DuplicateState,
         },
         inventory::{FileFilter, JobFile, JobOutcomeCount, RetrySelectionError},
-        jobs::{ArchivePreferences, Job, JobKind, JobStatus, PreferenceUpdate, TaggingPreferences},
+        jobs::{Job, JobKind, JobStatus, ManualJobConfig},
         media::Media,
         organization::{
             AlbumRule, ArchiveMode, MusicArchiveOptions, TrackRule, valid_music_archive_options,
@@ -64,16 +64,9 @@ struct CreateJob {
     directory: String,
     #[serde(default)]
     tagging: Option<TaggingOptions>,
-    /// For `tag` jobs and archive jobs with online album information enabled for the template.
-    /// True remembers the chosen source order, false clears it and omission keeps it.
-    /// The change takes effect when the job is accepted.
-    remember_sources: Option<bool>,
-    /// Remember or clear the matching mode for this task only. Omit to preserve it.
-    remember_match_mode: Option<bool>,
-    remember_album_directory_template: Option<bool>,
-    remember_album_filename_template: Option<bool>,
-    remember_track_directory_template: Option<bool>,
-    remember_track_filename_template: Option<bool>,
+    /// Save the complete configuration when a new manual job is accepted.
+    /// Omission and false keep existing preferences. Retry submissions never write preferences.
+    remember_configuration: Option<bool>,
     archive_music: Option<MusicArchiveOptions>,
     /// Optional for `find_duplicates` jobs. Defaults to strict matching.
     duplicates: Option<DuplicateOptions>,
@@ -96,6 +89,22 @@ enum JobSelection {
         job_id: String,
         ids: Vec<String>,
     },
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct JobPreferenceScope {
+    kind: JobKind,
+    #[serde(default)]
+    #[schema(required = false)]
+    directory: String,
+    selection: Option<JobSelection>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct JobPreferenceResponse {
+    #[schema(required = true)]
+    config: Option<ManualJobConfig>,
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -168,23 +177,71 @@ async fn directories(
     }))
 }
 
-/// Read the manual tagging mode and shared source order.
-#[utoipa::path(get, path="/api/tagging/preferences", responses(
-    (status=200, body=TaggingPreferences), (status=500, body=ErrorBody)))]
-async fn tagging_preferences(
-    State(app): State<Application>,
-) -> Result<impl IntoResponse, ApiError> {
-    let preferences = app.store.tagging_preferences().await.map_err(internal)?;
-    Ok(([(header::CACHE_CONTROL, "no-store")], Json(preferences)))
+fn supports_file_selection(kind: JobKind) -> bool {
+    matches!(
+        kind,
+        JobKind::ArchiveMusic | JobKind::Tag | JobKind::FindDuplicates
+    )
 }
 
-#[utoipa::path(get, path="/api/archive/preferences", responses(
-    (status=200, body=ArchivePreferences), (status=500, body=ErrorBody)))]
-async fn archive_preferences(
+/// Read the remembered configuration for a manual job without changing its freshness.
+#[utoipa::path(post, path="/api/jobs/preferences", request_body=JobPreferenceScope, responses(
+    (status=200, body=JobPreferenceResponse), (status=400, body=ErrorBody),
+    (status=409, body=ErrorBody), (status=500, body=ErrorBody)))]
+async fn job_preferences(
     State(app): State<Application>,
+    input: Result<Json<JobPreferenceScope>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let preferences = app.store.archive_preferences().await.map_err(internal)?;
-    Ok(([(header::CACHE_CONTROL, "no-store")], Json(preferences)))
+    let Json(mut scope) = input.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_job"))?;
+    if matches!(scope.kind, JobKind::Workflow | JobKind::LibraryDelete)
+        || scope.selection.is_some()
+            && !supports_file_selection(scope.kind)
+            && !matches!(
+                (&scope.selection, scope.kind),
+                (Some(JobSelection::Files { .. }), JobKind::Refine)
+            )
+    {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_job"));
+    }
+    app.normalize_directory_paths([&mut scope.directory])
+        .await
+        .map_err(internal)?;
+    let root = app
+        .verified_inventory_root()
+        .await
+        .map_err(preference_scope_error)?;
+    let directory = match scope.selection {
+        Some(selection) => {
+            let (ids, _) =
+                resolve_selection(&app, scope.kind, &mut scope.directory, selection).await?;
+            app.selected_configuration_directory(root, &scope.directory, &ids)
+                .await
+                .map_err(preference_scope_error)?
+        }
+        None => {
+            require_directory(&app, &scope.directory).await?;
+            scope.directory
+        }
+    };
+    let config = app
+        .store
+        .manual_job_config(root, scope.kind, &directory)
+        .await
+        .map_err(internal)?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(JobPreferenceResponse { config }),
+    ))
+}
+
+fn preference_scope_error(error: anyhow::Error) -> ApiError {
+    if error.is::<InventorySelectionChanged>() {
+        ApiError(StatusCode::CONFLICT, "selection_changed")
+    } else if error.is::<MusicRootChanged>() {
+        ApiError(StatusCode::CONFLICT, "music_root_changed")
+    } else {
+        internal(error)
+    }
 }
 
 /// Submit a batch job. Manual refinement uses `POST /api/refinement/jobs`.
@@ -202,47 +259,24 @@ async fn create_job(
             .map_err(internal)?;
         options.normalize();
         options.normalize_scope(&input.directory, input.selection.is_some());
+    } else {
+        app.normalize_directory_paths([&mut input.directory])
+            .await
+            .map_err(internal)?;
     }
-    let albums = input
-        .archive_music
-        .as_ref()
-        .and_then(|options| options.albums.as_ref());
-    let tracks = input
-        .archive_music
-        .as_ref()
-        .and_then(|options| options.tracks.as_ref());
-    let uses_matching = match input.kind {
-        JobKind::Tag => true,
-        JobKind::ArchiveMusic => albums.is_some_and(AlbumRule::lookup_enabled),
-        _ => false,
-    };
     if matches!(
         input.kind,
         JobKind::Refine | JobKind::Workflow | JobKind::LibraryDelete
     ) || input.kind != JobKind::Tag && input.tagging.is_some()
-        || (input.remember_sources.is_some() || input.remember_match_mode.is_some())
-            && !uses_matching
-        || input.remember_match_mode.is_some()
-            && albums.is_some_and(|rule| {
-                rule.album_metadata_preference
-                    == crate::domain::organization::MetadataPreference::Online
-            })
         || (input.kind == JobKind::ArchiveMusic) != input.archive_music.is_some()
-        || albums.is_none()
-            && (input.remember_album_directory_template.is_some()
-                || input.remember_album_filename_template.is_some())
-        || tracks.is_none()
-            && (input.remember_track_directory_template.is_some()
-                || input.remember_track_filename_template.is_some())
         || input.kind != JobKind::FindDuplicates && input.duplicates.is_some()
         || input.kind != JobKind::CleanupScan && input.cleanup_scan.is_some()
-        || !matches!(
-            input.kind,
-            JobKind::ArchiveMusic | JobKind::Tag | JobKind::FindDuplicates
-        ) && input.selection.is_some()
+        || !supports_file_selection(input.kind) && input.selection.is_some()
     {
         return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_job"));
     }
+    let remember_configuration = input.remember_configuration.unwrap_or(false)
+        && !matches!(input.selection, Some(JobSelection::RetryItems { .. }));
     let (selected, retry_source) = match input.selection {
         Some(selection) => {
             let (ids, source) =
@@ -259,23 +293,11 @@ async fn create_job(
             .cleanup_scan
             .get_or_insert_with(CleanupOptions::default);
         validate_cleanup(options)?;
-        app.normalize_directory_paths([&mut input.directory])
-            .await
-            .map_err(internal)?;
     }
     if let Some(tagging) = &input.tagging {
         validate_catalog(&app, tagging)?;
     }
     if let Some(options) = &input.archive_music {
-        if albums.is_some_and(|rule| {
-            input.remember_album_directory_template.is_some() && !rule.custom_directory
-                || input.remember_album_filename_template.is_some() && !rule.custom_filename
-        }) || tracks.is_some_and(|rule| {
-            input.remember_track_directory_template.is_some() && !rule.custom_directory
-                || input.remember_track_filename_template.is_some() && !rule.custom_filename
-        }) {
-            return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_template"));
-        }
         validate_music_archive(&app, options, &input.directory).await?;
     }
     if selected.is_none() || !input.directory.is_empty() {
@@ -291,25 +313,17 @@ async fn create_job(
         cleanup_scan: input.cleanup_scan,
         ..queued(input.kind, input.directory).map_err(internal)?
     };
-    let preferences = PreferenceUpdate {
-        sources: input.remember_sources,
-        album_directory_template: input.remember_album_directory_template,
-        album_filename_template: input.remember_album_filename_template,
-        track_directory_template: input.remember_track_directory_template,
-        track_filename_template: input.remember_track_filename_template,
-        remember_match_mode: input.remember_match_mode,
-    };
     let job = app
         .submit_manual(
             job,
             selected.as_deref(),
             retry_source.as_deref(),
-            preferences,
+            remember_configuration,
         )
         .await
         .map_err(|error| {
-            if error.is::<InventorySelectionChanged>() {
-                return ApiError(StatusCode::CONFLICT, "selection_changed");
+            if error.is::<InventorySelectionChanged>() || error.is::<MusicRootChanged>() {
+                return preference_scope_error(error);
             }
             if error.is::<RetrySelectionError>() {
                 return job_diagnostics::selection_error(error);
@@ -744,8 +758,7 @@ async fn resume(
         library_delete::preview,
         library_delete::confirm,
         library_delete::items,
-        tagging_preferences,
-        archive_preferences,
+        job_preferences,
         rules::list,
         rules::detail,
         rules::references,
@@ -806,8 +819,9 @@ async fn resume(
     ),
     components(schemas(
         CreateJob,
-        TaggingPreferences,
-        ArchivePreferences,
+        JobPreferenceScope,
+        JobPreferenceResponse,
+        ManualJobConfig,
         Directories,
         ErrorBody,
         Job,
@@ -862,8 +876,7 @@ pub fn router(app: Application, assets: PathBuf) -> Router {
         .route("/jobs/{id}/cancel", axum::routing::post(cancel))
         .route("/jobs/{id}/resume", axum::routing::post(resume))
         .route("/directories", get(directories))
-        .route("/tagging/preferences", get(tagging_preferences))
-        .route("/archive/preferences", get(archive_preferences))
+        .route("/jobs/preferences", axum::routing::post(job_preferences))
         .route("/queue", get(queue))
         .route("/queue/{id}/cancel", axum::routing::post(cancel_deletion))
         .route("/jobs", get(jobs).post(create_job))

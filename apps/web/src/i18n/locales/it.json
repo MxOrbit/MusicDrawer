@@ -50,7 +50,6 @@
     "referenceLink": "{{plan}} · {{step}}",
     "inUse": "Rimuovi questa regola da tutti i passaggi dei piani prima di eliminarla.",
     "scanOnly": "Solo scansione",
-    "rememberMode": "Ricorda questo criterio di corrispondenza",
     "load": "Carica una regola per questa attività",
     "copied": "Stai usando una copia di «{{name}}» (v{{version}}). Le modifiche si applicano solo a questa attività.",
     "reset": "Ripristina impostazioni predefinite e preferenze",
@@ -95,6 +94,7 @@
     },
     "scopeTargets": "Cartelle di destinazione: {{directories}}.",
     "scopeExtras": "Organizza anche gli altri brani nelle cartelle di destinazione",
+    "scopeExtrasUnavailable": "Scegli una cartella di destinazione diversa da quella di origine o disattiva questa opzione.",
     "albums": "Per album",
     "tracks": "Per traccia",
     "albumScope": "Tracce con tag dell’album",
@@ -562,6 +562,9 @@
     "disc": "numero di disco"
   },
   "newJob": {
+    "rememberConfiguration": "Ricorda questa configurazione",
+    "loadingConfiguration": "Caricamento della configurazione dell’attività…",
+    "configurationLoadFailed": "Impossibile caricare la configurazione salvata.",
     "kindDescription": {
       "find_duplicates": "Cerca copie della stessa registrazione nella cartella e nelle sottocartelle. Potrai esaminare ogni gruppo e scegliere quali copie eliminare. La scansione non elimina nulla.",
       "scan": "Legge tag, copertine e testi già presenti nei file audio della cartella e delle sottocartelle. Non modifica i file.",
@@ -976,7 +979,6 @@
     "selectCatalog": "Scegli almeno una fonte.",
     "removeCatalog": "Rimuovi {{name}}",
     "moveCatalogEarlier": "Sposta {{name}} prima",
-    "rememberSources": "Ricorda le fonti e il loro ordine",
     "unavailableCatalogs": "Fonti non disponibili: {{names}}. Rimuovile dall’elenco o configurale sul server.",
     "catalogLoadFailed": "Impossibile caricare le fonti di metadati.",
     "retryCatalogs": "Riprova",
@@ -994,9 +996,7 @@
       "none": "Nessuna sottocartella"
     },
     "folderTemplate": "Modello per le cartelle",
-    "rememberFolderTemplate": "Ricorda il modello per le cartelle",
     "filenameTemplate": "Modello per i nomi dei file",
-    "rememberFilenameTemplate": "Ricorda il modello per i nomi dei file",
     "exampleUnavailable": "Correggi il modello per vedere un esempio.",
     "errors": {
       "empty": "Inserisci un modello.",
@@ -1078,8 +1078,7 @@
       "strict": "Confronta il titolo dell’album, l’elenco delle tracce e il loro ordine. Controlla i nomi degli artisti quando aiutano a identificare una sola edizione. Le corrispondenze flessibili salvate vengono ricontrollate con criteri rigorosi.",
       "relaxed": "Ammette lievi differenze nei titoli, alias degli artisti ed elenchi di tracce incompleti. Se gli indizi sono insufficienti o le edizioni sono difficili da distinguere, passa alla fonte successiva."
     },
-    "catalogOrder": "Le fonti vengono consultate in quest’ordine fino a trovare le informazioni necessarie sull’album.",
-    "rememberSources": "Ricorda fonti e ordine per archiviazione e tagging"
+    "catalogOrder": "Le fonti vengono consultate in quest’ordine fino a trovare le informazioni necessarie sull’album."
   },
   "automaticDecision": {
     "warning": "La selezione automatica può sbagliare.",
@@ -1701,7 +1700,6 @@
     "recordOf": "Registro dell’esecuzione",
     "jobDetails": "Dettagli del lavoro",
     "details": "Dettagli",
-    "targetFolder": "Cartella {{folder}}",
     "targetMissing_one": "{{count, number}} file con tag mancanti",
     "targetMissing_other": "{{count, number}} file con tag mancanti",
     "targetMissing_many": "{{count, number}} file con tag mancanti",

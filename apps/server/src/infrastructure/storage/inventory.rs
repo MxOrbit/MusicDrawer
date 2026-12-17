@@ -15,7 +15,7 @@ use crate::domain::{
         InventoryChange, InventoryInput, InventoryObservation, JobFile, JobOutcome,
         JobOutcomeCount, ObservationChange, Publish, RetrySelectionError, SelectionReview,
     },
-    jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus},
+    jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, ManualJobConfig},
     media::{Media, MediaCache},
     organization::AlbumTags,
 };
@@ -61,6 +61,11 @@ fn cached_media(json: &str, file: &FileVersion) -> Option<CachedMedia> {
 #[derive(Debug)]
 pub struct InventorySelectionChanged;
 
+pub(crate) struct SelectionMemory {
+    pub(crate) inputs: Vec<InventoryInput>,
+    pub(crate) directory: String,
+}
+
 macro_rules! selected_inventory_ids {
     ($postgres:expr) => {
         if $postgres {
@@ -71,35 +76,52 @@ macro_rules! selected_inventory_ids {
     };
 }
 
-macro_rules! resolve_selected_job {
-    ($conn:expr, $postgres:expr, $root:expr, $job:expr, $ids:expr) => {{
-        let count = $ids.iter().collect::<std::collections::HashSet<_>>().len();
-        let ids = serde_json::to_string($ids)?;
-        let mut query = sqlx::QueryBuilder::new("SELECT f.path FROM inventory_files f JOIN (");
+macro_rules! active_selected_inputs {
+    ($conn:expr, $postgres:expr, $root:expr, $ids:expr) => {{
+        let mut query = sqlx::QueryBuilder::new(
+            "SELECT f.path, f.id, f.revision, f.identity, f.version FROM inventory_files f JOIN (",
+        );
         query
             .push($crate::infrastructure::storage::inventory::selected_inventory_ids!($postgres))
             .push(") s ON s.id = f.id WHERE f.root_key = $1 AND f.")
             .push($crate::infrastructure::storage::inventory::ACTIVE)
-            .push(" ORDER BY f.path");
-        let paths: Vec<String> = query
-            .build_query_scalar()
+            .push(" ORDER BY f.path, f.id");
+        let rows = query
+            .build()
             .bind($root)
-            .bind(&ids)
+            .bind($ids)
             .fetch_all($conn)
             .await?;
+        rows.iter()
+            .map($crate::infrastructure::storage::inventory::decode_input)
+            .collect::<anyhow::Result<Vec<_>>>()?
+    }};
+}
+
+macro_rules! resolve_selected_job {
+    ($conn:expr, $postgres:expr, $root:expr, $job:expr, $ids:expr) => {{
         let job = $job;
+        let count = $ids.iter().collect::<std::collections::HashSet<_>>().len();
+        let ids = serde_json::to_string($ids)?;
+        let current = $crate::infrastructure::storage::inventory::active_selected_inputs!(
+            $conn, $postgres, $root, &ids
+        );
         if count == 0
-            || paths.len() != count
-            || paths.iter().any(|path| {
-                !$crate::infrastructure::storage::inventory::path_in_directory(path, &job.directory)
+            || current.len() != count
+            || current.iter().any(|input| {
+                !$crate::infrastructure::storage::inventory::path_in_directory(
+                    &input.path,
+                    &job.directory,
+                )
             })
         {
             return Err($crate::infrastructure::storage::InventorySelectionChanged.into());
         }
         let mut frozen = job.clone();
-        frozen.selected_count = Some(i64::try_from(paths.len())?);
+        frozen.selected_count = Some(i64::try_from(current.len())?);
+        let paths = current.iter().map(|input| input.path.clone()).collect();
         frozen.selection = Some($crate::domain::jobs::TagSelection::Paths { paths });
-        (frozen, ids)
+        (frozen, ids, current)
     }};
 }
 
@@ -122,7 +144,9 @@ macro_rules! save_selected_inputs {
     }};
 }
 
-pub(super) use {resolve_selected_job, save_selected_inputs, selected_inventory_ids};
+pub(super) use {
+    active_selected_inputs, resolve_selected_job, save_selected_inputs, selected_inventory_ids,
+};
 
 impl std::fmt::Display for InventorySelectionChanged {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -155,6 +179,49 @@ pub(super) fn path_in_directory(path: &str, directory: &str) -> bool {
         || path
             .strip_prefix(directory)
             .is_some_and(|suffix| suffix.starts_with('/'))
+}
+
+pub(super) fn same_selected_inputs(
+    expected: &[InventoryInput],
+    current: &[InventoryInput],
+) -> bool {
+    expected.len() == current.len()
+        && expected.iter().zip(current).all(|(expected, current)| {
+            expected.path == current.path
+                && expected.file.id == current.file.id
+                && expected.file.identity == current.file.identity
+                && (!expected.file.identity.ends_with(":-")
+                    || expected.file.version == current.file.version)
+        })
+}
+
+pub(crate) fn common_parent_directory<'a>(paths: impl IntoIterator<Item = &'a str>) -> String {
+    common_directory(
+        paths
+            .into_iter()
+            .map(|path| path.rsplit_once('/').map_or("", |(parent, _)| parent)),
+    )
+}
+
+pub(crate) fn common_directory<'a>(directories: impl IntoIterator<Item = &'a str>) -> String {
+    let mut directories = directories.into_iter();
+    let Some(first) = directories.next() else {
+        return String::new();
+    };
+    let mut common: Vec<_> = first.split_terminator('/').collect();
+    for parent in directories {
+        let shared = common
+            .iter()
+            .copied()
+            .zip(parent.split_terminator('/'))
+            .take_while(|(left, right)| left == right)
+            .count();
+        common.truncate(shared);
+        if common.is_empty() {
+            break;
+        }
+    }
+    common.join("/")
 }
 
 fn valid_path(path: &str) -> bool {
@@ -200,7 +267,7 @@ where
     Ok((decode_record(row)?, album_tags))
 }
 
-fn decode_input<R: Row>(row: &R) -> Result<InventoryInput>
+pub(super) fn decode_input<R: Row>(row: &R) -> Result<InventoryInput>
 where
     for<'a> &'a str: ColumnIndex<R>,
     for<'a> String: Decode<'a, R::Database> + Type<R::Database>,
@@ -1891,8 +1958,7 @@ impl Store {
         root: &str,
         ids: &[String],
     ) -> Result<()> {
-        self.create_inventory_job_with_preferences(job, root, ids, super::JobPreferences::default())
-            .await
+        self.create_selected_job(job, root, ids, None, None).await
     }
 
     /// Freeze the ID and its current path before the job is visible to a worker.
@@ -1901,10 +1967,31 @@ impl Store {
         job: &Job,
         root: &str,
         ids: &[String],
-        preferences: impl Into<super::JobPreferences>,
+        remember_configuration: bool,
     ) -> Result<()> {
-        self.create_selected_job(job, root, ids, None, preferences.into())
-            .await
+        let memory = if remember_configuration {
+            let inputs = self.active_selection(root, ids).await?;
+            let directory = common_parent_directory(inputs.iter().map(|input| input.path.as_str()));
+            Some(SelectionMemory { inputs, directory })
+        } else {
+            None
+        };
+        self.create_selected_job(job, root, ids, None, memory).await
+    }
+
+    pub(crate) async fn active_selection(
+        &self,
+        root: &str,
+        ids: &[String],
+    ) -> Result<Vec<InventoryInput>> {
+        let ids = serde_json::to_string(ids)?;
+        with_pool!(&self.pool, pool, {
+            let pg = matches!(self.pool, Pool::Postgres(_));
+            let mut tx = pool.begin().await?;
+            let inputs = active_selected_inputs!(&mut *tx, pg, root, &ids);
+            tx.commit().await?;
+            Ok(inputs)
+        })
     }
 
     pub(crate) async fn create_selected_job(
@@ -1913,9 +2000,8 @@ impl Store {
         root: &str,
         ids: &[String],
         retry_source: Option<&str>,
-        preferences: super::JobPreferences,
+        memory: Option<SelectionMemory>,
     ) -> Result<()> {
-        let super::JobPreferences(preferences) = preferences;
         with_inventory_write!(&self.pool, tx, pg, root, {
             if let Some(source) = retry_source {
                 // Resume and duplicate actions use this lock. Inventory
@@ -1923,10 +2009,22 @@ impl Store {
                 lock_queue!(&mut *tx);
                 review_retry_selection!(&mut *tx, pg, root, source, ids, Some(job.kind));
             }
-            let (frozen, ids) = resolve_selected_job!(&mut *tx, pg, root, job, ids);
-            insert_job!(&mut *tx, &frozen, root);
+            let (frozen, ids, current) = resolve_selected_job!(&mut *tx, pg, root, job, ids);
+            let position = insert_job!(&mut *tx, &frozen, root);
             save_selected_inputs!(&mut *tx, pg, root, &frozen, &ids);
-            super::preferences::update!(&mut *tx, job, preferences);
+            if retry_source.is_none()
+                && let Some(memory) = memory
+                && same_selected_inputs(&memory.inputs, &current)
+                && let Some(config) = ManualJobConfig::from_job(&frozen)
+            {
+                super::preferences::save_configuration!(
+                    &mut *tx,
+                    root,
+                    &memory.directory,
+                    &config,
+                    position
+                );
+            }
             tx.commit().await?;
             Ok(())
         })

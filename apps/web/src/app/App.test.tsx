@@ -900,7 +900,7 @@ describe('jobs started from the inspector', () => {
     }
     await user.click(screen.getByRole('button', { name: 'Start archiving' }));
     await waitFor(() => expect(created).toEqual([{
-      kind: 'archive_music', directory: 'Inbox', archive_music: {
+      kind: 'archive_music', directory: 'Inbox', remember_configuration: true, archive_music: {
         mode: 'scan',
         albums: { destination: null, filename_template: '{title}' },
         tracks: { destination: null, filename_template: '{title}', include_album_tracks: false },
@@ -973,13 +973,79 @@ describe('jobs started from the inspector', () => {
     await user.click(screen.getByRole('button', { name: 'Start tagging' }));
 
     await waitFor(() =>
-      expect(created).toEqual([{ kind: 'tag', directory: '', tagging: { ...defaultTaggingOptions(), match_mode: 'relaxed', overwrite: true } }]),
+      expect(created).toEqual([{ kind: 'tag', directory: '', remember_configuration: true, tagging: { ...defaultTaggingOptions(), match_mode: 'relaxed', overwrite: true } }]),
     );
+  });
+
+  it('keeps the new draft when the same folder action is opened again before acceptance', async ({ onTestFinished }) => {
+    const user = userEvent.setup();
+    const { api, created } = renderApp('/?dir=Inbox');
+    const createJob = api.createJob;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    onTestFinished(release);
+    vi.spyOn(api, 'createJob').mockImplementationOnce(async (request) => {
+      const job = await createJob(request);
+      await pending;
+      return job;
+    });
+
+    await runMenu(user, 'Tag files');
+    await user.click(await within(inspector()).findByRole('button', { name: 'Start tagging' }));
+    await waitFor(() => expect(created).toHaveLength(1));
+
+    await runMenu(user, 'Tag files');
+    await user.click(await within(inspector()).findByRole('checkbox', { name: 'Overwrite existing tags' }));
+    release();
+
+    expect(await screen.findByText('Tag files job started', { selector: '[aria-live="polite"]' })).toBeInTheDocument();
+    expect(within(inspector()).getByRole('checkbox', { name: 'Overwrite existing tags' })).toBeChecked();
+    expect(new URLSearchParams(window.location.search).get('dir')).toBe('Inbox');
+    const queue = await screen.findByRole('region', { name: 'Job queue' });
+    expect(await within(queue).findByRole('link', { name: /Tag files/ })).toBeInTheDocument();
+
+    await user.click(within(inspector()).getByRole('button', { name: 'Start tagging' }));
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Inspector' })).not.toBeInTheDocument());
+    expect(created[1]).toMatchObject({ kind: 'tag', directory: 'Inbox', tagging: { overwrite: true } });
+  });
+
+  it('shows the final tagging folder and keeps the options initialized from the opening folder', async () => {
+    const user = userEvent.setup();
+    const tagging = { ...defaultTaggingOptions(), overwrite: true };
+    const { api, created, configurationRequests } = renderApp('/?dir=A', {
+      directories: { '': ['A', 'B'] },
+      jobConfigurations: [
+        { directory: 'A', config: { kind: 'tag', tagging } },
+        { directory: 'B', config: { kind: 'tag', tagging: defaultTaggingOptions() } },
+      ],
+    });
+    await runMenu(user, 'Tag files');
+    const panel = within(inspector());
+    const folder = panel.getByRole('textbox', { name: 'Folder' });
+    expect(folder).toHaveValue('/A');
+    expect(await panel.findByRole('checkbox', { name: 'Overwrite existing tags' })).toBeChecked();
+    await user.click(panel.getByRole('radio', { name: 'Relaxed' }));
+    await user.click(panel.getByRole('button', { name: 'Browse…' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Choose a folder' }));
+    await user.click(dialog.getByRole('button', { name: 'Music root' }));
+    await user.click(await dialog.findByRole('button', { name: 'Open B' }));
+    await user.click(await dialog.findByRole('button', { name: 'Use B' }));
+
+    expect(folder).toHaveValue('/B');
+    expect(panel.queryByText('Folder /A')).not.toBeInTheDocument();
+    expect(panel.getByRole('checkbox', { name: 'Overwrite existing tags' })).toBeChecked();
+    expect(panel.getByRole('radio', { name: 'Relaxed' })).toBeChecked();
+    await user.click(panel.getByRole('button', { name: 'Start tagging' }));
+    const submitted = { ...tagging, match_mode: 'relaxed' };
+    await waitFor(() => expect(created).toEqual([{ kind: 'tag', directory: 'B', remember_configuration: true, tagging: submitted }]));
+    expect(configurationRequests).toEqual([{ kind: 'tag', directory: 'A' }]);
+    expect(await api.getJobConfiguration({ kind: 'tag', directory: 'A' })).toEqual({ config: { kind: 'tag', tagging } });
+    expect(await api.getJobConfiguration({ kind: 'tag', directory: 'B' })).toEqual({ config: { kind: 'tag', tagging: submitted } });
   });
 
   it('tags the selected files by ID, keeps them selected and links to the new job', async () => {
     const user = userEvent.setup();
-    const { created } = renderApp('/', { files: library(3), refinement: { catalogs: ['musicbrainz', 'netease'] }, taggingPreference: ['netease', 'musicbrainz'] });
+    const { created } = renderApp('/', { files: library(3), refinement: { catalogs: ['musicbrainz', 'netease'] }, jobConfigurations: [{ directory: 'Inbox', config: { kind: 'tag', tagging: { ...defaultTaggingOptions(), catalogs: ['netease', 'musicbrainz'] } } }] });
 
     await user.click(await screen.findByRole('checkbox', { name: 'Select track-0001.flac' }));
     await user.click(screen.getByRole('checkbox', { name: 'Select track-0003.flac' }));
@@ -995,7 +1061,7 @@ describe('jobs started from the inspector', () => {
           kind: 'tag',
           directory: '',
           tagging: { ...defaultTaggingOptions(), catalogs: ['netease', 'musicbrainz'], fields: ['lyrics'] },
-          remember_sources: true,
+          remember_configuration: true,
           selection: { mode: 'files', ids: ['file-1', 'file-3'] },
         },
       ]),
@@ -1025,7 +1091,7 @@ describe('jobs started from the inspector', () => {
     const user = userEvent.setup();
     const count = 120;
     const missing = Array.from({ length: count }, (_, index) => makeItem(index));
-    const { created, itemRequests } = renderApp('/jobs/job-1', {
+    const { api, created, itemRequests } = renderApp('/jobs/job-1', {
       jobs: [makeJob({ kind: 'archive_music', directory: 'Inbox', skipped: count, missing_tags: count })],
       items: { 'job-1': missing },
     });
@@ -1036,10 +1102,13 @@ describe('jobs started from the inspector', () => {
 
     await waitFor(() =>
       expect(created).toEqual([
-        { kind: 'tag', directory: 'Inbox', tagging: defaultTaggingOptions(), selection: { mode: 'missing_tags', job_id: 'job-1' } },
+        { kind: 'tag', directory: '', remember_configuration: true, tagging: defaultTaggingOptions(), selection: { mode: 'missing_tags', job_id: 'job-1' } },
       ]),
     );
     expect(itemRequests.every((request) => request.offset < count)).toBe(true);
+    await expect(api.getJobConfiguration({ kind: 'tag', directory: 'Inbox' })).resolves.toEqual({
+      config: { kind: 'tag', tagging: defaultTaggingOptions() },
+    });
   });
 
   it('offers the missing-tags shortcut only after the job has finished', async () => {
@@ -1069,43 +1138,59 @@ describe('jobs started from the inspector', () => {
     }]));
   });
 
-  it('saves the track folder and clears the filename preference independently at submission', async () => {
+  it('uses exact archive directory configurations before the latest successful save', async () => {
     const user = userEvent.setup();
-    const { created, archivePreferences } = renderApp('/', {
-      archivePreferences: { track_filename_template: '{title}', album_directory_template: 'Albums/{album}' },
+    const configured = (directory: string, template: string) => ({
+      directory,
+      config: {
+        kind: 'archive_music' as const,
+        archive_music: { mode: 'scan' as const, albums: null, tracks: {
+          destination: '', directory_template: template, custom_directory: true, filename_template: '{title}',
+        } },
+      },
+    });
+    const a = configured('A', 'A tracks/{artist}');
+    const ab = configured('AB', 'AB tracks/{artist}');
+    const { api, created, configurationRequests } = renderApp('/?dir=A', {
+      directories: { '': ['A', 'AB', 'New'] },
+      jobConfigurations: [a, ab],
     });
     await runMenu(user, 'Archive music');
     const tracks = archiveGroup('By track');
     await user.click(tracks.getByRole('button', { name: 'Edit paths' }));
-    await user.selectOptions(tracks.getByRole('combobox', { name: 'Folder layout' }), 'custom');
-    await user.selectOptions(tracks.getByRole('combobox', { name: 'Filename' }), 'custom');
-    const rememberFilename = tracks.getByRole('checkbox', { name: 'Remember file name template' });
-    expect(rememberFilename).toBeChecked();
-    expect(tracks.getByRole('textbox', { name: 'File name template' })).toHaveValue('{title}');
-    await user.click(rememberFilename);
-    fireEvent.change(tracks.getByRole('textbox', { name: 'Folder template' }), { target: { value: 'Singles/{artist}' } });
-    await user.click(tracks.getByRole('checkbox', { name: 'Remember folder template' }));
-    expect(archivePreferences()).toMatchObject({ track_directory_template: null, track_filename_template: '{title}' });
+    const template = tracks.getByRole('textbox', { name: 'Folder template' });
+    expect(template).toHaveValue('A tracks/{artist}');
+    await user.click(await screen.findByRole('button', { name: 'Browse…' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Choose a folder' }));
+    await user.click(dialog.getByRole('button', { name: 'Music root' }));
+    await user.click(await dialog.findByRole('button', { name: 'Open AB' }));
+    await user.click(await dialog.findByRole('button', { name: 'Use AB' }));
+    expect(template).toHaveValue('A tracks/{artist}');
+    expect(configurationRequests).toEqual([{ kind: 'archive_music', directory: 'A' }]);
+
+    fireEvent.change(template, { target: { value: 'Revised/{artist}' } });
     await user.click(screen.getByRole('button', { name: 'Start archiving' }));
     await waitFor(() => expect(created[0]).toMatchObject({
-      remember_track_directory_template: true, remember_track_filename_template: false,
-      archive_music: { tracks: { destination: '', directory_template: 'Singles/{artist}', filename_template: '{title}' } },
+      directory: 'AB', remember_configuration: true,
+      archive_music: { tracks: { directory_template: 'Revised/{artist}', filename_template: '{title}' } },
     }));
-    expect(archivePreferences()).toMatchObject({
-      album_directory_template: 'Albums/{album}', track_directory_template: 'Singles/{artist}', track_filename_template: null,
-    });
+    const read = (directory: string) => api.getJobConfiguration({ kind: 'archive_music', directory });
+    expect(await read('A')).toEqual({ config: a.config });
+    expect(await read('AB')).toMatchObject({ config: configured('AB', 'Revised/{artist}').config });
+    expect(await read('New')).toEqual(await read('AB'));
   });
 
-  it('uses the current template without clearing preferences if the archive preferences endpoint fails', async () => {
+  it('uses defaults when the archive configuration cannot be read', async () => {
     const user = userEvent.setup();
-    const { created } = renderApp('/', { archivePreferenceFailure: new Error('Unavailable') });
+    const { created } = renderApp('/', { jobConfigurationFailure: new Error('Unavailable') });
     await runMenu(user, 'Archive music');
     const start = screen.getByRole('button', { name: 'Start archiving' });
     await waitFor(() => expect(start).toBeEnabled());
     await user.click(start);
-    await waitFor(() => expect(created).toHaveLength(1));
-    expect(created[0]).not.toHaveProperty('remember_track_directory_template');
-    expect(created[0]).not.toHaveProperty('remember_track_filename_template');
+    await waitFor(() => expect(created[0]).toMatchObject({
+      remember_configuration: true,
+      archive_music: { tracks: { directory_template: '{artist}', filename_template: null } },
+    }));
   });
 
   it('starts a new archive from history with only the chosen IDs and current preferences', async () => {
@@ -1123,7 +1208,12 @@ describe('jobs started from the inspector', () => {
     const { created } = renderApp('/jobs/job-1', {
       jobs: [original], files,
       items: { 'job-1': files.map((current, index) => makeJobFile(index + 1, { current }, { status: 'updated', reason: null })) },
-      archivePreferences: { track_filename_template: 'Current - {title}' },
+      jobConfigurations: [{ directory: 'Archive/Artist B', config: {
+        kind: 'archive_music',
+        archive_music: { mode: 'scan', albums: { destination: '' }, tracks: {
+          destination: '', filename_template: 'Current - {title}', custom_filename: true,
+        }, update_cue: true },
+      } }],
     });
     await user.click(await screen.findByRole('button', { name: 'Details' }));
     const historicalTracks = within(inspector()).getByText('By track', { selector: 'dt' }).nextElementSibling;
@@ -1137,8 +1227,7 @@ describe('jobs started from the inspector', () => {
     const tracks = archiveGroup('By track');
     await user.click(tracks.getByRole('button', { name: 'Edit paths' }));
     expect(tracks.getByRole('textbox', { name: 'Destination folder' })).toHaveValue('Music root');
-    expect(tracks.getByRole('combobox', { name: 'Filename' })).toHaveValue('keep');
-    await user.selectOptions(tracks.getByRole('combobox', { name: 'Filename' }), 'custom');
+    expect(tracks.getByRole('combobox', { name: 'Filename' })).toHaveValue('custom');
     expect(tracks.getByRole('textbox', { name: 'File name template' })).toHaveValue('Current - {title}');
     await user.click(screen.getByRole('button', { name: 'Start archiving' }));
     await waitFor(() => expect(created).toMatchObject([{
@@ -1156,7 +1245,7 @@ describe('jobs started from the inspector', () => {
 
     await runMenu(user, 'Find duplicates');
     await user.click(await screen.findByRole('button', { name: 'Start duplicate scan' }));
-    await waitFor(() => expect(created).toEqual([{ kind: 'find_duplicates', directory: 'Music', duplicates: { include_weak: false } }]));
+    await waitFor(() => expect(created).toEqual([{ kind: 'find_duplicates', directory: 'Music', remember_configuration: true, duplicates: { include_weak: false } }]));
   });
 });
 
@@ -1430,9 +1519,9 @@ describe('queue, resume and history', () => {
     expect(await screen.findByText(/This job can't be resumed\./)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Continue unfinished files' })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Scan /Inbox again' }));
-    expect(await within(inspector()).findByText('Folder /Inbox')).toBeInTheDocument();
+    expect(await within(inspector()).findByRole('textbox', { name: 'Folder' })).toHaveValue('/Inbox');
     await user.click(screen.getByRole('button', { name: 'Start scan' }));
-    await waitFor(() => expect(created).toEqual([{ kind: 'scan', directory: 'Inbox' }]));
+    await waitFor(() => expect(created).toEqual([{ kind: 'scan', directory: 'Inbox', remember_configuration: true }]));
   });
 
   it('offers to continue a job after it exhausts its retry budget', async () => {
@@ -1588,6 +1677,45 @@ describe('file inspector', () => {
     expect(refinementPreviews[0]).toEqual({ kind: 'single_file', file_id: file.id, revision: 'rev-1', patch: { set: { title: 'Outro' }, clear: [] } });
   });
 
+  it('keeps and restores the current draft after an earlier save is accepted for the same file', async ({ onTestFinished }) => {
+    const user = userEvent.setup();
+    const { api, refinementJobs } = renderApp('/', {
+      files: [file],
+      viewerFiles: { [file.id]: viewer },
+      refinement: { files: { [file.id]: editable } },
+    });
+    const confirmRefinement = api.confirmRefinement;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    onTestFinished(release);
+    vi.spyOn(api, 'confirmRefinement').mockImplementationOnce(async (id) => {
+      const job = await confirmRefinement(id);
+      await pending;
+      return job;
+    });
+
+    const openFile = await screen.findByRole('button', { name: 'View a.flac' });
+    await user.click(openFile);
+    await user.type(await within(inspector()).findByRole('textbox', { name: 'Title' }), ' first');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(refinementJobs).toHaveLength(1));
+    await user.click(openFile);
+    const title = await within(inspector()).findByRole('textbox', { name: 'Title' });
+    expect(title).toBeEnabled();
+    await user.clear(title);
+    await user.type(title, 'Current draft');
+    release();
+
+    expect(await screen.findByText('Manual tag edit job started', { selector: '[aria-live="polite"]' })).toBeInTheDocument();
+    expect(within(inspector()).getByRole('textbox', { name: 'Title' })).toHaveValue('Current draft');
+    expect(new URLSearchParams(window.location.search).get('file')).toBe(file.id);
+
+    await user.click(within(inspector()).getByRole('button', { name: 'Close panel' }));
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get('file')).toBeNull());
+    await user.click(openFile);
+    expect(await within(inspector()).findByRole('textbox', { name: 'Title' })).toHaveValue('Current draft');
+  });
+
   it('shows a deleted file as a record of the run with a copyable path', async () => {
     const user = userEvent.setup();
     stubClipboard();
@@ -1638,7 +1766,7 @@ describe('tag editing of several files', () => {
     expect(await screen.findByText('2 files selected')).toBeInTheDocument();
   });
 
-  it('opens the wide release matcher with both scoped apply buttons', async () => {
+  it('reviews the release scope and keeps a new tagging panel open when the release edit is accepted', async ({ onTestFinished }) => {
     const user = userEvent.setup();
     const release = { source: 'musicbrainz' as const, id: '3b8a4c1e-9f0d-4e2a-8b6c-1d2e3f4a5b6c', title: 'Blue Train', artist: 'John Coltrane', date: '1958' };
     const files = [
@@ -1646,7 +1774,7 @@ describe('tag editing of several files', () => {
       makeFile(2, { media: { title: 'Moments Notice', track: 2, album: 'Blue Train', has_cover: false } }),
       makeFile(3, { media: { title: 'Mystery', track: 9, has_cover: false } }),
     ];
-    const { refinementPreviews } = renderApp('/', {
+    const { api, refinementJobs, refinementPreviews } = renderApp('/', {
       files,
       refinement: {
         releases: { 'Blue Train': [release] },
@@ -1658,6 +1786,15 @@ describe('tag editing of several files', () => {
           },
         },
       },
+    });
+    const confirmRefinement = api.confirmRefinement;
+    let releaseResponse!: () => void;
+    const pending = new Promise<void>(resolve => { releaseResponse = resolve; });
+    onTestFinished(releaseResponse);
+    vi.spyOn(api, 'confirmRefinement').mockImplementationOnce(async (id, remember) => {
+      const job = await confirmRefinement(id, remember);
+      await pending;
+      return job;
     });
 
     for (const name of ['track-0001.flac', 'track-0002.flac', 'track-0003.flac']) {
@@ -1680,5 +1817,17 @@ describe('tag editing of several files', () => {
     await user.click(within(inspector()).getByRole('button', { name: 'Apply to all 3 selected files' }));
     await waitFor(() => expect(refinementPreviews).toHaveLength(1));
     expect(refinementPreviews[0]).toMatchObject({ kind: 'release', scope: 'all', file_ids: ['file-1', 'file-2', 'file-3'] });
+
+    await user.click(await within(inspector()).findByRole('button', { name: 'Start edit job' }));
+    await waitFor(() => expect(refinementJobs).toHaveLength(1));
+    await user.click(within(inspector()).getByRole('button', { name: 'Close panel' }));
+    await runMenu(user, 'Tag files');
+    await user.click(await within(inspector()).findByRole('checkbox', { name: 'Overwrite existing tags' }));
+    releaseResponse();
+
+    expect(await screen.findByText('Manual tag edit job started', { selector: '[aria-live="polite"]' })).toBeInTheDocument();
+    expect(within(inspector()).getByRole('checkbox', { name: 'Overwrite existing tags' })).toBeChecked();
+    expect(screen.getByText('3 files selected')).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/');
   });
 });

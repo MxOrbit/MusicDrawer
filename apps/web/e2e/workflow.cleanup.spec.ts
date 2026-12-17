@@ -1,5 +1,6 @@
+import { test } from './support/test.ts';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 import { CLEANUP_CATEGORIES } from '../src/features/cleanup/options.ts';
 import { inspector, openJob, openLibrary, openRunPanel, submitAction } from './support/console.ts';
 import { fileText, musicPath, pathExists, waitForCompletion, type ApiJob } from './support/jobs.ts';
@@ -11,7 +12,9 @@ async function submitScan(page: Page, panel: Locator, directory: string, categor
     page.waitForResponse((item) => item.request().method() === 'POST' && new URL(item.url()).pathname === '/api/jobs'),
     submitAction(panel, 'cleanup_scan'),
   ]);
-  expect(response.request().postDataJSON()).toEqual({ kind: 'cleanup_scan', directory, cleanup_scan: { categories } });
+  expect(response.request().postDataJSON()).toEqual({
+    kind: 'cleanup_scan', directory, cleanup_scan: { categories }, remember_configuration: true,
+  });
   expect(response.ok(), `Cleanup scan returned ${response.status()}`).toBe(true);
   return (await response.json()).id as string;
 }
@@ -45,7 +48,8 @@ test('reviews read-only cleanup results across pages and confirms a protected fo
   const categorySwitch = (category: string) => panel.getByRole('switch', {
     name: text('cleanup.scanCategory', { category: text(`cleanup.category.${category}`) }), exact: true,
   });
-  await expect(panel.getByRole('switch')).toHaveCount(16);
+  await expect(panel.getByRole('switch', { name: text('newJob.rememberConfiguration'), exact: true })).toBeChecked();
+  await expect(panel.getByRole('switch')).toHaveCount(CLEANUP_CATEGORIES.length * 2 + 1);
   for (const category of CLEANUP_CATEGORIES) {
     await expect(categorySwitch(category)).toBeChecked();
     await categorySwitch(category).uncheck();
@@ -139,7 +143,10 @@ test('reviews read-only cleanup results across pages and confirms a protected fo
 
   await page.getByRole('button', { name: text('cleanup.scanAgain'), exact: true }).click();
   await expect(inspector(page).getByRole('textbox', { name: text('newJob.directory') })).toHaveValue(`/${directory}`);
-  for (const category of CLEANUP_CATEGORIES) await expect(categorySwitch(category)).toBeChecked();
+  for (const category of CLEANUP_CATEGORIES) {
+    await expect(categorySwitch(category)).toBeChecked({ checked: categories.includes(category) });
+  }
+  for (const category of CLEANUP_CATEGORIES) await categorySwitch(category).check();
   const nextJob = await submitScan(page, panel, directory, CLEANUP_CATEGORIES);
   expect(nextJob).not.toBe(jobId);
   await waitForCompletion(request, nextJob);
@@ -256,6 +263,11 @@ test('runs automatic cleanup and records two confirmations under the original sc
 
   await page.getByRole('button', { name: text('cleanup.scanAgain'), exact: true }).click();
   await page.setViewportSize({ width: 320, height: 740 });
-  for (const category of CLEANUP_CATEGORIES) await expect(field('autoCleanCategory', category)).not.toBeChecked();
+  for (const category of CLEANUP_CATEGORIES) {
+    await expect(field('autoCleanCategory', category)).toBeChecked({ checked: category === 'system_clutter' });
+  }
+  await expect(panel.getByRole('button', { name: text('cleanup.scanAndClean'), exact: true })).toBeVisible();
+  expect((await (await request.get('/api/jobs')).json() as ApiJob[])
+    .filter(job => job.kind === 'cleanup_scan' && job.directory === directory).map(job => job.id)).toEqual([jobId]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });

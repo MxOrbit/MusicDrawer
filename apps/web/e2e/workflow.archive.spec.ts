@@ -1,5 +1,6 @@
+import { test } from './support/test.ts';
 import { lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { expect, test } from '@playwright/test';
+import { expect } from '@playwright/test';
 import { showAllResults, expectJobCounts, expectReasonCounts, fileBrowser, fileRow, knownJobIds, newJobSince, openJob, openLibrary, openRunPanel, startSelectionAction, submitAction, inspector } from './support/console.ts';
 import { ARCHIVE_FIXTURE, wavFile } from './support/fixture.ts';
 import { allItems, expectIdSelection, fileText, jobStatus, musicPath, pathExists, readFolder, scanFolder } from './support/jobs.ts';
@@ -238,9 +239,14 @@ test('archives only the selected files and tags them from their new folders', as
   ]);
   const body = submission.postDataJSON();
   expectIdSelection(body);
-  expect(body.archive_music).not.toHaveProperty('mode');
-  expect(body.archive_music).not.toHaveProperty('include_target_extras');
-  expect(body).toMatchObject({ archive_music: { albums: null, tracks: { destination, include_album_tracks: true } } });
+  expect(body).toMatchObject({
+    archive_music: {
+      mode: 'scan',
+      include_target_extras: false,
+      albums: null,
+      tracks: { destination, include_album_tracks: true },
+    },
+  });
   const archiveJobId = await newJobSince(request, before, 'archive_music');
   await expectJobCounts(request, archiveJobId, { updated: 2 });
   expect((await jobStatus(request, archiveJobId)).selected_count).toBe(2);

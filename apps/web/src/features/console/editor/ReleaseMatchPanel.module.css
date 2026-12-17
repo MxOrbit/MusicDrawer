@@ -22,3 +22,21 @@
   color: var(--md-ink-muted);
   font-size: var(--mantine-font-size-xs);
 }
+
+.reviewOptions {
+  display: grid;
+  flex: 1 1 12rem;
+  min-width: 0;
+  gap: var(--mantine-spacing-xs);
+}
+
+.reviewActions {
+  margin-inline-start: auto;
+}
+
+@media (max-width: 30em) {
+  .reviewOptions,
+  .reviewActions {
+    flex-basis: 100%;
+  }
+}

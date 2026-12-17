@@ -1,6 +1,13 @@
+use super::inventory::{active_selected_inputs, same_selected_inputs};
 use super::{Job, JobKind, Pool, Store};
-use crate::domain::inventory::InventoryInput;
+use crate::domain::{inventory::InventoryInput, jobs::ManualJobConfig};
 use anyhow::{Result, ensure};
+
+pub struct RefinementMemory {
+    pub(crate) inputs: Vec<InventoryInput>,
+    pub(crate) directory: String,
+    pub(crate) prefer_cache: bool,
+}
 
 impl Store {
     pub async fn save_refinement_confirmation(
@@ -70,11 +77,11 @@ impl Store {
         common_patch: &str,
         now: i64,
         single_edit: bool,
+        memory: Option<RefinementMemory>,
     ) -> Result<Option<String>> {
         ensure!(job.kind == JobKind::Refine && !inputs.is_empty());
         ensure!(!single_edit || inputs.len() == 1);
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
+        with_inventory_write!(&self.pool, tx, pg, root_key, {
             // Serialize acceptance inside the short transaction. An UPDATE
             // obtains the row write lock in both SQLite and PostgreSQL.
             let previous: Option<(Option<String>,)> = sqlx::query_as(
@@ -91,7 +98,7 @@ impl Store {
                 None => None,
                 Some((Some(id),)) => Some(id),
                 Some((None,)) => {
-                    insert_queued_job!(&mut *tx, job, root_key);
+                    let position = insert_queued_job!(&mut *tx, job, root_key);
                     if single_edit {
                         sqlx::query(
                             "UPDATE queue_entries SET single_edit = TRUE WHERE job_id = $1",
@@ -135,6 +142,28 @@ impl Store {
                     .bind(common_patch)
                     .execute(&mut *tx)
                     .await?;
+                    if let Some(memory) = memory {
+                        let ids = inputs
+                            .iter()
+                            .map(|(input, _)| &input.file.id)
+                            .collect::<Vec<_>>();
+                        let ids = serde_json::to_string(&ids)?;
+                        let current = active_selected_inputs!(&mut *tx, pg, root_key, &ids);
+                        // A concurrent inventory change invalidates the preference scope.
+                        // The accepted task still reconciles each reviewed ID when it runs.
+                        if same_selected_inputs(&memory.inputs, &current) {
+                            let config = ManualJobConfig::Refine {
+                                prefer_cache: memory.prefer_cache,
+                            };
+                            super::preferences::save_configuration!(
+                                &mut *tx,
+                                root_key,
+                                &memory.directory,
+                                &config,
+                                position
+                            );
+                        }
+                    }
                     Some(job.id.clone())
                 }
             };

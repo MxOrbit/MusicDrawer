@@ -1,10 +1,9 @@
-import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { expect, it, vi } from 'vitest';
-import type { ArchivePreferences, MusicArchiveOptions } from '../../api/types';
+import { beforeEach, expect, it } from 'vitest';
 import { Providers } from '../../app/Providers';
 import { appI18n } from '../../i18n';
-import { createFakeApi, makeJob } from '../../test/fakeApi';
+import { createFakeApi, makeFile, makeJob, type FakeApiState } from '../../test/fakeApi';
 import { JobSettings } from '../jobs/JobSettings';
 import { filterReasonsFor } from '../jobs/labels';
 import { RunZone } from '../files/FileRow';
@@ -12,22 +11,23 @@ import { ActionPanel } from '../shell/ActionPanel';
 import type { ActionTarget } from '../shell/inspectorRequest';
 import { musicArchive as copy } from './en';
 import { defaultMusicArchiveForm, toMusicArchiveOptions } from './options';
-import { useMusicArchiveForm } from './useMusicArchiveForm';
 
-function setup(target: ActionTarget = { kind: 'folder', directory: 'Inbox' }) {
+beforeEach(() => window.localStorage.clear());
+
+function setup(target: ActionTarget = { kind: 'folder', directory: 'Inbox' }, extra: Partial<FakeApiState> = {}) {
   const fake = createFakeApi({
     jobs: [], items: {},
     directories: { '': ['Inbox', 'Fav', 'Outer'] },
-    archivePreferences: { album_directory_template: 'Music/{album}', match_mode: 'relaxed' },
-    taggingPreference: ['discogs', 'musicbrainz'],
+    files: [makeFile(1, { id: 'x' }), makeFile(2, { id: 'y' })],
     refinement: { catalogs: ['musicbrainz', 'discogs'] },
+    ...extra,
   });
   render(
     <Providers api={fake.api}>
       <ActionPanel action="archive_music" target={target} onCreated={() => {}} onCancel={() => {}} />
     </Providers>,
   );
-  return { user: userEvent.setup(), created: fake.created };
+  return { ...fake, user: userEvent.setup() };
 }
 
 it('keeps both examples and the automatic attachment risk visible with collapsed settings', async () => {
@@ -49,20 +49,28 @@ it('keeps both examples and the automatic attachment risk visible with collapsed
   await user.click(submit);
   await waitFor(() => expect(created).toHaveLength(1));
   expect(created[0]).toEqual({
-    kind: 'archive_music', directory: 'Inbox',
+    kind: 'archive_music', directory: 'Inbox', remember_configuration: true,
     archive_music: { mode: 'scan', include_target_extras: false, albums: null, tracks: { destination: '', directory_template: '{artist}', filename_template: null, include_album_tracks: true }, update_cue: true },
   });
 });
 
 it('opens the normal form for a frozen selection and submits only effective remembered settings', async () => {
-  const { user, created } = setup({ kind: 'files', scope: { ids: ['x', 'y'], unavailable: 1, hidden: 1 } });
+  const { user, created } = setup({ kind: 'files', scope: { ids: ['x', 'y'], unavailable: 1, hidden: 1 } }, {
+    jobConfigurations: [{ directory: 'Inbox', config: {
+      kind: 'archive_music',
+      archive_music: {
+        ...toMusicArchiveOptions(defaultMusicArchiveForm()),
+        albums: { destination: '', directory_template: 'Music/{album}', custom_directory: true },
+      },
+    } }],
+  });
   const albums = within(await screen.findByRole('group', { name: copy.albums }));
   expect(screen.getByText(copy.selectedScope)).toBeVisible();
   expect(screen.queryByText(copy.folderScope)).toBeNull();
   expect(screen.queryByText(copy.scopeLabel)).not.toBeInTheDocument();
   await user.click(albums.getByRole('button', { name: copy.edit }));
   const layout = albums.getByRole('combobox', { name: copy.folder });
-  await user.selectOptions(layout, 'custom');
+  expect(layout).toHaveValue('custom');
   expect(albums.getByRole('textbox', { name: appI18n.t('archive.folderTemplate') })).toHaveValue('Music/{album}');
   expect(albums.queryByRole('button', { name: copy.online })).toBeNull();
   await user.selectOptions(layout, 'keep');
@@ -74,73 +82,38 @@ it('opens the normal form for a frozen selection and submits only effective reme
   await user.click(screen.getByRole('button', { name: copy.submit }));
   await waitFor(() => expect(created).toHaveLength(1));
   expect(created[0]).toMatchObject({
-    kind: 'archive_music', directory: '', selection: { mode: 'files', ids: ['x', 'y'] },
-    archive_music: { albums: { destination: null, filename_template: '{track} - {title}' } },
+    kind: 'archive_music', directory: '', remember_configuration: true, selection: { mode: 'files', ids: ['x', 'y'] },
+    archive_music: { mode: 'scan', include_target_extras: false, albums: { destination: null, filename_template: '{track} - {title}' } },
   });
-  expect(created[0]).not.toHaveProperty('archive_music.mode');
-  expect(created[0]).not.toHaveProperty('archive_music.include_target_extras');
-  expect(created[0]).not.toHaveProperty('remember_album_directory_template');
-  expect(created[0]).not.toHaveProperty('remember_sources');
-  expect(created[0]).not.toHaveProperty('remember_match_mode');
 });
 
-it('keeps the shared source preference but omits the mode preference when metadata forces strict matching', async () => {
-  const { user, created } = setup();
+it('remembers the complete album settings with the strict mode required by online metadata', async () => {
+  const form = defaultMusicArchiveForm();
+  Object.assign(form.albums, {
+    layout: '{album} ({date})', catalogs: ['discogs', 'musicbrainz'], matchMode: 'relaxed', preferCache: false,
+  });
+  const { api, user, created } = setup(undefined, {
+    jobConfigurations: [{ directory: 'Inbox', config: { kind: 'archive_music', archive_music: toMusicArchiveOptions(form) } }],
+  });
   const albums = within(await screen.findByRole('group', { name: copy.albums }));
-  const remember = { name: appI18n.t('rules.rememberMode') };
+  const remember = await screen.findByRole('switch', { name: 'Remember this configuration' });
+  await waitFor(() => expect(remember).toBeEnabled());
+  expect(screen.getAllByRole('switch', { name: 'Remember this configuration' })).toHaveLength(1);
+  expect(remember).toBeChecked();
   await user.click(albums.getByRole('button', { name: copy.online }));
-  expect(albums.getByRole('checkbox', remember)).toBeChecked();
   expect(albums.getByRole('radio', { name: appI18n.t('tagging.matchModes.relaxed') })).toBeChecked();
   await user.click(albums.getByRole('radio', { name: copy.selection.strategy.merge }));
   await user.click(albums.getByRole('checkbox', { name: copy.selection.unify }));
   await user.click(albums.getByRole('radio', { name: copy.selection.preference.online }));
-  expect(albums.queryByRole('checkbox', remember)).not.toBeInTheDocument();
+  expect(remember).toBeChecked();
   await user.click(screen.getByRole('button', { name: copy.submit }));
+  const albumsConfig = { catalogs: ['discogs', 'musicbrainz'], match_mode: 'strict', prefer_cache: false };
   await waitFor(() => expect(created[0]).toMatchObject({
-    remember_sources: true, archive_music: { albums: { match_mode: 'strict' } },
+    remember_configuration: true, archive_music: { albums: albumsConfig },
   }));
-  expect(created[0]).not.toHaveProperty('remember_match_mode');
-});
-
-it('loads archive options independently of pending preferences and preserves only the current execution mode', async () => {
-  const saved: ArchivePreferences = {
-    album_directory_template: 'Saved/{album}', album_filename_template: null,
-    track_directory_template: null, track_filename_template: null, match_mode: 'relaxed',
-  };
-  let respond!: (preferences: ArchivePreferences) => void;
-  const delayed = new Promise<ArchivePreferences>((resolve) => { respond = resolve; });
-  const { api } = createFakeApi({ jobs: [], items: {}, taggingPreference: ['musicbrainz'] });
-  vi.spyOn(api, 'getArchivePreferences').mockReturnValueOnce(delayed).mockResolvedValue(saved);
-  const { result } = renderHook(() => useMusicArchiveForm(true, 'Inbox'), {
-    wrapper: ({ children }) => <Providers api={api}>{children}</Providers>,
+  expect(await api.getJobConfiguration({ kind: 'archive_music', directory: 'Inbox' })).toMatchObject({
+    config: { kind: 'archive_music', archive_music: { albums: albumsConfig } },
   });
-  expect(result.current.pending).toBe(true);
-  act(() => result.current.setForm({ ...result.current.form, includeTargetExtras: true }));
-  const options: MusicArchiveOptions = {
-    mode: 'full', include_target_extras: true,
-    albums: {
-      destination: 'Shelf', directory_template: 'Copied/{album_artist}/{album}', custom_directory: true,
-      catalogs: ['discogs'], match_mode: 'strict',
-    },
-    tracks: null,
-  };
-  act(() => result.current.load(options));
-  await act(async () => respond(saved));
-  await waitFor(() => expect(result.current.ready).toBe(true));
-  expect(result.current.valid).toBe(false);
-  expect(result.current.options).toMatchObject({
-    mode: 'scan', include_target_extras: false, albums: options.albums, tracks: null,
-  });
-  expect(Object.values(result.current.remember).every((control) => !control.checked)).toBe(true);
-  expect(result.current.rememberRequest).toEqual({});
-  act(() => result.current.remember.album_directory_template.onChange(true));
-  expect(result.current.rememberRequest).toEqual({ remember_album_directory_template: true });
-
-  act(() => result.current.load(undefined));
-  await waitFor(() => expect(result.current.ready).toBe(true));
-  expect(result.current.valid).toBe(true);
-  expect(result.current.form.albums).toMatchObject({ customFolder: 'Saved/{album}', catalogs: ['musicbrainz'], matchMode: 'relaxed' });
-  expect(result.current.rememberRequest).toEqual({ remember_sources: true, remember_match_mode: true });
 });
 
 it('uses independent output and conflict settings above the fold and activates submission explicitly', async () => {
@@ -264,7 +237,7 @@ it('revokes the opt-in when a destination is hidden, restored or replaced', asyn
   }]));
 });
 
-it('revokes the opt-in when the source changes even with the same destination', async () => {
+it('retains the opt-in when changing source with a different destination', async () => {
   const { user, created } = setup();
   await user.click(await screen.findByRole('checkbox', { name: copy.scopeExtras }));
   await user.click(screen.getByRole('button', { name: 'Browse…' }));
@@ -272,10 +245,10 @@ it('revokes the opt-in when the source changes even with the same destination', 
   await user.click(picker.getByRole('button', { name: 'Music root' }));
   await user.click(await picker.findByRole('button', { name: 'Open Outer' }));
   await user.click(await picker.findByRole('button', { name: 'Use Outer' }));
-  expect(screen.getByRole('checkbox', { name: copy.scopeExtras })).not.toBeChecked();
+  expect(screen.getByRole('checkbox', { name: copy.scopeExtras })).toBeChecked();
   await user.click(screen.getByRole('button', { name: copy.submit }));
   await waitFor(() => expect(created).toMatchObject([{
-    directory: 'Outer', archive_music: { mode: 'scan', include_target_extras: false },
+    directory: 'Outer', archive_music: { mode: 'scan', include_target_extras: true },
   }]));
 });
 

@@ -241,7 +241,7 @@ it('uses selected child file IDs and the current tagging preferences for a new j
   const row = makeJobFile(6, {}, { status: 'failed', reason: 'tag_failed' });
   const { start, created } = assemble([tag, step(2, 'scan', 'finished')], { state: 'finished', result: 'partially_failed' }, {
     items: { [tag.job.id]: [row] },
-    taggingPreference: ['musicbrainz'],
+    jobConfigurations: [{ directory: 'Inbox', config: { kind: 'tag', tagging: defaultTaggingOptions(['musicbrainz']) } }],
   });
   const user = userEvent.setup();
   start('?step=1');
@@ -261,6 +261,7 @@ it('uses selected child file IDs and the current tagging preferences for a new j
   await waitFor(() => expect(created[0]).toMatchObject({
     kind: 'tag',
     selection: { mode: 'files', ids: [row.file_id] },
+    remember_configuration: true,
     tagging: defaultTaggingOptions(['musicbrainz']),
   }));
 });

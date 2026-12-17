@@ -33,7 +33,7 @@ it('creates an archive rule with the same name and saves the business settings w
   await user.selectOptions(dialog.getByRole('combobox', { name: t('rules.kind') }), 'archive_music');
   expect(dialog.queryByText(t('musicArchive.scopeLabel'))).not.toBeInTheDocument();
   expect(dialog.queryByText(t('newJob.sourceDirectory'))).not.toBeInTheDocument();
-  expect(dialog.queryByText(t('archiveAlbums.rememberSources'))).not.toBeInTheDocument();
+  expect(dialog.queryByRole('switch', { name: t('newJob.rememberConfiguration') })).not.toBeInTheDocument();
   expect(dialog.getByRole('note')).toHaveTextContent(t('automaticDecision.attachments'));
   const save = dialog.getByRole('button', { name: t('rules.save') });
   await waitFor(() => expect(save).toBeEnabled());

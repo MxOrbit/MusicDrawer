@@ -5,7 +5,6 @@ import { useEffect, useId, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { TemplateInput } from '../archive/TemplateInput';
 import { ALBUM_FOLDER_FIELDS, ARCHIVE_FIELDS, type ArchiveTemplateError } from '../archive/options';
-import type { RememberControl } from '../archive/preferences';
 import { DirectoryPicker } from '../library/DirectoryPicker';
 import { AttachmentPolicyField, UpdateCueField } from '../organization/CompanionFields';
 import { useCatalogs } from '../refinement/queries';
@@ -22,7 +21,6 @@ import {
   type AlbumPaths, type MusicArchiveForm, type OutputMode, type Paths,
 } from './options';
 import { conflictLabels, outputLabels, OutputEffects, releaseLabels } from './OutputSummary';
-import type { ArchiveMemory } from './useMusicArchiveForm';
 import { ArchiveScopeField } from './ArchiveScopeField';
 import classes from './MusicArchiveFields.module.css';
 
@@ -32,7 +30,6 @@ interface MusicArchiveFieldsProps {
   showErrors: boolean;
   sourceDirectory?: string;
   scopeDirectory?: string;
-  remember?: ArchiveMemory;
 }
 
 function Disclosure({ label, summary, children, invalid = false }: {
@@ -94,7 +91,6 @@ type TemplateProps = {
   onChange: (template: string) => void;
   fields: readonly string[];
   error: ArchiveTemplateError | null;
-  remember?: RememberControl & { label: string };
 };
 
 function Template({ error, ...props }: TemplateProps) {
@@ -156,10 +152,9 @@ function DiscFields({ rule, update, showErrors }: {
   );
 }
 
-function PathFields({ rule, update, remember, showErrors, children }: {
+function PathFields({ rule, update, showErrors, children }: {
   rule: Paths | AlbumPaths;
   update: (patch: Partial<Paths>) => void;
-  remember?: ArchiveMemory;
   showErrors: boolean;
   children?: ReactNode;
 }) {
@@ -167,8 +162,6 @@ function PathFields({ rule, update, remember, showErrors, children }: {
   const album = 'discMode' in rule;
   const errors = pathErrors(rule);
   const fields = album ? ALBUM_FOLDER_FIELDS : ARCHIVE_FIELDS;
-  const folderMemory = album ? remember?.album_directory_template : remember?.track_directory_template;
-  const nameMemory = album ? remember?.album_filename_template : remember?.track_filename_template;
   const layouts = album ? albumLayouts.map((value) => ({ value, label: value })) : [
     { value: '{artist}', label: t('archive.layouts.artist') }, { value: '', label: t('archive.layouts.none') },
   ];
@@ -189,8 +182,7 @@ function PathFields({ rule, update, remember, showErrors, children }: {
           {rule.layout === 'custom' ? (
             <>
               <Template label={t('archive.folderTemplate')} fields={fields} value={rule.customFolder}
-                onChange={(customFolder) => update({ customFolder })} error={showErrors ? errors.folder : null}
-                remember={folderMemory && { ...folderMemory, label: t('archive.rememberFolderTemplate') }} />
+                onChange={(customFolder) => update({ customFolder })} error={showErrors ? errors.folder : null} />
               <Fallback fields={fields} value={rule.fallbackFolder} error={showErrors ? errors.fallbackFolder : null}
                 onChange={(fallbackFolder) => update({ fallbackFolder })} />
             </>
@@ -208,8 +200,7 @@ function PathFields({ rule, update, remember, showErrors, children }: {
       {rule.filename === 'custom' ? (
         <>
           <Template label={t('archive.filenameTemplate')} value={rule.customName} fields={ARCHIVE_FIELDS}
-            error={showErrors ? errors.filename : null} onChange={(customName) => update({ customName })}
-            remember={nameMemory && { ...nameMemory, label: t('archive.rememberFilenameTemplate') }} />
+            error={showErrors ? errors.filename : null} onChange={(customName) => update({ customName })} />
           {rule.layout === 'keep' ? <Text size="xs" c="dimmed">{t('musicArchive.renameMissing')}</Text> : (
             <NativeSelect label={t('musicArchive.nameMissing')} value={rule.skipMissingName ? 'skip' : 'keep'}
               data={[{ value: 'keep', label: t('musicArchive.nameFallback') }, { value: 'skip', label: t('musicArchive.skip') }]}
@@ -296,10 +287,9 @@ function AlbumMetadataFields({ rule, update }: { rule: AlbumPaths; update: (patc
   );
 }
 
-function AlbumOptions({ rule, update, remember }: {
+function AlbumOptions({ rule, update }: {
   rule: AlbumPaths;
   update: (patch: Partial<AlbumPaths>) => void;
-  remember?: ArchiveMemory;
 }) {
   const { t } = useTranslation();
   const catalogs = useCatalogs();
@@ -327,11 +317,10 @@ function AlbumOptions({ rule, update, remember }: {
           {online ? (
             <>
               <CatalogOrderField value={chosen} onChange={(selected) => update({ catalogs: selected })}
-                description={t('archiveAlbums.catalogOrder')}
-                remember={remember && { ...remember.sources, label: t('archiveAlbums.rememberSources') }} />
+                description={t('archiveAlbums.catalogOrder')} />
               <PreferSourceCache checked={rule.preferCache} onChange={(preferCache) => update({ preferCache })} />
               {strict ? <Text size="sm">{t('tagging.matchMode')} · {t('tagging.matchModes.strict')}</Text>
-                : <MatchModeField context="archiveAlbums" value={rule.matchMode} remember={remember?.match_mode}
+                : <MatchModeField context="archiveAlbums" value={rule.matchMode}
                     onChange={(matchMode) => update({ matchMode })} />}
             </>
           ) : null}
@@ -424,7 +413,7 @@ function Rule({ label, rule, scope, update, children }: {
 }
 
 export function MusicArchiveFields({ value, onChange: commit, showErrors, sourceDirectory,
-  scopeDirectory = sourceDirectory, remember }: MusicArchiveFieldsProps) {
+  scopeDirectory = sourceDirectory }: MusicArchiveFieldsProps) {
   const { t } = useTranslation();
   const { albums, tracks } = value;
   const onChange = (next: MusicArchiveForm) => commit(updateArchiveForm(value, next));
@@ -444,11 +433,11 @@ export function MusicArchiveFields({ value, onChange: commit, showErrors, source
       <Rule label={t('musicArchive.albums')} rule={albums} scope={t('musicArchive.albumScope')} update={updateAlbums}>
         <UnitSelectionFields rule={albums} update={updateAlbums} directoryError={directoryError(albums)} />
         <AlbumMetadataFields rule={albums} update={updateAlbums} />
-        <PathFields rule={albums} update={updateAlbums} remember={remember} showErrors={showErrors}>
+        <PathFields rule={albums} update={updateAlbums} showErrors={showErrors}>
           <DiscFields rule={albums} update={updateAlbums} showErrors={showErrors} />
         </PathFields>
         {albums.layout !== 'keep' ? (
-          <AlbumOptions rule={albums} update={updateAlbums} remember={remember} />
+          <AlbumOptions rule={albums} update={updateAlbums} />
         ) : null}
       </Rule>
       <Rule label={t('musicArchive.tracks')} rule={tracks} scope={t(all ? 'musicArchive.allScope' : 'musicArchive.trackScope')} update={updateTracks}>
@@ -458,7 +447,7 @@ export function MusicArchiveFields({ value, onChange: commit, showErrors, source
             onChange={(event) => updateTracks({ includeAlbumTracks: event.currentTarget.value === 'all' })} />
         ) : null}
         <UnitSelectionFields rule={tracks} update={updateTracks} directoryError={directoryError(tracks)} />
-        <PathFields rule={tracks} update={updateTracks} remember={remember} showErrors={showErrors} />
+        <PathFields rule={tracks} update={updateTracks} showErrors={showErrors} />
       </Rule>
       {bothOff ? <Alert color="red" role="alert">{t('musicArchive.disabled')}</Alert> : (
         <>

@@ -14,7 +14,7 @@ import {
 } from '../api/refinement';
 import {
   isJobActive,
-  type ArchivePreferences,
+  type CreateJobRequest,
   type DuplicateGroup,
   type FileRecord,
   type FileResult,
@@ -35,14 +35,16 @@ import {
   type SelectionReview,
   type Source,
   type SourceConfig,
-  type TaggingPreferences,
+  type JobPreferenceScope,
+  type ManualJobConfig,
   type TaskRule,
   type WorkflowSummary,
 } from '../api/types';
 import { isUnresolvedTimeout, pairQualifies } from '../features/duplicates/groups';
 import { resultReasons } from '../features/jobs/labels';
 import { JOB_OUTCOMES } from '../features/jobs/outcomes';
-import { needsCatalogs as needsArchiveCatalogs, toMusicArchiveForm } from '../features/musicArchive/options';
+import { cleanupCategories } from '../features/cleanup/options';
+import { commonDirectory } from '../features/library/paths';
 import { defaultTaggingOptions, normalizeTagging } from '../features/tagging/options';
 
 /** The result type the server records for a result. Organizers report missing input tags, a tag job reports an empty answer. */
@@ -213,14 +215,10 @@ export interface FakeApiState {
   /** Errors the viewer answers for a file ID. */
   viewerFailures?: Record<string, Error>;
   refinement?: FakeRefinementState;
-  /** The sources the server remembers for one-off tag jobs. Without them none are remembered. */
-  taggingPreference?: Catalog[] | null;
-  taggingMatchMode?: TaggingPreferences['match_mode'];
+  /** Saved configurations in acceptance order, oldest first. */
+  jobConfigurations?: readonly { directory: string; config: ManualJobConfig }[];
+  jobConfigurationFailure?: Error;
   rules?: TaskRule[];
-  /** Makes reading the remembered sources fail. */
-  taggingPreferenceFailure?: Error;
-  archivePreferences?: Partial<ArchivePreferences>;
-  archivePreferenceFailure?: Error;
   jobs: Job[];
   workflows?: Record<string, WorkflowSummary>;
   attempts?: Record<string, JobAttempt[]>;
@@ -321,17 +319,10 @@ export function createFakeApi(state: FakeApiState) {
   const lookupRequests: string[][] = [];
   const jobLookupRequests: { jobId: string; ids: string[] }[] = [];
   const created: unknown[] = [];
-  let taggingPreference: Catalog[] | null = state.taggingPreference ?? null;
-  let taggingMatchMode = state.taggingMatchMode;
+  const configurationRequests: JobPreferenceScope[] = [];
+  const configurations = new Map<JobKind, Map<string, ManualJobConfig>>();
   const rules = [...(state.rules ?? [])];
-  let taggingPreferenceReads = 0;
-  const archivePreferences: ArchivePreferences = {
-    album_directory_template: null,
-    album_filename_template: null,
-    track_directory_template: null,
-    track_filename_template: null,
-    ...state.archivePreferences,
-  };
+  for (const { directory, config } of state.jobConfigurations ?? []) saveConfiguration(directory, config);
   const reasonCountRequests: string[] = [];
   const outcomeRequests: string[] = [];
   const detailRequests: DetailRequest[] = [];
@@ -353,7 +344,7 @@ export function createFakeApi(state: FakeApiState) {
   const resumed: string[] = [];
   const cancelled: string[] = [];
   const releaseSearches: { source: Catalog; q: string; kind: string }[] = [];
-  const confirmations = new Map<string, { request: RefinementRequest; job: Job | null }>();
+  const confirmations = new Map<string, { request: RefinementRequest; targets: string[]; job: Job | null }>();
   /** Files a duplicate deletion removed. They stay in job results as deleted files. */
   const removedPaths = new Set<string>();
   let previewCount = 0;
@@ -412,6 +403,70 @@ export function createFakeApi(state: FakeApiState) {
 
   function selectableIds(rows: readonly { current?: FileRecord | null; file_id?: string | null }[]): string[] {
     return rows.flatMap((row) => (row.file_id && row.current && isListed(row.current) ? [row.file_id] : []));
+  }
+
+  function saveConfiguration(directory: string, config: ManualJobConfig) {
+    const byDirectory = configurations.get(config.kind) ?? new Map<string, ManualJobConfig>();
+    // Reinsert an updated directory at the end, just as a new acceptance gets a new queue position.
+    byDirectory.delete(directory);
+    byDirectory.set(directory, structuredClone(config));
+    configurations.set(config.kind, byDirectory);
+  }
+
+  function configurationDirectory(kind: JobKind, directory: string, selection: JobPreferenceScope['selection']) {
+    if (!selection) return directory;
+    let ids: string[];
+    if (selection.mode === 'missing_tags') {
+      const source = state.jobs.find((job) => job.id === selection.job_id);
+      if (kind !== 'tag' || source?.kind !== 'archive_music' || source.state !== 'finished'
+        || source.missing_tags === 0 || (directory !== '' && directory !== source.directory)) {
+        throw new ApiError(400, 'invalid_selection', 'Selection is not valid');
+      }
+      ids = selectableIds(jobRows(source.id).filter(({ result }) => result.missing.length > 0 || result.reason === 'missing_tags'));
+    } else {
+      ids = selection.ids;
+      if (!ids.length || new Set(ids).size !== ids.length) {
+        throw new ApiError(400, 'invalid_selection', 'Selection is not valid');
+      }
+    }
+    const paths = ids.map((id) => {
+      const record = recordById(id);
+      if (!record || !isListed(record) || !inDirectory(record.path, directory)) {
+        throw new ApiError(409, 'selection_changed', 'Selection changed');
+      }
+      return record.path;
+    });
+    if (!paths.length) throw new ApiError(409, 'selection_changed', 'Selection changed');
+    return commonDirectory(paths);
+  }
+
+  function manualConfiguration(body: CreateJobRequest, tagging: NonNullable<Job['tagging']>): ManualJobConfig {
+    switch (body.kind) {
+      case 'scan': return { kind: 'scan' };
+      case 'tag': return { kind: 'tag', tagging };
+      case 'find_duplicates':
+        return { kind: 'find_duplicates', duplicates: { include_weak: body.duplicates?.include_weak ?? false } };
+      case 'cleanup_scan': {
+        const cleanup = body.cleanup_scan;
+        const autoClean = cleanupCategories(cleanup?.auto_clean ?? []);
+        return {
+          kind: 'cleanup_scan',
+          cleanup_scan: {
+            categories: cleanupCategories(cleanup?.categories),
+            ...(autoClean.length ? { auto_clean: autoClean } : {}),
+            ...(cleanup?.force_invalid_symlinks ? { force_invalid_symlinks: true } : {}),
+          },
+        };
+      }
+      case 'archive_music': {
+        if (!body.archive_music) throw new ApiError(400, 'invalid_job', 'Archive configuration is required');
+        const archive = body.archive_music;
+        const mode = body.selection ? 'scan' : archive.mode ?? 'scan';
+        const includeExtras = mode === 'scan' && !body.selection && archive.include_target_extras
+          && [archive.albums, archive.tracks].some((rule) => rule?.destination != null && rule.destination !== (body.directory ?? ''));
+        return { kind: 'archive_music', archive_music: { ...archive, mode, include_target_extras: Boolean(includeExtras) } };
+      }
+    }
   }
 
   function libraryMatches(query: ListQuery): FileRecord[] {
@@ -549,7 +604,7 @@ export function createFakeApi(state: FakeApiState) {
     }
     previewCount += 1;
     const confirmation = targets.length === 0 ? null : `00000000-0000-4000-8000-${String(previewCount).padStart(12, '0')}`;
-    if (confirmation !== null) confirmations.set(confirmation, { request, job: null });
+    if (confirmation !== null) confirmations.set(confirmation, { request, targets, job: null });
     return {
       confirmation_id: confirmation,
       selected_count: ids.length,
@@ -773,46 +828,19 @@ export function createFakeApi(state: FakeApiState) {
       }
       const defaultDiscogs = body.kind === 'tag' && body.tagging == null && state.refinement?.catalogs?.includes('discogs');
       const tagging = normalizeTagging(body.tagging, defaultDiscogs ? ['discogs'] : []);
+      const directory = body.directory ?? '';
+      const preferenceDirectory = configurationDirectory(body.kind, directory, body.selection);
+      const config = manualConfiguration(body, tagging);
       const job = queueJob({
         kind: body.kind,
-        directory: body.directory ?? '',
+        directory,
         tagging,
-        archive_music: body.archive_music ?? null,
-        duplicates: body.duplicates ?? null,
+        archive_music: config.kind === 'archive_music' ? config.archive_music : null,
+        duplicates: config.kind === 'find_duplicates' ? config.duplicates : null,
+        cleanup_scan: config.kind === 'cleanup_scan' ? config.cleanup_scan : null,
       });
-      if (body.kind === 'tag') {
-        if (body.remember_match_mode != null) {
-          taggingMatchMode = body.remember_match_mode ? tagging.match_mode : null;
-        }
-        if (body.remember_sources != null) {
-          taggingPreference = body.remember_sources ? [...tagging.catalogs] : null;
-        }
-      }
-      if (body.kind === 'archive_music' && body.archive_music) {
-        const form = toMusicArchiveForm(body.archive_music);
-        if (needsArchiveCatalogs(form)) {
-          if (body.remember_match_mode != null) {
-            archivePreferences.match_mode = body.remember_match_mode ? form.albums.matchMode : null;
-          }
-          if (form.albums.catalogs && body.remember_sources != null) {
-            taggingPreference = body.remember_sources ? [...form.albums.catalogs] : null;
-          }
-        }
-        for (const [kind, rule] of [['album', body.archive_music.albums], ['track', body.archive_music.tracks]] as const) {
-          if (!rule) continue;
-          const rememberFolder = body[`remember_${kind}_directory_template`];
-          if (rememberFolder != null) {
-            archivePreferences[`${kind}_directory_template`] = rememberFolder ? rule.directory_template ?? null : null;
-            archivePreferences[`${kind}_custom_directory`] = rememberFolder ? rule.custom_directory ?? false : null;
-            archivePreferences[`${kind}_fallback_directory`] = rememberFolder ? rule.fallback_directory ?? null : null;
-          }
-          const rememberName = body[`remember_${kind}_filename_template`];
-          if (rememberName != null) {
-            archivePreferences[`${kind}_filename_template`] = rememberName ? rule.filename_template ?? null : null;
-            archivePreferences[`${kind}_custom_filename`] = rememberName ? rule.custom_filename ?? false : null;
-            archivePreferences[`${kind}_skip_missing_filename`] = rememberName ? rule.skip_missing_filename ?? null : null;
-          }
-        }
+      if (body.remember_configuration && body.selection?.mode !== 'retry_items') {
+        saveConfiguration(preferenceDirectory, config);
       }
       return job;
     },
@@ -989,14 +1017,13 @@ export function createFakeApi(state: FakeApiState) {
     refinementCoverUrl(fileId, revision) {
       return `http://localhost/api/refinement/cover?file_id=${encodeURIComponent(fileId)}&revision=${encodeURIComponent(revision)}`;
     },
-    async getArchivePreferences() {
-      if (state.archivePreferenceFailure !== undefined) throw state.archivePreferenceFailure;
-      return { ...archivePreferences };
-    },
-    async getTaggingPreferences() {
-      taggingPreferenceReads += 1;
-      if (state.taggingPreferenceFailure !== undefined) throw state.taggingPreferenceFailure;
-      return { catalogs: taggingPreference, ...(taggingMatchMode == null ? {} : { match_mode: taggingMatchMode }) };
+    async getJobConfiguration(scope) {
+      configurationRequests.push(structuredClone(scope));
+      if (state.jobConfigurationFailure !== undefined) throw state.jobConfigurationFailure;
+      const directory = configurationDirectory(scope.kind, scope.directory ?? '', scope.selection);
+      const byDirectory = configurations.get(scope.kind);
+      const config = byDirectory?.get(directory) ?? Array.from(byDirectory?.values() ?? []).at(-1) ?? null;
+      return { config: structuredClone(config) };
     },
     async listCatalogs() {
       return (state.refinement?.catalogs ?? ['musicbrainz']) as Catalog[];
@@ -1016,12 +1043,20 @@ export function createFakeApi(state: FakeApiState) {
       refinementPreviews.push(request);
       return preview(request);
     },
-    async confirmRefinement(confirmationId) {
+    async confirmRefinement(confirmationId, rememberConfiguration) {
       const confirmation = confirmations.get(confirmationId);
       if (confirmation === undefined) throw new ApiError(404, 'refinement_confirmation_unavailable', 'expired');
       if (confirmation.job === null) {
         confirmation.job = queueJob({ kind: 'refine' });
         refinementJobs.push(confirmation.request);
+        const { request } = confirmation;
+        if (rememberConfiguration && request.kind === 'release') {
+          const paths = confirmation.targets.flatMap((id) => {
+            const record = recordById(id);
+            return record?.availability === 'available' ? [record.path] : [];
+          });
+          if (paths.length) saveConfiguration(commonDirectory(paths), { kind: 'refine', prefer_cache: request.prefer_cache ?? true });
+        }
       }
       return confirmation.job;
     },
@@ -1029,9 +1064,7 @@ export function createFakeApi(state: FakeApiState) {
 
   return {
     api,
-    taggingPreference: () => taggingPreference,
-    taggingPreferenceReads: () => taggingPreferenceReads,
-    archivePreferences: () => ({ ...archivePreferences }),
+    configurationRequests,
     itemRequests,
     libraryRequests,
     selectionRequests,

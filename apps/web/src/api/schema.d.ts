@@ -4,22 +4,6 @@
  */
 
 export interface paths {
-    "/api/archive/preferences": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["archive_preferences"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/directories": {
         parameters: {
             query?: never;
@@ -47,6 +31,23 @@ export interface paths {
         put?: never;
         /** Submit a batch job. Manual refinement uses `POST /api/refinement/jobs`. */
         post: operations["create_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Read the remembered configuration for a manual job without changing its freshness. */
+        post: operations["job_preferences"];
         delete?: never;
         options?: never;
         head?: never;
@@ -932,23 +933,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/tagging/preferences": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Read the manual tagging mode and shared source order. */
-        get: operations["tagging_preferences"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/viewer/audio": {
         parameters: {
             query?: never;
@@ -1057,21 +1041,6 @@ export interface components {
         ArchiveMode: "full" | "database" | "scan";
         /** @enum {string} */
         ArchiveOutput: "move" | "copy" | "link";
-        ArchivePreferences: {
-            album_custom_directory?: boolean | null;
-            album_custom_filename?: boolean | null;
-            album_directory_template: string | null;
-            album_fallback_directory?: string | null;
-            album_filename_template?: string | null;
-            album_skip_missing_filename?: boolean | null;
-            match_mode?: null | components["schemas"]["MatchMode"];
-            track_custom_directory?: boolean | null;
-            track_custom_filename?: boolean | null;
-            track_directory_template: string | null;
-            track_fallback_directory?: string | null;
-            track_filename_template: string | null;
-            track_skip_missing_filename?: boolean | null;
-        };
         ArchiveRootCause: {
             /** @description Inventory ID for selecting the file or retrieving its recorded result. */
             file_id?: string | null;
@@ -1362,23 +1331,18 @@ export interface components {
             directory?: string;
             duplicates?: null | components["schemas"]["DuplicateOptions"];
             kind: components["schemas"]["JobKind"];
-            remember_album_directory_template?: boolean | null;
-            remember_album_filename_template?: boolean | null;
-            /** @description Remember or clear the matching mode for this task only. Omit to preserve it. */
-            remember_match_mode?: boolean | null;
             /**
-             * @description For `tag` jobs and archive jobs with online album information enabled for the template.
-             *     True remembers the chosen source order, false clears it and omission keeps it.
-             *     The change takes effect when the job is accepted.
+             * @description Save the complete configuration when a new manual job is accepted.
+             *     Omission and false keep existing preferences. Retry submissions never write preferences.
              */
-            remember_sources?: boolean | null;
-            remember_track_directory_template?: boolean | null;
-            remember_track_filename_template?: boolean | null;
+            remember_configuration?: boolean | null;
             selection?: null | components["schemas"]["JobSelection"];
             tagging?: null | components["schemas"]["TaggingOptions"];
         };
         CreateRefinementJob: {
             confirmation_id: string;
+            /** @description Remember the release's cache preference on first acceptance. Defaults to false. */
+            remember_configuration?: boolean | null;
         };
         CreateRule: {
             config: components["schemas"]["RuleConfig"];
@@ -1663,6 +1627,14 @@ export interface components {
         };
         /** @enum {string} */
         JobPhase: "enumerating" | "computing_scope" | "planning_archive" | "checking_conflicts" | "executing" | "finalizing" | "cancelling";
+        JobPreferenceResponse: {
+            config: null | components["schemas"]["ManualJobConfig"];
+        };
+        JobPreferenceScope: {
+            directory?: string;
+            kind: components["schemas"]["JobKind"];
+            selection?: null | components["schemas"]["JobSelection"];
+        };
         /** @enum {string} */
         JobRecovery: "resume" | "restart" | "unavailable";
         JobSelection: {
@@ -1817,6 +1789,30 @@ export interface components {
         LookupOutcome: "found" | "no_data" | "no_match" | "failed" | "not_queried";
         /** @enum {string} */
         LoserDisposition: "standard_path" | "move_to_directory" | "keep" | "delete";
+        ManualJobConfig: {
+            /** @enum {string} */
+            kind: "scan";
+        } | {
+            /** @enum {string} */
+            kind: "tag";
+            tagging: components["schemas"]["TaggingOptions"];
+        } | {
+            archive_music: components["schemas"]["MusicArchiveOptions"];
+            /** @enum {string} */
+            kind: "archive_music";
+        } | {
+            duplicates: components["schemas"]["DuplicateOptions"];
+            /** @enum {string} */
+            kind: "find_duplicates";
+        } | {
+            cleanup_scan: components["schemas"]["CleanupOptions"];
+            /** @enum {string} */
+            kind: "cleanup_scan";
+        } | {
+            /** @enum {string} */
+            kind: "refine";
+            prefer_cache: boolean;
+        };
         /** @enum {string} */
         MatchLevel: "all" | "strict" | "weak";
         /** @enum {string} */
@@ -2370,11 +2366,6 @@ export interface components {
             /** @description Read valid source cache entries first. Defaults to true. */
             prefer_cache?: boolean;
         };
-        TaggingPreferences: {
-            /** @description Shared source order for manual tagging and online album archiving. Null uses the defaults. */
-            catalogs: components["schemas"]["Catalog"][] | null;
-            match_mode?: null | components["schemas"]["MatchMode"];
-        };
         TaskRule: {
             config: components["schemas"]["RuleConfig"];
             id: string;
@@ -2482,33 +2473,6 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    archive_preferences: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ArchivePreferences"];
-                };
-            };
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
     directories: {
         parameters: {
             query?: {
@@ -2614,6 +2578,53 @@ export interface operations {
                 };
             };
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    job_preferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JobPreferenceScope"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobPreferenceResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5026,33 +5037,6 @@ export interface operations {
                 };
             };
             503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-        };
-    };
-    tagging_preferences: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TaggingPreferences"];
-                };
-            };
-            500: {
                 headers: {
                     [name: string]: unknown;
                 };

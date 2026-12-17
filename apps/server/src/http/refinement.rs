@@ -61,6 +61,8 @@ pub(super) struct ReleaseQuery {
 #[serde(deny_unknown_fields)]
 pub(super) struct CreateRefinementJob {
     confirmation_id: String,
+    /// Remember the release's cache preference on first acceptance. Defaults to false.
+    remember_configuration: Option<bool>,
 }
 
 #[derive(ToSchema)]
@@ -188,7 +190,10 @@ pub(super) async fn create_job(
 ) -> Result<(StatusCode, Json<Job>), ApiError> {
     let Json(input) = input.map_err(|_| invalid())?;
     let mut job = app
-        .submit_refinement(&input.confirmation_id)
+        .submit_refinement(
+            &input.confirmation_id,
+            input.remember_configuration.unwrap_or(false),
+        )
         .await
         .map_err(error)?;
     app.decorate_job(&mut job).await.map_err(internal)?;

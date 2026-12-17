@@ -1,5 +1,6 @@
-import { readFileSync, statSync } from 'node:fs';
-import { expect, test } from '@playwright/test';
+import { test } from './support/test.ts';
+import { mkdirSync, readFileSync, statSync } from 'node:fs';
+import { expect } from '@playwright/test';
 import { expectJobCounts, fileRow, inspector, knownJobIds, newJobSince, openJob, openLibrary, openRunPanel, showAllResults, startSelectionAction, submitAction } from './support/console.ts';
 import { ALBUM_ARCHIVE_FIXTURE } from './support/fixture.ts';
 import { allItems, expectIdSelection, fileText, musicPath, pathExists, scanFolder } from './support/jobs.ts';
@@ -11,6 +12,7 @@ const { source, picks, destination, picksDestination, whole, complete, partial, 
 test('archives a two-disc album with its attachments and splits another folder by release', async ({ page, request }) => {
   await openLibrary(page, source);
   const panel = await openRunPanel(page, 'archive_music');
+  await panel.getByRole('switch', { name: text('newJob.rememberConfiguration') }).uncheck();
   const albums = archiveRule(panel, 'albums');
   await chooseArchiveDestination(albums, page, destination);
   await expect(albums.getByRole('combobox', { name: text('musicArchive.disc'), exact: true })).toHaveValue('auto');
@@ -72,18 +74,18 @@ test('moves a full and a partial album selection while preserving the unselected
   const cache = albums.getByRole('checkbox', { name: text('sourceCache.prefer'), exact: true });
   const sources = albums.getByRole('combobox', { name: text('tagging.catalogs'), exact: true });
   const mode = albums.getByRole('radiogroup', { name: text('tagging.matchMode'), exact: true });
-  const rememberMode = albums.getByRole('checkbox', { name: text('rules.rememberMode'), exact: true });
+  const remember = panel.getByRole('switch', { name: text('newJob.rememberConfiguration'), exact: true });
   await expect(lookup).toBeChecked();
   await expect(sources).toBeVisible();
-  await expect(rememberMode).toBeVisible();
-  await expect(rememberMode).not.toBeChecked();
+  await expect(remember).toBeChecked();
+  await remember.uncheck();
   await expect(cache).toBeChecked();
   await cache.uncheck();
   await lookup.uncheck();
   await expect(sources).toBeHidden();
   await expect(cache).toBeHidden();
   await expect(mode).toBeHidden();
-  await expect(rememberMode).toBeHidden();
+  await expect(remember).not.toBeChecked();
   await lookup.check();
   await expect(sources).toBeVisible();
   await expect(cache).not.toBeChecked();
@@ -99,14 +101,9 @@ test('moves a full and a partial album selection while preserving the unselected
   const body = submitted.postDataJSON();
   expectIdSelection(body);
   expect([...body.selection.ids].sort()).toEqual(expectedIds.sort());
-  expect(body).toMatchObject({ archive_music: { albums: { lookup_release_date: true, prefer_cache: false, match_mode: 'relaxed' } } });
-  expect(body).not.toHaveProperty('remember_match_mode');
+  expect(body).toMatchObject({ remember_configuration: false, archive_music: { albums: { lookup_release_date: true, prefer_cache: false, match_mode: 'relaxed' } } });
   const jobId = await newJobSince(request, before, 'archive_music');
   await expectJobCounts(request, jobId, { updated: 3, skipped: 0, failed: 0 });
-  const preferences = await request.get('/api/archive/preferences');
-  await expect(preferences).toBeOK();
-  expect((await preferences.json()).match_mode ?? null).toBeNull();
-
   await openJob(page, jobId);
   await page.getByRole('button', { name: text('inspector.details'), exact: true }).click();
   await expect(inspector(page).getByText(text('tagging.matchModes.relaxed'), { exact: true })).toBeVisible();
@@ -131,4 +128,64 @@ test('moves a full and a partial album selection while preserving the unselected
   expect(fileText(cover)).toBe(`cover of ${partial.album}`);
   expect(fileText(`${partialPath}/${companions[0]}`)).toBe(fileText(cover));
   expect(statSync(musicPath(`${partialPath}/${companions[0]}`)).ino).not.toBe(coverInode);
+});
+
+test('keeps target extras across a valid source change and persists the switch by action', async ({ page, request }) => {
+  const initial = 'Configuration Initial Source';
+  const alternate = 'Configuration Alternate Source';
+  const target = 'Configuration Target';
+  for (const path of [initial, alternate, target]) mkdirSync(musicPath(path));
+
+  await openLibrary(page, initial);
+  let panel = await openRunPanel(page, 'archive_music');
+  const remember = () => panel.getByRole('switch', { name: text('newJob.rememberConfiguration'), exact: true });
+  await expect(remember()).toHaveCount(1);
+  await expect(remember()).toBeChecked();
+  await remember().uncheck();
+  await page.reload();
+  panel = await openRunPanel(page, 'tag');
+  await expect(remember()).toBeChecked();
+  await panel.getByRole('button', { name: text('controls.cancel'), exact: true }).click();
+  panel = await openRunPanel(page, 'archive_music');
+  await expect(remember()).not.toBeChecked();
+
+  await archiveRule(panel, 'albums').getByRole('switch', { name: text('musicArchive.albums'), exact: true }).uncheck();
+  await chooseArchiveDestination(archiveRule(panel, 'tracks'), page, target);
+  const extras = panel.getByRole('checkbox', { name: text('musicArchive.scopeExtras'), exact: true });
+  await extras.check();
+
+  async function chooseSource(directory: string) {
+    await panel.getByRole('button', { name: text('newJob.browse'), exact: true }).click();
+    const picker = page.getByRole('dialog', { name: text('directoryPicker.title'), exact: true });
+    await picker.getByRole('button', { name: text('directoryPicker.root'), exact: true }).click();
+    await picker.getByRole('button', { name: text('directoryPicker.openFolder', { name: directory }), exact: true }).click();
+    await picker.getByRole('button', { name: text('directoryPicker.selectNamed', { name: directory }), exact: true }).click();
+    await expect(panel.getByRole('textbox', { name: text('newJob.sourceDirectory'), exact: true })).toHaveValue(`/${directory}`);
+  }
+
+  const submit = panel.getByRole('button', { name: text('musicArchive.submit'), exact: true });
+  await chooseSource(alternate);
+  await expect(extras).toBeChecked();
+  await expect(submit).toBeEnabled();
+
+  await chooseSource(target);
+  await expect(extras).toBeChecked();
+  await expect(extras).toHaveAttribute('aria-invalid', 'true');
+  await expect(submit).toBeDisabled();
+  await chooseSource(alternate);
+  await expect(extras).toBeChecked();
+  await expect(submit).toBeEnabled();
+  const before = await knownJobIds(request);
+  const [accepted] = await Promise.all([
+    page.waitForResponse(entry => entry.request().method() === 'POST' && new URL(entry.url()).pathname === '/api/jobs'),
+    submitAction(panel, 'archive_music'),
+  ]);
+  expect(accepted.ok()).toBe(true);
+  expect(accepted.request().postDataJSON()).toMatchObject({
+    directory: alternate, remember_configuration: false, archive_music: {
+      mode: 'scan', include_target_extras: true, tracks: { destination: target },
+    },
+  });
+  const id = await newJobSince(request, before, 'archive_music');
+  await expectJobCounts(request, id, { failed: 0 });
 });

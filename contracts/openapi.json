@@ -9,34 +9,6 @@
     "version": "0.1.0"
   },
   "paths": {
-    "/api/archive/preferences": {
-      "get": {
-        "tags": [],
-        "operationId": "archive_preferences",
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ArchivePreferences"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/directories": {
       "get": {
         "tags": [],
@@ -183,6 +155,65 @@
             }
           },
           "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/preferences": {
+      "post": {
+        "tags": [],
+        "summary": "Read the remembered configuration for a manual job without changing its freshness.",
+        "operationId": "job_preferences",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JobPreferenceScope"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobPreferenceResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "500": {
             "description": "",
             "content": {
               "application/json": {
@@ -4101,35 +4132,6 @@
         }
       }
     },
-    "/api/tagging/preferences": {
-      "get": {
-        "tags": [],
-        "summary": "Read the manual tagging mode and shared source order.",
-        "operationId": "tagging_preferences",
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaggingPreferences"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/viewer/audio": {
       "get": {
         "tags": [
@@ -4662,99 +4664,6 @@
           "copy",
           "link"
         ]
-      },
-      "ArchivePreferences": {
-        "type": "object",
-        "required": [
-          "album_directory_template",
-          "track_directory_template",
-          "track_filename_template"
-        ],
-        "properties": {
-          "album_custom_directory": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "album_custom_filename": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "album_directory_template": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "album_fallback_directory": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "album_filename_template": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "album_skip_missing_filename": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "match_mode": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/MatchMode",
-                "description": "Remembered manual archive mode for a template that uses online album information."
-              }
-            ]
-          },
-          "track_custom_directory": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "track_custom_filename": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "track_directory_template": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "track_fallback_directory": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "track_filename_template": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "track_skip_missing_filename": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          }
-        }
       },
       "ArchiveRootCause": {
         "type": "object",
@@ -5951,43 +5860,12 @@
           "kind": {
             "$ref": "#/components/schemas/JobKind"
           },
-          "remember_album_directory_template": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "remember_album_filename_template": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "remember_match_mode": {
+          "remember_configuration": {
             "type": [
               "boolean",
               "null"
             ],
-            "description": "Remember or clear the matching mode for this task only. Omit to preserve it."
-          },
-          "remember_sources": {
-            "type": [
-              "boolean",
-              "null"
-            ],
-            "description": "For `tag` jobs and archive jobs with online album information enabled for the template.\nTrue remembers the chosen source order, false clears it and omission keeps it.\nThe change takes effect when the job is accepted."
-          },
-          "remember_track_directory_template": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "remember_track_filename_template": {
-            "type": [
-              "boolean",
-              "null"
-            ]
+            "description": "Save the complete configuration when a new manual job is accepted.\nOmission and false keep existing preferences. Retry submissions never write preferences."
           },
           "selection": {
             "oneOf": [
@@ -6020,6 +5898,13 @@
         "properties": {
           "confirmation_id": {
             "type": "string"
+          },
+          "remember_configuration": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Remember the release's cache preference on first acceptance. Defaults to false."
           }
         },
         "additionalProperties": false
@@ -7267,6 +7152,49 @@
           "cancelling"
         ]
       },
+      "JobPreferenceResponse": {
+        "type": "object",
+        "required": [
+          "config"
+        ],
+        "properties": {
+          "config": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ManualJobConfig"
+              }
+            ]
+          }
+        }
+      },
+      "JobPreferenceScope": {
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "directory": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/JobKind"
+          },
+          "selection": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/JobSelection"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "JobRecovery": {
         "type": "string",
         "enum": [
@@ -7864,6 +7792,114 @@
           "move_to_directory",
           "keep",
           "delete"
+        ]
+      },
+      "ManualJobConfig": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "scan"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "tagging",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "tag"
+                ]
+              },
+              "tagging": {
+                "$ref": "#/components/schemas/TaggingOptions"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "archive_music",
+              "kind"
+            ],
+            "properties": {
+              "archive_music": {
+                "$ref": "#/components/schemas/MusicArchiveOptions"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "archive_music"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "duplicates",
+              "kind"
+            ],
+            "properties": {
+              "duplicates": {
+                "$ref": "#/components/schemas/DuplicateOptions"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "find_duplicates"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "cleanup_scan",
+              "kind"
+            ],
+            "properties": {
+              "cleanup_scan": {
+                "$ref": "#/components/schemas/CleanupOptions"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "cleanup_scan"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "prefer_cache",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "refine"
+                ]
+              },
+              "prefer_cache": {
+                "type": "boolean"
+              }
+            }
+          }
         ]
       },
       "MatchLevel": {
@@ -9828,35 +9864,6 @@
           }
         },
         "additionalProperties": false
-      },
-      "TaggingPreferences": {
-        "type": "object",
-        "required": [
-          "catalogs"
-        ],
-        "properties": {
-          "catalogs": {
-            "type": [
-              "array",
-              "null"
-            ],
-            "items": {
-              "$ref": "#/components/schemas/Catalog"
-            },
-            "description": "Shared source order for manual tagging and online album archiving. Null uses the defaults."
-          },
-          "match_mode": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/MatchMode",
-                "description": "Remembered manual tagging mode. Omitted when using the default."
-              }
-            ]
-          }
-        }
       },
       "TaskRule": {
         "type": "object",

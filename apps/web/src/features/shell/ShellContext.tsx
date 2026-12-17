@@ -6,10 +6,11 @@ import type { InspectorRequest } from './inspectorRequest';
 interface ShellState {
   /** What the inspector shows now. */
   request: InspectorRequest | null;
-  actionInstance: number;
+  inspectorInstance: number;
   /** Opens the inspector and restores focus to the initiating control on close. */
   open: (request: InspectorRequest, trigger?: HTMLElement) => void;
   close: () => void;
+  closeIfCurrent: (instance: number) => void;
   deletionScope: LibraryDeleteScope | null;
   previewLibraryDeletion: (scope: LibraryDeleteScope, trigger: HTMLElement) => void;
   closeLibraryDeletion: (restoreFocus?: boolean) => void;
@@ -27,8 +28,9 @@ const STARTED_NOTICE_MS = 6_000;
 const ShellContext = createContext<ShellState | null>(null);
 
 export function ShellProvider({ children, onJobStarted }: { children: ReactNode; onJobStarted: (job: Job) => void }) {
-  const [request, setRequest] = useState<InspectorRequest | null>(null);
-  const [actionInstance, setActionInstance] = useState(0);
+  const [inspector, setInspector] = useState<{ request: InspectorRequest; instance: number } | null>(null);
+  // Open and close invalidate pending callbacks immediately, including before React commits the new panel.
+  const currentInstance = useRef(0);
   const [lastStarted, setLastStarted] = useState<Job | null>(null);
   const [announcement, setAnnouncement] = useState('');
   const [deletionScope, setDeletionScope] = useState<LibraryDeleteScope | null>(null);
@@ -45,12 +47,13 @@ export function ShellProvider({ children, onJobStarted }: { children: ReactNode;
         : next.target.kind === 'retry_items' ? 'retry'
         : next.kind === 'archive_music' && next.target.kind === 'files' ? 'archive' : null;
     }
-    if (next.mode === 'action') setActionInstance((instance) => instance + 1);
-    setRequest(next);
+    currentInstance.current += 1;
+    setInspector({ request: next, instance: currentInstance.current });
   }, []);
 
   const close = useCallback(() => {
-    setRequest(null);
+    currentInstance.current += 1;
+    setInspector(null);
     const target = opener.current;
     const action = selectionAction.current;
     opener.current = null;
@@ -62,6 +65,10 @@ export function ShellProvider({ children, onJobStarted }: { children: ReactNode;
       (fallback ?? target)?.focus({ preventScroll: true });
     });
   }, []);
+
+  const closeIfCurrent = useCallback((instance: number) => {
+    if (currentInstance.current === instance) close();
+  }, [close]);
 
   const previewLibraryDeletion = useCallback((scope: LibraryDeleteScope, trigger: HTMLElement) => {
     deletionTrigger.current = trigger;
@@ -95,8 +102,9 @@ export function ShellProvider({ children, onJobStarted }: { children: ReactNode;
   }, [onJobStarted]);
 
   const value = useMemo(
-    () => ({ request, actionInstance, open, close, deletionScope, previewLibraryDeletion, closeLibraryDeletion, announce, announcement, lastStarted, jobStarted }),
-    [request, actionInstance, open, close, deletionScope, previewLibraryDeletion, closeLibraryDeletion, announce, announcement, lastStarted, jobStarted],
+    () => ({ request: inspector?.request ?? null, inspectorInstance: inspector?.instance ?? 0, open, close, closeIfCurrent,
+      deletionScope, previewLibraryDeletion, closeLibraryDeletion, announce, announcement, lastStarted, jobStarted }),
+    [inspector, open, close, closeIfCurrent, deletionScope, previewLibraryDeletion, closeLibraryDeletion, announce, announcement, lastStarted, jobStarted],
   );
   return <ShellContext.Provider value={value}>{children}</ShellContext.Provider>;
 }

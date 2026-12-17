@@ -20,11 +20,7 @@ use musicdrawer::{
         stats::{JobStatistics, WorkWaitReason},
     },
     http::router,
-    infrastructure::{
-        filesystem,
-        providers::Providers,
-        storage::{JobPreferences, Store},
-    },
+    infrastructure::{filesystem, providers::Providers, storage::Store},
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -530,7 +526,7 @@ async fn archive_replays_a_published_audio_and_lyric_pair_after_result_rollback(
             ..job.clone()
         };
         store
-            .create_scoped_with_preferences(&wrong_mount, "former-root", JobPreferences::default())
+            .create_scoped_with_preferences(&wrong_mount, "former-root", false)
             .await?;
         let app = router(
             Application::start(root.clone(), store.clone(), Providers::new()?),
@@ -755,107 +751,6 @@ async fn job_item_search_applies_before_paging_and_combines_with_outcome() -> Re
         outcome: JobOutcome::Failed,
         count: 1
     }));
-    Ok(())
-}
-
-#[tokio::test]
-async fn remembers_tagging_preferences_only_on_accepted_job_submission() -> Result<()> {
-    const PREFERENCES: &str = "/api/tagging/preferences";
-    let temp = tempfile::tempdir()?;
-    let root = temp.path().join("music");
-    fs::create_dir(&root)?;
-    let root = root.canonicalize()?;
-    write_wav(&root.join("track.wav"), Some("Track"))?;
-    let url = format!("sqlite://{}", temp.path().join("jobs.db").display());
-    let endpoint = "http://127.0.0.1:1";
-    let providers =
-        Providers::with_endpoints(endpoint, endpoint, endpoint)?.with_netease(endpoint)?;
-    let app = router(
-        Application::start(root.clone(), Store::connect(&url).await?, providers.clone()),
-        root.join("web"),
-    );
-    let read_preferences = |app: &Router| {
-        let app = app.clone();
-        async move { request(&app, "GET", PREFERENCES, Value::Null).await }
-    };
-    let defaults = (StatusCode::OK, json!({"catalogs":null}));
-    assert_eq!(read_preferences(&app).await?, defaults);
-
-    let ordered = json!(["netease", "musicbrainz"]);
-    let (status, job) = request(
-        &app,
-        "POST",
-        "/api/jobs",
-        json!({"kind":"tag", "remember_sources":true, "remember_match_mode":true,
-            "tagging":{"catalogs":ordered,"fields":["title"],"match_mode":"relaxed"}}),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::ACCEPTED);
-    let remembered = (
-        StatusCode::OK,
-        json!({"catalogs":ordered,"match_mode":"relaxed"}),
-    );
-    assert_eq!(job["tagging"]["match_mode"], "relaxed");
-    assert_eq!(read_preferences(&app).await?, remembered);
-    let job: Job = serde_json::from_value(job)?;
-    assert_eq!(finish(&app, &job.id).await?.unchanged, 1);
-
-    for (body, expected) in [
-        (
-            json!({"kind":"scan", "remember_sources":false}),
-            StatusCode::BAD_REQUEST,
-        ),
-        (
-            json!({"kind":"tag", "remember_sources":false, "remember_match_mode":false,
-                "selection":{"mode":"files", "ids":[uuid::Uuid::nil().to_string()]}}),
-            StatusCode::CONFLICT,
-        ),
-    ] {
-        assert_eq!(request(&app, "POST", "/api/jobs", body).await?.0, expected);
-        assert_eq!(read_preferences(&app).await?, remembered);
-    }
-    let temporary = submit_job(
-        &app,
-        json!({"kind":"tag", "tagging":{"catalogs":["musicbrainz"], "fields":["title"]}}),
-    )
-    .await?;
-    assert_eq!(json!(temporary.tagging.match_mode), "strict");
-    assert_eq!(read_preferences(&app).await?, remembered);
-
-    let reopened = router(
-        Application::start(root.clone(), Store::connect(&url).await?, providers),
-        root.join("web"),
-    );
-    assert_eq!(read_preferences(&reopened).await?, remembered);
-
-    submit_job(&reopened, json!({"kind":"scan"})).await?;
-    assert_eq!(read_preferences(&reopened).await?, remembered);
-    let ids = library_ids(&reopened, json!({})).await?;
-    assert_eq!(ids.len(), 1);
-    let selected = submit_job(
-        &reopened,
-        json!({"kind":"tag", "remember_sources":false, "remember_match_mode":null,
-            "selection":{"mode":"files","ids":ids},
-            "tagging":{"catalogs":ordered, "fields":["title"], "match_mode":"strict"}}),
-    )
-    .await?;
-    assert_eq!(selected.unchanged, 1);
-    assert_eq!(json!(selected.tagging.catalogs), ordered);
-    assert_eq!(json!(selected.tagging.match_mode), "strict");
-    assert_eq!(
-        read_preferences(&app).await?,
-        (
-            StatusCode::OK,
-            json!({"catalogs":null, "match_mode":"relaxed"})
-        )
-    );
-    submit_job(
-        &reopened,
-        json!({"kind":"tag", "remember_match_mode":false,
-            "tagging":{"catalogs":["musicbrainz"], "fields":["title"]}}),
-    )
-    .await?;
-    assert_eq!(read_preferences(&app).await?, defaults);
     Ok(())
 }
 

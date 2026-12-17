@@ -1,5 +1,6 @@
+import { test } from './support/test.ts';
 import { lstatSync, realpathSync } from 'node:fs';
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 import { expectJobCounts, fileRow, inspector, knownJobIds, newJobSince, openJob, openLibrary, openRunPanel, showAllResults, startSelectionAction, submitAction } from './support/console.ts';
 import { GROUP_FIXTURE } from './support/fixture.ts';
 import { allItems, expectIdSelection, musicPath, readFolder, scanFolder } from './support/jobs.ts';

@@ -50,7 +50,6 @@
     "referenceLink": "{{plan}} · {{step}}",
     "inUse": "Quita esta regla de todos los pasos de los planes antes de eliminarla.",
     "scanOnly": "Solo análisis",
-    "rememberMode": "Recordar este modo de coincidencia",
     "load": "Cargar una regla para esta tarea",
     "copied": "Se está usando una copia de «{{name}}» (v{{version}}). Los cambios solo se aplican a esta tarea.",
     "reset": "Restaurar valores predeterminados y preferencias",
@@ -95,6 +94,7 @@
     },
     "scopeTargets": "Carpetas de destino: {{directories}}.",
     "scopeExtras": "Organizar también el resto de la música de las carpetas de destino",
+    "scopeExtrasUnavailable": "Elige una carpeta de destino distinta de la de origen o desactiva esta opción.",
     "albums": "Por álbum",
     "tracks": "Por pista",
     "albumScope": "Pistas con etiqueta de álbum",
@@ -562,6 +562,9 @@
     "disc": "disco"
   },
   "newJob": {
+    "rememberConfiguration": "Recordar esta configuración",
+    "loadingConfiguration": "Cargando la configuración de la tarea…",
+    "configurationLoadFailed": "No se pudo cargar la configuración guardada.",
     "kindDescription": {
       "find_duplicates": "Busca copias de la misma grabación en la carpeta y sus subcarpetas. Después puedes revisar cada grupo y elegir qué eliminar. La búsqueda no elimina nada.",
       "scan": "Lee las etiquetas, las portadas y las letras de los archivos de audio de la carpeta y sus subcarpetas. No modifica nada.",
@@ -976,7 +979,6 @@
     "selectCatalog": "Selecciona al menos una fuente.",
     "removeCatalog": "Quitar {{name}}",
     "moveCatalogEarlier": "Adelantar {{name}}",
-    "rememberSources": "Recordar las fuentes y su orden",
     "unavailableCatalogs": "Fuentes no disponibles: {{names}}. Quítalas de la lista o configúralas en el servidor.",
     "catalogLoadFailed": "No se pudieron cargar las fuentes de metadatos.",
     "retryCatalogs": "Volver a intentar",
@@ -994,9 +996,7 @@
       "none": "Sin subcarpetas"
     },
     "folderTemplate": "Plantilla de carpeta",
-    "rememberFolderTemplate": "Recordar la plantilla de carpeta",
     "filenameTemplate": "Plantilla de nombre de archivo",
-    "rememberFilenameTemplate": "Recordar la plantilla de nombre de archivo",
     "exampleUnavailable": "Corrige la plantilla para ver un ejemplo.",
     "errors": {
       "empty": "Introduce una plantilla.",
@@ -1078,8 +1078,7 @@
       "strict": "Compara el título del álbum, la lista de pistas y su orden. Comprueba los nombres de los artistas cuando ayudan a identificar una sola edición. Las coincidencias flexibles guardadas se vuelven a comprobar con criterios estrictos.",
       "relaxed": "Admite pequeñas diferencias en los títulos, alias de los artistas y listas de pistas incompletas. Si faltan pruebas o es difícil distinguir entre ediciones, pasa a la siguiente fuente."
     },
-    "catalogOrder": "Las fuentes se consultan en este orden hasta encontrar la información necesaria del álbum.",
-    "rememberSources": "Recordar fuentes y orden para archivar y etiquetar"
+    "catalogOrder": "Las fuentes se consultan en este orden hasta encontrar la información necesaria del álbum."
   },
   "automaticDecision": {
     "warning": "La selección automática puede equivocarse.",
@@ -1701,7 +1700,6 @@
     "recordOf": "Registro de la ejecución",
     "jobDetails": "Detalles de la tarea",
     "details": "Detalles",
-    "targetFolder": "Carpeta {{folder}}",
     "targetMissing_one": "{{count, number}} archivo sin etiquetas completas",
     "targetMissing_other": "{{count, number}} archivos sin etiquetas completas",
     "targetMissing_many": "{{count, number}} archivos sin etiquetas completas",

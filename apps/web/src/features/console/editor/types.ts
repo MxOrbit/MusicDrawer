@@ -36,7 +36,7 @@ export interface EditorApi {
   refinementCoverUrl(fileId: string, revision: string): string;
   lookupFiles(ids: readonly string[], signal?: AbortSignal): Promise<FileRecord[]>;
   previewRefinement(body: RefinementRequest, signal?: AbortSignal): Promise<RefinementPreview>;
-  confirmRefinement(confirmationId: string): Promise<Job>;
+  confirmRefinement(confirmationId: string, rememberConfiguration?: boolean): Promise<Job>;
   getJob(id: string, signal?: AbortSignal): Promise<Job>;
   listCatalogs(signal?: AbortSignal): Promise<Catalog[]>;
   searchReleases(query: { source: Catalog; q: string; kind: SearchKind }, signal?: AbortSignal): Promise<ReleaseSummary[]>;

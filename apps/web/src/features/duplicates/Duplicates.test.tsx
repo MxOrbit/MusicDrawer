@@ -566,19 +566,26 @@ describe('starting a duplicate scan', () => {
     window.localStorage.clear();
   });
 
-  it('defaults to strict matching and sends the weak option only when it is switched on', async () => {
+  it('defaults to strict matching and remembers the weak matching choice after submission', async () => {
     const user = userEvent.setup();
     const { created } = renderApp('/', { jobs: [], items: {} });
 
     await runFromMenu(user, 'Find duplicates');
     await user.click(screen.getByRole('button', { name: 'Start duplicate scan' }));
-    await waitFor(() => expect(created).toEqual([{ kind: 'find_duplicates', directory: '', duplicates: { include_weak: false } }]));
+    await waitFor(() => expect(created).toMatchObject([
+      { kind: 'find_duplicates', directory: '', duplicates: { include_weak: false }, remember_configuration: true },
+    ]));
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Inspector' })).not.toBeInTheDocument());
 
     await runFromMenu(user, 'Find duplicates');
     await user.click(screen.getByRole('checkbox', { name: /Include weak matches/ }));
     await user.click(screen.getByRole('button', { name: 'Start duplicate scan' }));
-    await waitFor(() => expect(created.at(-1)).toEqual({ kind: 'find_duplicates', directory: '', duplicates: { include_weak: true } }));
+    await waitFor(() => expect(created.at(-1)).toMatchObject({
+      kind: 'find_duplicates', directory: '', duplicates: { include_weak: true }, remember_configuration: true,
+    }));
+    await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Inspector' })).not.toBeInTheDocument());
+    await runFromMenu(user, 'Find duplicates');
+    expect(await screen.findByRole('checkbox', { name: /Include weak matches/ })).toBeChecked();
   });
 
   it('reports that similar-audio matching is unavailable', async () => {
@@ -618,11 +625,12 @@ describe('starting a duplicate scan', () => {
     await user.click(within(inspector).getByRole('checkbox', { name: /Include weak matches/ }));
     await user.click(within(inspector).getByRole('button', { name: 'Start duplicate scan' }));
     await waitFor(() =>
-      expect(created).toEqual([
+      expect(created).toMatchObject([
         {
           kind: 'find_duplicates',
           directory: '',
           duplicates: { include_weak: true },
+          remember_configuration: true,
           selection: { mode: 'files', ids: expect.any(Array) },
         },
       ]),

@@ -71,10 +71,10 @@ def verify(base_url):
     deadline = monotonic() + 60
     while True:
         job = request(job_path)
-        if job["status"] == "completed":
+        if job["state"] in {"finished", "cancelled"}:
+            assert job["state"] == "finished" and job["result"] == "succeeded", job
             break
-        if job["status"] == "failed" or monotonic() >= deadline:
-            raise AssertionError(job)
+        assert monotonic() < deadline, job
         sleep(0.2)
 
     items = [row["result"] for row in request(job_path + "/items?include_unchanged=true")]

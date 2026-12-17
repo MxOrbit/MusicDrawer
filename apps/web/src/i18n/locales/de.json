@@ -50,7 +50,6 @@
     "referenceLink": "{{plan}} · {{step}}",
     "inUse": "Entferne diese Regel vor dem Löschen aus allen Schritten der Pläne.",
     "scanOnly": "Nur scannen",
-    "rememberMode": "Diesen Abgleichmodus merken",
     "load": "Regel für diese Aufgabe laden",
     "copied": "Kopie von „{{name}}“ wird verwendet (v{{version}}). Änderungen gelten nur für diese Aufgabe.",
     "reset": "Standardwerte und Einstellungen wiederherstellen",
@@ -95,6 +94,7 @@
     },
     "scopeTargets": "Zielordner: {{directories}}.",
     "scopeExtras": "Auch andere Musik in den Zielordnern organisieren",
+    "scopeExtrasUnavailable": "Wählen Sie einen anderen Zielordner als den Quellordner oder deaktivieren Sie diese Option.",
     "albums": "Nach Album",
     "tracks": "Nach Titel",
     "albumScope": "Titel mit Album-Tag",
@@ -561,6 +561,9 @@
     "disc": "Disc-Nummer"
   },
   "newJob": {
+    "rememberConfiguration": "Diese Konfiguration merken",
+    "loadingConfiguration": "Aufgabenkonfiguration wird geladen…",
+    "configurationLoadFailed": "Die gespeicherte Konfiguration konnte nicht geladen werden.",
     "kindDescription": {
       "find_duplicates": "Sucht im Ordner und seinen Unterordnern nach Kopien derselben Aufnahme. Prüfe anschließend jede Gruppe und entscheide, welche Dateien du löschen möchtest. Die Suche löscht keine Dateien.",
       "scan": "Liest vorhandene Tags, Cover und Liedtexte aus den Audiodateien im Ordner und seinen Unterordnern. Die Dateien bleiben unverändert.",
@@ -960,7 +963,6 @@
     "selectCatalog": "Wähle mindestens eine Quelle aus.",
     "removeCatalog": "{{name}} entfernen",
     "moveCatalogEarlier": "{{name}} nach vorn verschieben",
-    "rememberSources": "Quellen und Reihenfolge merken",
     "unavailableCatalogs": "Nicht verfügbare Quellen: {{names}}. Entferne sie aus der Liste oder richte sie auf dem Server ein.",
     "catalogLoadFailed": "Die Metadatenquellen konnten nicht geladen werden.",
     "retryCatalogs": "Erneut versuchen",
@@ -978,9 +980,7 @@
       "none": "Keine Unterordner"
     },
     "folderTemplate": "Ordnervorlage",
-    "rememberFolderTemplate": "Ordnervorlage merken",
     "filenameTemplate": "Dateinamenvorlage",
-    "rememberFilenameTemplate": "Dateinamenvorlage merken",
     "exampleUnavailable": "Korrigiere die Vorlage, um ein Beispiel zu sehen.",
     "errors": {
       "empty": "Gib eine Vorlage ein.",
@@ -1062,8 +1062,7 @@
       "strict": "Albumtitel, Titelliste und Titelpositionen werden abgeglichen. Falls nötig, werden auch Interpretennamen geprüft, um eine Veröffentlichung eindeutig zu bestimmen. Gespeicherte tolerante Treffer werden nach den strengen Regeln erneut geprüft.",
       "relaxed": "Kleine Titelabweichungen, andere Interpretennamen und unvollständige Titellisten sind erlaubt. Sind die Anhaltspunkte zu schwach oder lassen sich Veröffentlichungen kaum unterscheiden, wird die nächste Quelle geprüft."
     },
-    "catalogOrder": "Die Quellen werden in dieser Reihenfolge geprüft, bis die benötigten Albuminformationen vorliegen.",
-    "rememberSources": "Quellen und Reihenfolge für Archivierung und Tagging merken"
+    "catalogOrder": "Die Quellen werden in dieser Reihenfolge geprüft, bis die benötigten Albuminformationen vorliegen."
   },
   "automaticDecision": {
     "warning": "Die automatische Auswahl kann sich irren.",
@@ -1663,7 +1662,6 @@
     "recordOf": "Laufprotokoll",
     "jobDetails": "Auftragsdetails",
     "details": "Details",
-    "targetFolder": "Ordner {{folder}}",
     "targetMissing_one": "{{count, number}} Datei mit fehlenden Tags",
     "targetMissing_other": "{{count, number}} Dateien mit fehlenden Tags",
     "started": "Auftrag „{{kind}}“ gestartet",

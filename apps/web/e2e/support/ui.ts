@@ -15,6 +15,7 @@ export async function chooseArchiveDestination(rule: Locator, page: Page, direct
   await openArchiveSection(rule, 'edit');
   await rule.getByRole('button', { name: text('archive.chooseDestination'), exact: true }).click();
   const picker = page.getByRole('dialog', { name: text('archive.pickerTitle'), exact: true });
+  await picker.getByRole('button', { name: text('directoryPicker.root'), exact: true }).click();
   await picker.getByRole('button', { name: text('directoryPicker.openFolder', { name: directory }), exact: true }).click();
   await expect(picker.getByRole('textbox', { name: text('directoryPicker.filter'), exact: true })).toBeFocused();
   await picker.getByRole('button', { name: text('directoryPicker.selectNamed', { name: directory }), exact: true }).click();

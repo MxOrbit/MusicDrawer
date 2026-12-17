@@ -1,8 +1,10 @@
-import { Alert, Button, Loader, Stepper } from '@mantine/core';
+import { Alert, Button, Loader, Stepper, Switch } from '@mantine/core';
 import { useMutation } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { JobPreferenceScope } from '../../../api/types';
 import { useFormatters } from '../../../i18n/format';
+import { useJobConfiguration } from '../../jobs/jobConfiguration';
 import { ChooseFields } from './ChooseFields';
 import { EditorFooter } from './EditorFooter';
 import { ErrorNote } from './ErrorNote';
@@ -51,18 +53,27 @@ export function ReleaseMatchPanel({ fileIds, scope, onJobCreated, onViewJob, onD
   const { t } = useTranslation();
   const format = useFormatters();
   const api = useEditorApi();
-  const ids = useMemo(() => [...new Set(fileIds)], [fileIds]);
+  const [{ ids, preferenceScope }] = useState(() => {
+    const ids = [...new Set(fileIds)];
+    const preferenceScope: JobPreferenceScope | null =
+      ids.length === 0 ? null : { kind: 'refine', selection: { mode: 'files', ids } };
+    return { ids, preferenceScope };
+  });
+  const { config, pending: configurationPending, error: configurationError, remember, setRemember } = useJobConfiguration(preferenceScope);
   const lookup = useFileRecords(ids);
   const [step, setStep] = useState(STEP_FIND);
   const [chosen, setChosen] = useState<ReleaseSummary | null>(null);
-  const [preferCache, setPreferCache] = useState(true);
+  const [cacheOverride, setCacheOverride] = useState<boolean | null>(null);
   const [releaseAttempt, setReleaseAttempt] = useState(0);
   const [matches, setMatches] = useState<Matches>({});
   const [explicitFields, setExplicitFields] = useState<ReadonlySet<EditField> | null>(null);
   const [review, setReview] = useState<Review | null>(null);
   const [started, setStarted] = useState<Job | null>(null);
 
-  const releaseQuery = useEditorRelease(chosen?.source ?? null, chosen?.id ?? null, preferCache, releaseAttempt);
+  const preferCache = cacheOverride ?? (config?.kind === 'refine' ? config.prefer_cache : true);
+  // Wait for the saved choice before fetching details unless the user has already picked a value.
+  const canFetchRelease = !configurationPending || cacheOverride !== null;
+  const releaseQuery = useEditorRelease(chosen?.source ?? null, canFetchRelease ? chosen?.id ?? null : null, preferCache, releaseAttempt);
   const release = releaseQuery.data;
   const records = useMemo(() => editableRecords(lookup.records), [lookup.records]);
   const locals = useMemo(() => records.map(localTrack), [records]);
@@ -116,7 +127,8 @@ export function ReleaseMatchPanel({ fileIds, scope, onJobCreated, onViewJob, onD
   });
 
   const start = useMutation({
-    mutationFn: (confirmationId: string) => api.confirmRefinement(confirmationId),
+    mutationFn: ({ confirmationId, rememberConfiguration }: { confirmationId: string; rememberConfiguration: boolean }) =>
+      api.confirmRefinement(confirmationId, rememberConfiguration),
     onSuccess: (job) => {
       setStarted(job);
       onJobCreated(job);
@@ -163,6 +175,11 @@ export function ReleaseMatchPanel({ fileIds, scope, onJobCreated, onViewJob, onD
 
   const filesReady = lookup.done && records.length > 0;
   const releaseChanged = editorErrorCode(prepare.error ?? start.error) === 'refinement_release_changed';
+  const configurationAlert = configurationError === null ? null : (
+    <Alert color="yellow" variant="light" p="xs" role="alert">
+      {t('newJob.configurationLoadFailed')}
+    </Alert>
+  );
 
   if (review !== null) {
     const confirmationId = review.preview.confirmation_id ?? null;
@@ -171,6 +188,7 @@ export function ReleaseMatchPanel({ fileIds, scope, onJobCreated, onViewJob, onD
         <div className={layout.body} data-hosted={footerHost !== undefined || undefined}>
           <div className={classes.stack}>
             <p className={classes.scope}>{scopeLine}</p>
+            {configurationAlert}
             <ReviewSummary
               preview={review.preview}
               scopeNote={review.scope === 'matched' ? t('releaseMatch.scopeMatched', { count: review.fileCount }) : t('releaseMatch.scopeAll', { count: review.fileCount })}
@@ -179,8 +197,17 @@ export function ReleaseMatchPanel({ fileIds, scope, onJobCreated, onViewJob, onD
           </div>
         </div>
         <EditorFooter host={footerHost}>
-          <span className={classes.caption}>{t('releaseMatch.overwriteHint')}</span>
-          <div className={layout.footerActions}>
+          <div className={classes.reviewOptions}>
+            <span className={classes.caption}>{t('releaseMatch.overwriteHint')}</span>
+            <Switch
+              size="sm"
+              label={t('newJob.rememberConfiguration')}
+              checked={remember}
+              disabled={start.isPending}
+              onChange={(event) => setRemember(event.currentTarget.checked)}
+            />
+          </div>
+          <div className={`${layout.footerActions} ${classes.reviewActions}`}>
             <Button
               variant="default"
               size="sm"
@@ -192,7 +219,12 @@ export function ReleaseMatchPanel({ fileIds, scope, onJobCreated, onViewJob, onD
             >
               {t('releaseMatch.back')}
             </Button>
-            <Button size="sm" disabled={confirmationId === null} loading={start.isPending} onClick={() => confirmationId !== null && start.mutate(confirmationId)}>
+            <Button
+              size="sm"
+              disabled={confirmationId === null}
+              loading={start.isPending}
+              onClick={() => confirmationId !== null && start.mutate({ confirmationId, rememberConfiguration: remember })}
+            >
               {t('releaseMatch.start')}
             </Button>
           </div>
@@ -213,6 +245,7 @@ export function ReleaseMatchPanel({ fileIds, scope, onJobCreated, onViewJob, onD
       <div className={layout.body} data-hosted={footerHost !== undefined || undefined}>
         <div className={classes.stack}>
           <p className={classes.scope}>{scopeLine}</p>
+          {configurationAlert}
           {lookup.error !== null ? (
             <Alert color="yellow" variant="light" p="xs" role="alert">
               {t('releaseMatch.filesFailed')}{' '}
@@ -245,7 +278,7 @@ export function ReleaseMatchPanel({ fileIds, scope, onJobCreated, onViewJob, onD
               release={{ loading: releaseQuery.isPending && chosen !== null, error: releaseQuery.error, data: release, retry: () => void releaseQuery.refetch() }}
               preferCache={preferCache}
               onPreferCacheChange={(checked) => {
-                setPreferCache(checked);
+                setCacheOverride(checked);
                 if (chosen !== null) reloadRelease();
               }}
               onChoose={(next) => {

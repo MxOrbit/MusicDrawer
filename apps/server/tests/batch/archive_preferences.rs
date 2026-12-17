@@ -5,217 +5,187 @@ use rustix::fs::{FlockOperation, flock};
 
 use super::*;
 
-const ALBUM: &str = "Albums/{album}";
-const TRACK: &str = "Tracks/{artist}";
-const NAME: &str = "Filed {title}";
-
-async fn assert_preferences(app: &Router, [album, track, name]: [Option<&str>; 3]) -> Result<()> {
+async fn configuration(app: &Router, scope: Value) -> Result<Value> {
     let response = app
         .clone()
-        .oneshot(Request::get("/api/archive/preferences").body(Body::empty())?)
+        .oneshot(
+            Request::post("/api/jobs/preferences")
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&scope)?))?,
+        )
         .await?;
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.status(), StatusCode::OK, "{scope}");
     assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
     let bytes = to_bytes(response.into_body(), 1024 * 1024).await?;
-    let mut expected = json!({
-        "album_directory_template": album,
-        "track_directory_template": track,
-        "track_filename_template": name,
-    });
-    if album.is_some() {
-        expected["album_custom_directory"] = true.into();
-    }
-    if track.is_some() {
-        expected["track_custom_directory"] = true.into();
-    }
-    if name.is_some() {
-        expected["track_custom_filename"] = true.into();
-        expected["track_skip_missing_filename"] = false.into();
-    }
-    assert_eq!(serde_json::from_slice::<Value>(&bytes)?, expected);
-    Ok(())
+    Ok(serde_json::from_slice::<Value>(&bytes)?["config"].clone())
 }
 
 #[tokio::test]
-async fn archive_preferences_follow_accepted_job_submissions() -> Result<()> {
+async fn archive_configuration_follows_accepted_manual_submissions() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?.join("music");
-    for directory in ["Inbox", "Library"] {
+    for directory in ["A", "B", "C", "Library"] {
         fs::create_dir_all(root.join(directory))?;
     }
-    let song = root.join("song.wav");
+    let song = root.join("A/song.wav");
     write_wav(&song, Some("Song"))?;
-
     let url = format!("sqlite://{}", temp.path().join("jobs.db").display());
+    let providers = Providers::with_endpoints(
+        "http://127.0.0.1:1",
+        "http://127.0.0.1:1",
+        "http://127.0.0.1:1",
+    )?;
     let app = router(
-        Application::start(root.clone(), Store::connect(&url).await?, Providers::new()?),
+        Application::start(root.clone(), Store::connect(&url).await?, providers.clone()),
         root.join("web"),
     );
-    assert_preferences(&app, [None; 3]).await?;
-    submit_job(
-        &app,
-        json!({"kind":"archive_music", "directory":"Inbox", "remember_album_directory_template":true,
-            "archive_music":{"albums":{"destination":"Library", "directory_template":ALBUM}}}),
-    )
-    .await?;
-    assert_preferences(&app, [Some(ALBUM), None, None]).await?;
-
-    submit_job(&app, json!({"kind":"scan"})).await?;
-    assert_preferences(&app, [Some(ALBUM), None, None]).await?;
-    let ids = library_ids(&app, json!({"q":"song.wav"})).await?;
-    assert_eq!(ids.len(), 1);
-    let selection = json!({"mode":"files", "ids":ids});
-    let remembered = [Some(ALBUM), Some(TRACK), Some(NAME)];
+    let scope = |directory: &str| json!({"kind":"archive_music", "directory":directory});
+    let manual = |directory: &str, template: &str, remember| {
+        json!({
+            "kind":"archive_music", "directory":directory, "remember_configuration":remember,
+            "archive_music": {
+                "mode":"scan", "include_target_extras":true, "update_cue":false,
+                "tracks": {
+                    "destination":"Library", "output":"copy", "custom_directory":true,
+                    "directory_template":template, "fallback_directory":"Unknown/{artist}",
+                    "custom_filename":true, "filename_template":"Filed {title}",
+                    "skip_missing_filename":false, "include_album_tracks":false
+                }
+            }
+        })
+    };
+    assert!(configuration(&app, scope("A")).await?.is_null());
 
     let locked = File::open(&song)?;
     flock(&locked, FlockOperation::NonBlockingLockExclusive)?;
-    let (status, body) = request(&app, "POST", "/api/jobs", json!({
-        "kind":"archive_music", "selection":selection,
-        "remember_track_directory_template":true, "remember_track_filename_template":true,
-        "archive_music":{"tracks":{"destination":"Library", "directory_template":TRACK, "filename_template":NAME}}
-    })).await?;
-    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    let job: Job = serde_json::from_value(body)?;
-    assert_preferences(&app, remembered).await?;
-    assert!(song.is_file());
-    flock(&locked, FlockOperation::Unlock)?;
-    assert_eq!(finish(&app, &job.id).await?.updated, 1);
-
-    let cases = [
-        (
-            StatusCode::BAD_REQUEST,
-            "invalid_template",
-            json!({"kind":"archive_music", "remember_album_directory_template":false,
-            "archive_music":{"albums":{"destination":"Library", "directory_template":"{title}"}}}),
-        ),
-        (
-            StatusCode::BAD_REQUEST,
-            "invalid_template",
-            json!({"kind":"archive_music", "remember_track_directory_template":false, "remember_track_filename_template":true,
-            "archive_music":{"tracks":{"destination":"Library", "filename_template":"{unknown}"}}}),
-        ),
-        (
-            StatusCode::BAD_REQUEST,
-            "invalid_template",
-            json!({"kind":"archive_music", "remember_track_directory_template":true,
-            "archive_music":{"tracks":{"destination":"Library", "directory_template":""}}}),
-        ),
-        (
-            StatusCode::BAD_REQUEST,
-            "invalid_template",
-            json!({"kind":"archive_music", "remember_track_filename_template":true,
-            "archive_music":{"tracks":{"destination":"Library"}}}),
-        ),
-        (
-            StatusCode::CONFLICT,
-            "selection_changed",
-            json!({"kind":"archive_music", "selection":{"mode":"files", "ids":[uuid::Uuid::nil().to_string()]},
-            "remember_track_directory_template":true, "remember_track_filename_template":false,
-            "archive_music":{"tracks":{"destination":"Library", "directory_template":"Replacement/{artist}", "filename_template":NAME}}}),
-        ),
-    ];
-    for (expected_status, code, body) in cases {
-        let (status, value) = request(&app, "POST", "/api/jobs", body.clone()).await?;
-        assert_eq!(
-            (status, &value["code"]),
-            (expected_status, &json!(code)),
-            "{body}: {value}"
-        );
-        assert_preferences(&app, remembered).await?;
-    }
-
-    for branch in ["album", "track"] {
-        for field in ["directory", "filename"] {
-            for save in [true, false] {
-                let mut body = json!({
-                    "kind":"archive_music", "directory":"Inbox",
-                    "archive_music":{
-                        "albums":{"destination":"Library", "directory_template":"{album_artist}/{album}", "filename_template":"{title}"},
-                        "tracks":{"destination":"Library", "directory_template":"{artist}", "filename_template":"{title}"}
-                    }
-                });
-                body[format!("remember_{branch}_{field}_template")] = save.into();
-                assert_eq!(
-                    request(&app, "POST", "/api/jobs", body).await?,
-                    (StatusCode::BAD_REQUEST, json!({"code":"invalid_template"}))
-                );
-                assert_preferences(&app, remembered).await?;
-            }
-        }
-    }
-
-    for body in [
-        json!({"kind":"archive_music", "directory":"Inbox",
-            "archive_music":{"albums":{"destination":"Library", "directory_template":"Once/{album}"}}}),
-        json!({"kind":"archive_music", "directory":"Inbox",
-            "archive_music":{"tracks":{"destination":"Library", "directory_template":"Once", "filename_template":"Once {title}"}}}),
-    ] {
-        submit_job(&app, body).await?;
-        assert_preferences(&app, remembered).await?;
-    }
-
-    let cleared = submit_job(&app, json!({"kind":"archive_music", "directory":"Inbox", "remember_track_filename_template":false,
-        "archive_music":{"tracks":{"destination":"Library", "directory_template":"Keep", "filename_template":"Keep {title}"}}})).await?;
+    let (status, accepted) = request(
+        &app,
+        "POST",
+        "/api/jobs",
+        manual("A", "First/{artist}", true),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+    let a = configuration(&app, scope("A")).await?;
     assert_eq!(
-        cleared
+        a,
+        json!({"kind":"archive_music", "archive_music":accepted["archive_music"]})
+    );
+    assert_eq!(a["archive_music"]["update_cue"], false);
+    assert_eq!(a["archive_music"]["include_target_extras"], true);
+    assert_eq!(
+        a["archive_music"]["tracks"]["fallback_directory"],
+        "Unknown/{artist}"
+    );
+    assert_eq!(configuration(&app, scope("B")).await?, a);
+    flock(&locked, FlockOperation::Unlock)?;
+    finish(&app, accepted["id"].as_str().unwrap()).await?;
+
+    submit_job(&app, manual("B", "Second/{artist}", true)).await?;
+    let b = configuration(&app, scope("B")).await?;
+    assert_ne!(a, b);
+    assert_eq!(configuration(&app, scope("A")).await?, a);
+    assert_eq!(configuration(&app, scope("C")).await?, b);
+    let temporary = submit_job(&app, manual("A", "One-off/{artist}", false)).await?;
+    assert_eq!(
+        temporary
             .archive_music
             .unwrap()
             .tracks
             .unwrap()
-            .filename_template
-            .as_deref(),
-        Some("Keep {title}")
-    );
-    assert_preferences(&app, [Some(ALBUM), Some(TRACK), None]).await?;
-
-    let cleared = submit_job(&app, json!({"kind":"archive_music", "selection":selection,
-        "remember_track_directory_template":false, "remember_track_filename_template":true,
-        "archive_music":{"tracks":{"destination":"Library", "directory_template":"Direct", "filename_template":"Direct {title}"}}})).await?;
-    assert_eq!(cleared.updated, 1);
-    assert!(root.join("Library/Direct/Direct Song.wav").is_file());
-    assert_preferences(&app, [Some(ALBUM), None, Some("Direct {title}")]).await?;
-
-    let cleared = submit_job(
-        &app,
-        json!({"kind":"archive_music", "directory":"Inbox", "remember_album_directory_template":false,
-        "archive_music":{"albums":{"destination":"Library", "directory_template":"One-off/{album}"}}}),
-    )
-    .await?;
-    assert_eq!(
-        cleared
-            .archive_music
-            .unwrap()
-            .albums
-            .unwrap()
             .directory_template,
-        "One-off/{album}"
+        "One-off/{artist}"
     );
-    assert_preferences(&app, [None, None, Some("Direct {title}")]).await?;
+
+    for body in [
+        manual("C", "{unknown}", true),
+        manual("C", "", true),
+        manual("Missing", "Unknown/{artist}", true),
+    ] {
+        assert_eq!(
+            request(&app, "POST", "/api/jobs", body).await?.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let mut invalid = manual("A", "Tracks/{artist}", true);
+    invalid["archive_music"]["tracks"]["filename_template"] = "{unknown}".into();
+    assert_eq!(
+        request(&app, "POST", "/api/jobs", invalid).await?,
+        (StatusCode::BAD_REQUEST, json!({"code":"invalid_template"}))
+    );
+    assert_eq!(configuration(&app, scope("A")).await?, a);
+    assert_eq!(configuration(&app, scope("C")).await?, b);
+
+    submit_job(&app, manual("A", "Updated/{artist}", true)).await?;
+    let updated = configuration(&app, scope("A")).await?;
+    assert_eq!(
+        updated["archive_music"]["tracks"]["directory_template"],
+        "Updated/{artist}"
+    );
+    let reopened = router(
+        Application::start(root.clone(), Store::connect(&url).await?, providers),
+        root.join("web"),
+    );
+    assert_eq!(configuration(&reopened, scope("C")).await?, updated);
+    assert_eq!(configuration(&reopened, scope("B")).await?, b);
+    assert!(song.is_file(), "copy retains the selected source");
+
+    let original_root = temp.path().join("original-music");
+    fs::rename(&root, &original_root)?;
+    for directory in ["A", "Library"] {
+        fs::create_dir_all(root.join(directory))?;
+    }
+    let expected = (StatusCode::CONFLICT, json!({"code":"music_root_changed"}));
+    assert_eq!(
+        request(&reopened, "POST", "/api/jobs/preferences", scope("A")).await?,
+        expected
+    );
+    assert_eq!(
+        request(
+            &reopened,
+            "POST",
+            "/api/jobs",
+            manual("A", "Wrong library/{artist}", true)
+        )
+        .await?,
+        expected
+    );
+    fs::rename(&root, temp.path().join("replacement-music"))?;
+    fs::rename(&original_root, &root)?;
+    assert_eq!(configuration(&reopened, scope("A")).await?, updated);
     Ok(())
 }
 
 #[tokio::test]
-async fn online_archive_and_manual_tagging_share_sources_and_remember_modes_independently()
--> Result<()> {
+async fn manual_archive_and_tagging_configuration_stay_independent_of_automation() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?.join("music");
     for directory in ["Inbox", "Library"] {
         fs::create_dir_all(root.join(directory))?;
     }
-    let url = format!("sqlite://{}", temp.path().join("jobs.db").display());
     let endpoint = "http://127.0.0.1:1";
     let app = router(
         Application::start(
             root.clone(),
-            Store::connect(&url).await?,
+            Store::connect("sqlite::memory:").await?,
             Providers::with_endpoints(endpoint, endpoint, endpoint)?.with_netease(endpoint)?,
         ),
         root.join("web"),
     );
-    let read_tagging = || request(&app, "GET", "/api/tagging/preferences", Value::Null);
-    let read_archive = || request(&app, "GET", "/api/archive/preferences", Value::Null);
-    let manual = |options| json!({"kind":"archive_music", "directory":"Inbox", "archive_music":{"albums":options}});
-    let automation = |options| {
+    let tag_scope = json!({"kind":"tag", "directory":"Inbox"});
+    let archive_scope = json!({"kind":"archive_music", "directory":"Inbox"});
+    let manual_archive = |albums| {
+        json!({
+            "kind":"archive_music", "directory":"Inbox", "remember_configuration":true,
+            "archive_music":{"albums":albums}
+        })
+    };
+    let manual_tag = json!({"kind":"tag", "directory":"Inbox", "remember_configuration":true,
+        "tagging":{"catalogs":["musicbrainz", "netease"], "fields":["title"], "match_mode":"strict",
+            "overwrite":false, "prefer_cache":false}});
+    let automated_tag =
+        json!({"catalogs":["netease"], "fields":["artist"], "match_mode":"relaxed"});
+    let automation = |albums: Value| {
         let plan = |kind: &str, mode: &str, config: Value| {
             json!({
                 "id":kind, "name":kind, "steps":[{"id":"step","mode":mode,"task":{"kind":"inline","config":config}}],
@@ -223,41 +193,28 @@ async fn online_archive_and_manual_tagging_share_sources_and_remember_modes_inde
             })
         };
         json!({"directory":"Inbox", "plans":[
-            plan("archive_music", "scan", json!({"kind":"archive_music", "archive_music":{"albums":options}})),
-            plan("tag", "incremental", json!({"kind":"tag", "tagging":{
-                "catalogs":["musicbrainz"], "fields":["title"], "match_mode":"relaxed"
-            }}))
+            plan("archive_music", "scan", json!({"kind":"archive_music", "archive_music":{"albums":albums}})),
+            plan("tag", "incremental", json!({"kind":"tag", "tagging":automated_tag}))
         ]})
     };
-    let ordered = json!(["netease", "musicbrainz"]);
-    let remembered = (StatusCode::OK, json!({"catalogs":ordered}));
-    let empty = (StatusCode::OK, json!({"catalogs":null}));
-    assert_eq!(read_tagging().await?, empty);
-    assert_preferences(&app, [None; 3]).await?;
 
-    let mut options = json!({"destination":"Library", "directory_template":"{date}/{album}"});
-    let defaults = submit_job(&app, manual(options.clone())).await?;
-    let defaults = serde_json::to_value(defaults.archive_music.unwrap().albums)?;
-    assert_eq!(defaults["lookup_release_date"], true);
-    assert_eq!(defaults["catalogs"], json!(["musicbrainz"]));
-    assert_eq!(defaults["match_mode"], "strict");
-    assert_preferences(&app, [None; 3]).await?;
-    assert_eq!(read_tagging().await?, empty);
+    let archive = json!({"destination":"Library", "directory_template":"{date}/{album}",
+        "catalogs":["netease", "musicbrainz"], "match_mode":"relaxed", "prefer_cache":false});
+    submit_job(&app, manual_archive(archive.clone())).await?;
+    assert!(configuration(&app, tag_scope.clone()).await?.is_null());
+    let saved_archive = configuration(&app, archive_scope.clone()).await?;
+    assert_eq!(
+        saved_archive["archive_music"]["albums"]["catalogs"],
+        archive["catalogs"]
+    );
+    assert_eq!(
+        saved_archive["archive_music"]["albums"]["match_mode"],
+        "relaxed"
+    );
 
-    options["directory_template"] = "Artists/{album_artist}/{album}".into();
-    options["catalogs"] = ordered.clone();
-    options["match_mode"] = "relaxed".into();
-    let mut job = manual(options.clone());
-    job["remember_sources"] = true.into();
-    job["remember_match_mode"] = true.into();
-    let (status, accepted) = request(&app, "POST", "/api/jobs", job).await?;
-    assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
-    assert_eq!(accepted["archive_music"]["albums"]["catalogs"], ordered);
-    assert_eq!(accepted["archive_music"]["albums"]["match_mode"], "relaxed");
-    assert_eq!(read_archive().await?.1["match_mode"], "relaxed");
-    assert_eq!(read_tagging().await?, remembered);
-    finish(&app, accepted["id"].as_str().unwrap()).await?;
-
+    submit_job(&app, manual_tag.clone()).await?;
+    let saved_tag = configuration(&app, tag_scope.clone()).await?;
+    assert_eq!(saved_tag["tagging"], manual_tag["tagging"]);
     for (catalogs, status, code) in [
         (
             json!([]),
@@ -275,88 +232,33 @@ async fn online_archive_and_manual_tagging_share_sources_and_remember_modes_inde
             "catalog_unavailable",
         ),
     ] {
-        let mut invalid = options.clone();
+        let mut invalid = archive.clone();
         invalid["catalogs"] = catalogs;
-        invalid["match_mode"] = "strict".into();
-        let mut job = manual(invalid.clone());
-        job["remember_sources"] = true.into();
-        job["remember_match_mode"] = true.into();
-        for (path, body) in [("/api/jobs", job), ("/api/sources", automation(invalid))] {
+        for (path, body) in [
+            ("/api/jobs", manual_archive(invalid.clone())),
+            ("/api/sources", automation(invalid)),
+        ] {
             assert_eq!(
                 request(&app, "POST", path, body).await?,
                 (status, json!({"code":code}))
             );
         }
-        assert_eq!(read_tagging().await?, remembered);
-        assert_eq!(read_archive().await?.1["match_mode"], "relaxed");
     }
 
-    for inactive in [
-        json!({"destination":"Library", "directory_template":"album_artist/{album}",
-            "catalogs":[], "match_mode":"strict"}),
-        json!({"destination":"Library", "directory_template":"{album_artist}/{album}",
-            "lookup_release_date":false, "catalogs":["discogs"], "match_mode":"strict"}),
-    ] {
-        submit_job(&app, manual(inactive.clone())).await?;
-        for remember in [true, false] {
-            let mut job = manual(inactive.clone());
-            job["remember_sources"] = remember.into();
-            assert_eq!(
-                request(&app, "POST", "/api/jobs", job).await?,
-                (StatusCode::BAD_REQUEST, json!({"code":"invalid_job"}))
-            );
-        }
-        assert_eq!(read_tagging().await?, remembered);
-        assert_eq!(read_archive().await?.1["match_mode"], "relaxed");
-    }
-
-    let mut rejected = manual(options.clone());
-    rejected["archive_music"]["albums"]["match_mode"] = "strict".into();
-    rejected["remember_sources"] = false.into();
-    rejected["remember_match_mode"] = false.into();
-    rejected["selection"] = json!({"mode":"files", "ids":[uuid::Uuid::nil().to_string()]});
-    assert_eq!(
-        request(&app, "POST", "/api/jobs", rejected).await?,
-        (StatusCode::CONFLICT, json!({"code":"selection_changed"}))
-    );
-    assert_eq!(read_tagging().await?, remembered);
-    assert_eq!(read_archive().await?.1["match_mode"], "relaxed");
-
-    submit_job(
+    let mut automated_archive = archive.clone();
+    automated_archive["catalogs"] = json!(["musicbrainz"]);
+    automated_archive["match_mode"] = "strict".into();
+    automated_archive["output"] = "move".into();
+    let (status, source) = request(
         &app,
-        json!({"kind":"tag", "directory":"Inbox", "remember_match_mode":true, "tagging":{
-            "catalogs":["musicbrainz"], "fields":["title"]
-        }}),
+        "POST",
+        "/api/sources",
+        automation(automated_archive.clone()),
     )
     .await?;
-    let tagged = (
-        StatusCode::OK,
-        json!({"catalogs":ordered, "match_mode":"strict"}),
-    );
-    assert_eq!(read_tagging().await?, tagged);
-    assert_eq!(read_archive().await?.1["match_mode"], "relaxed");
-
-    let rules = json!({"destination":"Library", "directory_template":"{album_artist}/{album}",
-        "catalogs":["musicbrainz"]});
-    submit_job(&app, manual(rules.clone())).await?;
-    assert_eq!(read_archive().await?.1["match_mode"], "relaxed");
-    let mut remember = manual(rules.clone());
-    remember["remember_match_mode"] = true.into();
-    submit_job(&app, remember).await?;
-    assert_eq!(read_archive().await?.1["match_mode"], "strict");
-    assert_eq!(read_tagging().await?, tagged);
-    let (status, source) = request(&app, "POST", "/api/sources", automation(rules.clone())).await?;
     assert_eq!(status, StatusCode::CREATED, "{source}");
-    assert_eq!(
-        source["config"]["plans"][0]["steps"][0]["task"]["config"]["archive_music"]["albums"]["match_mode"],
-        "strict"
-    );
-    assert_eq!(
-        source["config"]["plans"][1]["steps"][0]["task"]["config"]["tagging"]["match_mode"],
-        "relaxed"
-    );
     let id = source["id"].as_str().unwrap();
-    let mut invalid = rules.clone();
+    let mut invalid = automated_archive.clone();
     invalid["catalogs"] = json!([]);
     assert_eq!(
         request(
@@ -371,20 +273,14 @@ async fn online_archive_and_manual_tagging_share_sources_and_remember_modes_inde
             json!({"code":"invalid_tagging_options"})
         )
     );
-    let mut updated = rules;
-    updated["match_mode"] = "relaxed".into();
     let (status, source) = request(
         &app,
         "PUT",
         &format!("/api/sources/{id}"),
-        json!({"revision":1,"config":automation(updated)}),
+        json!({"revision":1,"config":automation(automated_archive.clone())}),
     )
     .await?;
     assert_eq!(status, StatusCode::OK, "{source}");
-    assert_eq!(
-        source["config"]["plans"][0]["steps"][0]["task"]["config"]["archive_music"]["albums"]["match_mode"],
-        "relaxed"
-    );
     for kind in ["archive_music", "tag"] {
         let (status, job) = request(
             &app,
@@ -394,55 +290,196 @@ async fn online_archive_and_manual_tagging_share_sources_and_remember_modes_inde
         )
         .await?;
         assert_eq!(status, StatusCode::ACCEPTED, "{job}");
-        let options = |job: &Value| {
-            if kind == "tag" {
-                job["tagging"].clone()
-            } else {
-                job["archive_music"]["albums"].clone()
-            }
-        };
-        assert_eq!(options(&job)["catalogs"], json!(["musicbrainz"]));
-        assert_eq!(options(&job)["match_mode"], "relaxed");
         let finished = serde_json::to_value(finish(&app, job["id"].as_str().unwrap()).await?)?;
-        assert_eq!(options(&finished)["match_mode"], "relaxed");
+        if kind == "tag" {
+            assert_eq!(finished["tagging"]["catalogs"], automated_tag["catalogs"]);
+            assert_eq!(finished["tagging"]["match_mode"], "relaxed");
+        } else {
+            assert_eq!(
+                finished["archive_music"]["albums"]["catalogs"],
+                automated_archive["catalogs"]
+            );
+            assert_eq!(finished["archive_music"]["albums"]["match_mode"], "strict");
+            assert_eq!(finished["archive_music"]["albums"]["output"], "move");
+        }
     }
-    assert_eq!(read_tagging().await?, tagged);
-    assert_eq!(read_archive().await?.1["match_mode"], "strict");
+    assert_eq!(configuration(&app, tag_scope).await?, saved_tag);
+    assert_eq!(configuration(&app, archive_scope).await?, saved_archive);
+    Ok(())
+}
 
-    fs::create_dir(root.join("Selected"))?;
-    write_wav(&root.join("Selected/song.wav"), Some("Song"))?;
-    write_wav(&root.join("Selected/other.wav"), Some("Other"))?;
-    submit_job(&app, json!({"kind":"scan", "directory":"Selected"})).await?;
-    let ids = library_ids(&app, json!({"q":"song.wav"})).await?;
-    assert_eq!(ids.len(), 1);
-    let mut clear = manual(options);
-    clear["directory"] = "Selected".into();
-    clear["remember_sources"] = false.into();
-    clear["remember_match_mode"] = false.into();
-    clear["selection"] = json!({"mode":"files", "ids":ids});
-    let selected = submit_job(&app, clear).await?;
-    let (status, rows) = request(
-        &app,
-        "GET",
-        &format!("/api/jobs/{}/items", selected.id),
-        Value::Null,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK, "{rows}");
-    let rows: Vec<JobFile> = serde_json::from_value(rows)?;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].result.path, "Selected/song.wav");
-    assert_eq!(
-        json!(selected.archive_music.unwrap().albums.unwrap().match_mode),
-        "relaxed"
+#[tokio::test]
+async fn selected_configuration_uses_current_paths_and_the_nearest_common_parent() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?.join("music");
+    for directory in ["A/x", "A/y", "AB", "New"] {
+        fs::create_dir_all(root.join(directory))?;
+    }
+    for (path, title) in [
+        ("A/x/first.wav", "First"),
+        ("A/y/second.wav", "Second"),
+        ("AB/third.wav", "Third"),
+    ] {
+        write_wav(&root.join(path), Some(title))?;
+    }
+    let endpoint = "http://127.0.0.1:1";
+    let app = router(
+        Application::start(
+            root.clone(),
+            Store::connect("sqlite::memory:").await?,
+            Providers::with_endpoints(endpoint, endpoint, endpoint)?,
+        ),
+        root.join("web"),
     );
-    assert_preferences(&app, [None; 3]).await?;
+    let folder = |directory: &str| json!({"kind":"tag", "directory":directory});
+    let tag = |directory: &str, mode: &str, prefer_cache: bool| {
+        json!({"kind":"tag", "directory":directory, "remember_configuration":true,
+            "tagging":{"catalogs":["musicbrainz"], "fields":["title"], "match_mode":mode,
+                "overwrite":false, "prefer_cache":prefer_cache}})
+    };
+    let files = |ids: &[&str]| json!({"mode":"files", "ids":ids});
+    let selected = |ids: &[&str]| json!({"kind":"tag", "selection":files(ids)});
+    submit_job(&app, json!({"kind":"scan"})).await?;
+    let first = library_ids(&app, json!({"q":"first.wav"})).await?.remove(0);
+    let second = library_ids(&app, json!({"q":"second.wav"}))
+        .await?
+        .remove(0);
+    let third = library_ids(&app, json!({"q":"third.wav"})).await?.remove(0);
+
+    submit_job(&app, tag("", "strict", true)).await?;
+    submit_job(&app, tag("A", "relaxed", true)).await?;
+    submit_job(&app, tag("A/x", "strict", false)).await?;
+    submit_job(&app, tag("AB", "relaxed", false)).await?;
     assert_eq!(
-        read_tagging().await?,
-        (
-            StatusCode::OK,
-            json!({"catalogs":null, "match_mode":"strict"})
+        configuration(&app, selected(&[&first])).await?,
+        configuration(&app, folder("A/x")).await?
+    );
+    assert_eq!(
+        configuration(&app, selected(&[&first, &second])).await?,
+        configuration(&app, folder("A")).await?
+    );
+    assert_eq!(
+        configuration(&app, selected(&[&first, &third])).await?,
+        configuration(&app, folder("")).await?
+    );
+
+    let mut submit = tag("", "strict", false);
+    submit["selection"] = files(&[&first, &second]);
+    submit_job(&app, submit).await?;
+    let saved = configuration(&app, folder("A")).await?;
+    assert_eq!(saved["tagging"]["match_mode"], "strict");
+    assert_eq!(saved["tagging"]["prefer_cache"], false);
+    assert_eq!(configuration(&app, folder("New")).await?, saved);
+
+    fs::rename(root.join("A/x/first.wav"), root.join("AB/first.wav"))?;
+    submit_job(&app, json!({"kind":"scan"})).await?;
+    assert_eq!(
+        library_ids(&app, json!({"q":"first.wav"}))
+            .await?
+            .as_slice(),
+        std::slice::from_ref(&first)
+    );
+    assert_eq!(
+        configuration(&app, selected(&[&first])).await?,
+        configuration(&app, folder("AB")).await?
+    );
+    let mut wrong_scope = tag("A", "relaxed", true);
+    wrong_scope["selection"] = files(&[&first]);
+    assert_eq!(
+        request(&app, "POST", "/api/jobs", wrong_scope).await?,
+        (StatusCode::CONFLICT, json!({"code":"selection_changed"}))
+    );
+
+    fs::rename(root.join("AB/first.wav"), temp.path().join("original.wav"))?;
+    write_wav(&root.join("AB/first.wav"), Some("Replacement"))?;
+    let expected = (StatusCode::CONFLICT, json!({"code":"selection_changed"}));
+    assert_eq!(
+        request(&app, "POST", "/api/jobs/preferences", selected(&[&first])).await?,
+        expected
+    );
+    let stale_config = tag("", "relaxed", true);
+    for remember in [true, false] {
+        let mut stale = stale_config.clone();
+        stale["remember_configuration"] = remember.into();
+        stale["selection"] = files(&[&first]);
+        let job = submit_job(&app, stale).await?;
+        assert_eq!(job.skipped, 1);
+        assert_eq!(configuration(&app, folder("New")).await?, saved);
+    }
+
+    let root_config = configuration(&app, folder("")).await?;
+    assert_eq!(
+        configuration(&app, selected(&[&first, &second])).await?,
+        configuration(&app, folder("A/y")).await?
+    );
+    let mut partial = tag("", "relaxed", true);
+    partial["selection"] = files(&[&first, &second]);
+    let job = submit_job(&app, partial).await?;
+    assert_eq!((job.unchanged, job.skipped), (1, 1));
+    let saved_partial = configuration(&app, folder("A/y")).await?;
+    assert_eq!(saved_partial["tagging"]["match_mode"], "relaxed");
+    assert_eq!(saved_partial["tagging"]["prefer_cache"], true);
+    assert_eq!(configuration(&app, folder("")).await?, root_config);
+
+    submit_job(&app, json!({"kind":"scan"})).await?;
+    assert_eq!(
+        request(&app, "POST", "/api/jobs/preferences", selected(&[&first])).await?,
+        expected
+    );
+    assert_eq!(configuration(&app, folder("A")).await?, saved);
+    assert_eq!(configuration(&app, folder("New")).await?, saved_partial);
+    Ok(())
+}
+
+#[tokio::test]
+async fn selected_configuration_normalizes_each_parent_after_a_case_only_rename() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?.join("music");
+    for directory in ["Album/x", "Album/y"] {
+        fs::create_dir_all(root.join(directory))?;
+    }
+    if !root.join("album").is_dir() {
+        return Ok(());
+    }
+    write_wav(&root.join("Album/x/first.wav"), Some("First"))?;
+    write_wav(&root.join("Album/y/second.wav"), Some("Second"))?;
+    let endpoint = "http://127.0.0.1:1";
+    let app = router(
+        Application::start(
+            root.clone(),
+            Store::connect("sqlite::memory:").await?,
+            Providers::with_endpoints(endpoint, endpoint, endpoint)?,
+        ),
+        root.join("web"),
+    );
+    let tag = |prefer_cache: bool| {
+        json!({"kind":"tag", "remember_configuration":true,
+            "tagging":{"catalogs":["musicbrainz"], "fields":["title"], "prefer_cache":prefer_cache}})
+    };
+    let folder = |directory: &str| json!({"kind":"tag", "directory":directory});
+    submit_job(&app, json!({"kind":"scan"})).await?;
+    submit_job(&app, tag(true)).await?;
+    let root_config = configuration(&app, folder("")).await?;
+    let ids = library_ids(&app, json!({})).await?;
+    assert_eq!(ids.len(), 2);
+
+    fs::rename(root.join("Album"), root.join("intermediate"))?;
+    fs::rename(root.join("intermediate"), root.join("album"))?;
+    submit_job(&app, json!({"kind":"scan", "directory":"album/x"})).await?;
+    let mut body = tag(false);
+    body["selection"] = json!({"mode":"files", "ids":ids});
+    submit_job(&app, body).await?;
+
+    let saved = configuration(&app, folder("album")).await?;
+    assert_eq!(saved["tagging"]["prefer_cache"], false);
+    assert_eq!(configuration(&app, folder("")).await?, root_config);
+    assert_eq!(
+        configuration(
+            &app,
+            json!({"kind":"tag", "selection":{"mode":"files", "ids":ids}})
         )
+        .await?,
+        saved
     );
     Ok(())
 }

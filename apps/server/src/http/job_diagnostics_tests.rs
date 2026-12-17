@@ -288,11 +288,18 @@ async fn t08_diagnostic_pages_and_bound_retry_use_the_same_results() -> Result<(
         &http,
         "/api/jobs",
         Some(
-            json!({"kind":"find_duplicates","duplicates":{"include_weak":false},"selection":retry}),
+            json!({"kind":"find_duplicates","duplicates":{"include_weak":false},
+                "selection":retry,"remember_configuration":true}),
         ),
         StatusCode::ACCEPTED,
     )
     .await?;
+    assert!(
+        store
+            .manual_job_config(root, JobKind::FindDuplicates, "")
+            .await?
+            .is_none()
+    );
     let new_id = new_job["id"].as_str().context("new job")?;
     tokio::time::timeout(Duration::from_secs(10), async {
         while !store

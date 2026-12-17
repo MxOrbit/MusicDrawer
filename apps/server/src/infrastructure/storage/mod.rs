@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use crate::domain::{
     diagnostics::{FileError, JobFileDetails},
-    jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, PreferenceUpdate},
+    jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, ManualJobConfig},
 };
 
 pub use admission::AdmissionEntry;
@@ -19,7 +19,9 @@ pub use archive_outputs::ArchiveOutputRecord;
 pub use archive_scope::ArchiveScopeTarget;
 pub(crate) use duplicates::DuplicateReceipt;
 pub use inventory::InventorySelectionChanged;
+pub(crate) use inventory::{SelectionMemory, common_directory};
 pub use managed_links::ManagedLink;
+pub use refinement::RefinementMemory;
 pub use source_cache::{SourceCacheEntry, SourceCacheKind};
 pub use source_links::SourceAlbumCandidate;
 pub(crate) use statistics::RequestOutcome;
@@ -30,15 +32,6 @@ pub use task_rules::{RuleConflict, RuleDirectoryConflict, RuleInUse};
 #[derive(Clone)]
 pub struct Store {
     pool: Pool,
-}
-
-#[derive(Default)]
-pub struct JobPreferences(PreferenceUpdate);
-
-impl From<PreferenceUpdate> for JobPreferences {
-    fn from(preferences: PreferenceUpdate) -> Self {
-        Self(preferences)
-    }
 }
 
 #[derive(Clone)]
@@ -387,7 +380,7 @@ macro_rules! insert_job {
             job.kind != $crate::domain::jobs::JobKind::LibraryDelete,
             "library deletion requires a confirmed cleanup plan"
         );
-        insert_queued_job!($conn, job, $root_key);
+        insert_queued_job!($conn, job, $root_key)
     }};
 }
 
@@ -404,6 +397,7 @@ macro_rules! insert_queued_job {
         if job.kind != $crate::domain::jobs::JobKind::Workflow {
             $crate::infrastructure::storage::dispatch::insert_work!($conn, &job.id, &job.id, None);
         }
+        position
     }};
 }
 
@@ -509,7 +503,7 @@ impl Store {
 
     #[cfg(test)]
     pub(crate) async fn create_scoped(&self, job: &Job, root_key: &str) -> Result<()> {
-        self.create_scoped_with_preferences(job, root_key, PreferenceUpdate::default())
+        self.create_scoped_with_preferences(job, root_key, false)
             .await
     }
 
@@ -517,13 +511,20 @@ impl Store {
         &self,
         job: &Job,
         root_key: &str,
-        preferences: impl Into<JobPreferences>,
+        remember_configuration: bool,
     ) -> Result<()> {
-        let JobPreferences(preferences) = preferences.into();
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
-            insert_job!(&mut *tx, job, root_key);
-            preferences::update!(&mut *tx, job, preferences);
+            let position = insert_job!(&mut *tx, job, root_key);
+            if remember_configuration && let Some(config) = ManualJobConfig::from_job(job) {
+                preferences::save_configuration!(
+                    &mut *tx,
+                    root_key,
+                    &job.directory,
+                    &config,
+                    position
+                );
+            }
             tx.commit().await?;
             Ok(())
         })

@@ -1,10 +1,12 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../../api/errors';
+import { appI18n } from '../../../i18n';
 import { forgetAllDrafts, MAX_REMEMBERED_DRAFTS, recallDraft, rememberDraft } from './draftCache';
 import { EditorInspector } from './EditorInspector';
 import { createFakeEditor, loadEditorMessages, makeJob, makeRecord, RELEASE_ID, renderEditor } from './testing';
+import type { FakeEditor, FakeEditorState } from './testing';
 import type { EditorFile, EditorRelease } from './types';
 
 beforeAll(loadEditorMessages);
@@ -270,6 +272,9 @@ describe('bulk editor', () => {
 });
 
 describe('release match', () => {
+  const rememberKey = 'musicdrawer:remember-job-configuration:refine';
+  beforeEach(() => localStorage.removeItem(rememberKey));
+
   const release: EditorRelease = {
     revision: 'rel-1',
     release: { source: 'musicbrainz', id: RELEASE_ID, title: 'Blue Train', artist: 'John Coltrane', date: '1958' },
@@ -284,6 +289,10 @@ describe('release match', () => {
     makeRecord('c', { title: 'Mystery', track: 7 }),
   ];
 
+  function open(fake: FakeEditor, onSubmitted = vi.fn(), fileIds = ['a', 'b', 'c']) {
+    return renderEditor(<EditorInspector request={{ mode: 'release', fileIds }} onClose={() => undefined} onSubmitted={onSubmitted} />, fake);
+  }
+
   async function reachFieldsStep(user: ReturnType<typeof userEvent.setup>, onSubmitted = vi.fn()) {
     const fake = createFakeEditor({
       records,
@@ -297,7 +306,7 @@ describe('release match', () => {
         field_counts: [{ field: 'album', count: request.kind === 'release' ? request.file_ids.length : 0, replaced_count: 2 }],
       }),
     });
-    renderEditor(<EditorInspector request={{ mode: 'release', fileIds: ['a', 'b', 'c'] }} onClose={() => undefined} onSubmitted={onSubmitted} />, fake);
+    open(fake, onSubmitted);
     await user.click(await screen.findByRole('button', { name: 'Search' }));
     await user.click(await screen.findByRole('button', { name: 'Use Blue Train' }));
     const next = screen.getByRole('button', { name: 'Next' });
@@ -356,10 +365,100 @@ describe('release match', () => {
     }));
   });
 
+  it('loads the full opening selection and keeps the remember switch off after reopening', async () => {
+    const user = userEvent.setup();
+    const getJobConfiguration = vi.fn<NonNullable<FakeEditorState['getJobConfiguration']>>(
+      async () => ({ config: { kind: 'refine', prefer_cache: false } }),
+    );
+    const fake = createFakeEditor({ records, releases: { [`musicbrainz:${RELEASE_ID}`]: release }, getJobConfiguration });
+    const detail = vi.spyOn(fake.api, 'getRelease');
+    const confirm = vi.spyOn(fake.api, 'confirmRefinement');
+    const rememberLabel = appI18n.t('newJob.rememberConfiguration');
+    const onSubmitted = vi.fn();
+    const opened = open(fake, onSubmitted);
+
+    await user.click(await screen.findByRole('button', { name: 'Search' }));
+    await user.click(await screen.findByRole('button', { name: 'Use Blue Train' }));
+    const next = screen.getByRole('button', { name: 'Next' });
+    await waitFor(() => expect(next).toBeEnabled());
+    expect(detail.mock.calls.map(([, , preferCache]) => preferCache)).toEqual([false]);
+    await user.click(next);
+    await user.click(await screen.findByRole('button', { name: 'Accept all suggestions' }));
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(screen.getByRole('button', { name: 'Apply to 2 matched files' }));
+    expect(fake.previews[0]).toMatchObject({ prefer_cache: false, file_ids: ['a', 'b'] });
+    const remember = await screen.findByRole('switch', { name: rememberLabel });
+    expect(remember).toBeChecked();
+    await user.click(remember);
+    expect(localStorage.getItem(rememberKey)).toBe('false');
+    await user.click(screen.getByRole('button', { name: 'Start edit job' }));
+    await waitFor(() => expect(onSubmitted).toHaveBeenCalled());
+    expect(confirm).toHaveBeenCalledExactlyOnceWith('11111111-1111-4111-8111-111111111111', false);
+
+    opened.unmount();
+    open(fake);
+    await user.click(await screen.findByRole('button', { name: 'Search' }));
+    await user.click(await screen.findByRole('button', { name: 'Use Blue Train' }));
+    const reopenedNext = screen.getByRole('button', { name: 'Next' });
+    await waitFor(() => expect(reopenedNext).toBeEnabled());
+    expect(detail.mock.calls.map(([, , preferCache]) => preferCache)).toEqual([false, false]);
+    await user.click(reopenedNext);
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(screen.getByRole('button', { name: 'Apply to all 3 selected files' }));
+    expect(await screen.findByRole('switch', { name: rememberLabel })).not.toBeChecked();
+    expect(getJobConfiguration.mock.calls.map(([request]) => request)).toEqual([
+      { kind: 'refine', selection: { mode: 'files', ids: ['a', 'b', 'c'] } },
+      { kind: 'refine', selection: { mode: 'files', ids: ['a', 'b', 'c'] } },
+    ]);
+  });
+
+  it('keeps the chosen cache value and release when the saved preference arrives late', async () => {
+    const user = userEvent.setup();
+    let finishLoading: (response: { config: { kind: 'refine'; prefer_cache: boolean } }) => void = () => undefined;
+    const getJobConfiguration: NonNullable<FakeEditorState['getJobConfiguration']> = () =>
+      new Promise((resolve) => { finishLoading = resolve; });
+    const fake = createFakeEditor({ records, releases: { [`musicbrainz:${RELEASE_ID}`]: release }, getJobConfiguration });
+    const detail = vi.spyOn(fake.api, 'getRelease');
+    open(fake);
+
+    await user.click(await screen.findByRole('button', { name: 'Search' }));
+    await user.click(await screen.findByRole('button', { name: 'Use Blue Train' }));
+    expect(detail).not.toHaveBeenCalled();
+    const cache = screen.getByRole('checkbox', { name: 'Prefer cached source data' });
+    await user.click(cache);
+    const next = screen.getByRole('button', { name: 'Next' });
+    await waitFor(() => expect(next).toBeEnabled());
+    await act(async () => finishLoading({ config: { kind: 'refine', prefer_cache: true } }));
+    expect(cache).not.toBeChecked();
+    expect(detail.mock.calls.map(([, , preferCache]) => preferCache)).toEqual([false]);
+    expect(next).toBeEnabled();
+  });
+
+  it('reports a changed selection and falls back to the default cache choice', async () => {
+    const user = userEvent.setup();
+    const getJobConfiguration = vi.fn<NonNullable<FakeEditorState['getJobConfiguration']>>(async () => {
+      throw new ApiError(409, 'selection_changed', 'changed');
+    });
+    const fake = createFakeEditor({ records, releases: { [`musicbrainz:${RELEASE_ID}`]: release }, getJobConfiguration });
+    const detail = vi.spyOn(fake.api, 'getRelease');
+    open(fake, undefined, ['a', 'b', 'missing']);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(appI18n.t('newJob.configurationLoadFailed'));
+    expect(getJobConfiguration.mock.calls[0]?.[0]).toEqual({
+      kind: 'refine', selection: { mode: 'files', ids: ['a', 'b', 'missing'] },
+    });
+    expect(screen.getByRole('checkbox', { name: 'Prefer cached source data' })).toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Search' }));
+    await user.click(await screen.findByRole('button', { name: 'Use Blue Train' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+    expect(detail.mock.calls.map(([, , preferCache]) => preferCache)).toEqual([true]);
+  });
+
   it('offers two explicit scopes with per-field reach and sends the chosen one', async () => {
     const user = userEvent.setup();
     const onSubmitted = vi.fn();
     const fake = await reachFieldsStep(user, onSubmitted);
+    const confirm = vi.spyOn(fake.api, 'confirmRefinement');
     await user.click(await screen.findByRole('button', { name: 'Accept all suggestions' }));
     await user.click(screen.getByRole('button', { name: 'Next' }));
 
@@ -390,7 +489,7 @@ describe('release match', () => {
 
     await user.click(screen.getByRole('button', { name: 'Start edit job' }));
     await waitFor(() => expect(onSubmitted).toHaveBeenCalled());
-    expect(fake.confirmations).toEqual(['33333333-3333-4333-8333-333333333333']);
+    expect(confirm).toHaveBeenCalledExactlyOnceWith('33333333-3333-4333-8333-333333333333', true);
   });
 
   it('applies the release fields to every selected file when no track matches', async () => {

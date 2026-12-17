@@ -189,9 +189,10 @@ def run_job(app_origin, payload):
     deadline = monotonic() + 60
     while True:
         job = request(job_path)
-        if job["status"] == "completed":
+        if job["state"] in {"finished", "cancelled"}:
+            assert job["state"] == "finished" and job["result"] == "succeeded", job
             break
-        assert job["status"] != "failed" and monotonic() < deadline, job
+        assert monotonic() < deadline, job
         sleep(0.2)
     items = request(job_path + "/items")
     assert len(items) == 1, items

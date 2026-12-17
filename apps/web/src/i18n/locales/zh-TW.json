@@ -50,7 +50,6 @@
     "referenceLink": "{{plan}} · {{step}}",
     "inUse": "刪除此規則前，請先從所有計畫步驟中移除。",
     "scanOnly": "僅掃描",
-    "rememberMode": "記住此比對模式",
     "load": "為此任務載入規則",
     "copied": "正在使用「{{name}}」的副本（v{{version}}）。變更僅套用至此任務。",
     "reset": "還原預設值與偏好設定",
@@ -95,6 +94,7 @@
     },
     "scopeTargets": "目標資料夾：{{directories}}。",
     "scopeExtras": "同時整理目標資料夾中的其他音樂",
+    "scopeExtrasUnavailable": "請選擇與來源不同的目標資料夾，或關閉此選項。",
     "albums": "依專輯",
     "tracks": "依曲目",
     "albumScope": "有專輯標籤的曲目",
@@ -561,6 +561,9 @@
     "disc": "碟片編號"
   },
   "newJob": {
+    "rememberConfiguration": "記住本次設定",
+    "loadingConfiguration": "正在讀取任務設定…",
+    "configurationLoadFailed": "無法讀取已記住的設定。",
     "kindDescription": {
       "find_duplicates": "在資料夾及其子資料夾中尋找同一錄音的副本。掃描不會刪除任何檔案。掃描後可逐組檢查，再決定要刪除哪些檔案。",
       "scan": "讀取資料夾及其子資料夾內音訊檔案現有的標籤、封面和歌詞。掃描不會修改檔案。",
@@ -960,7 +963,6 @@
     "selectCatalog": "請至少選擇一個來源。",
     "removeCatalog": "移除 {{name}}",
     "moveCatalogEarlier": "將 {{name}} 往前移",
-    "rememberSources": "記住來源與順序",
     "unavailableCatalogs": "無法使用的來源：{{names}}。請移除這些來源，或在伺服器上設定。",
     "catalogLoadFailed": "無法載入中繼資料來源。",
     "retryCatalogs": "重試",
@@ -978,9 +980,7 @@
       "none": "不使用子資料夾"
     },
     "folderTemplate": "資料夾範本",
-    "rememberFolderTemplate": "記住資料夾範本",
     "filenameTemplate": "檔名範本",
-    "rememberFilenameTemplate": "記住檔名範本",
     "exampleUnavailable": "請修正範本以查看範例。",
     "errors": {
       "empty": "請輸入範本。",
@@ -1062,8 +1062,7 @@
       "strict": "比對專輯名稱、曲目清單與曲目位置。需要藉由演出者確認唯一發行版本時，也會核對其名稱。已儲存的寬鬆比對須依嚴格規則重新驗證。",
       "relaxed": "允許名稱略有差異、使用演出者別名或曲目清單不完整。證據不足或難以區分多個發行版本時，改查下一個來源。"
     },
-    "catalogOrder": "依此順序查詢來源，直到取得所需的專輯資訊。",
-    "rememberSources": "記住來源和順序（與補標籤共用）"
+    "catalogOrder": "依此順序查詢來源，直到取得所需的專輯資訊。"
   },
   "automaticDecision": {
     "warning": "自動選擇可能出錯。",
@@ -1663,7 +1662,6 @@
     "recordOf": "執行記錄",
     "jobDetails": "工作詳細資料",
     "details": "詳細資料",
-    "targetFolder": "資料夾 {{folder}}",
     "targetMissing_one": "{{count, number}} 個缺少標籤的檔案",
     "targetMissing_other": "{{count, number}} 個缺少標籤的檔案",
     "started": "已開始{{kind}}",

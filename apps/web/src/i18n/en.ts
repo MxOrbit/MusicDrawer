@@ -57,7 +57,6 @@ export const en = {
   },
   rules: {
     ...rules,
-    rememberMode: 'Remember this matching mode',
     load: 'Load a rule for this task',
     copied: 'Using a copy of “{{name}}” (v{{version}}). Changes apply to this task only.',
     reset: 'Restore defaults and preferences',
@@ -418,6 +417,9 @@ export const en = {
     directory: 'Folder',
     sourceDirectory: 'Source folder',
     browse: 'Browse…',
+    rememberConfiguration: 'Remember this configuration',
+    loadingConfiguration: 'Loading task configuration…',
+    configurationLoadFailed: 'Could not load the remembered configuration.',
     submit: {
       scan: 'Start scan',
       cleanup_scan: 'Scan',
@@ -808,7 +810,6 @@ export const en = {
     selectCatalog: 'Choose at least one source.',
     removeCatalog: 'Remove {{name}}',
     moveCatalogEarlier: 'Move {{name}} earlier',
-    rememberSources: 'Remember sources and order',
     unavailableCatalogs: 'Unavailable sources: {{names}}. Remove them or configure them on the server.',
     catalogLoadFailed: 'Could not load metadata sources.',
     retryCatalogs: 'Try again',
@@ -826,9 +827,7 @@ export const en = {
       none: 'No subfolders',
     },
     folderTemplate: 'Folder template',
-    rememberFolderTemplate: 'Remember folder template',
     filenameTemplate: 'File name template',
-    rememberFilenameTemplate: 'Remember file name template',
     exampleUnavailable: 'Fix the template to see an example.',
     errors: {
       empty: 'Enter a template.',
@@ -912,7 +911,6 @@ export const en = {
       relaxed: 'Allow some differences in titles, artist aliases and incomplete track lists. If the evidence is weak or releases are too close to tell apart, try the next source.',
     },
     catalogOrder: 'Sources are tried in this order until the needed album information is found.',
-    rememberSources: 'Remember sources and order for archiving and tagging',
   },
   automaticDecision: {
     warning: 'Automatic choices can be wrong.',
@@ -1512,7 +1510,6 @@ export const en = {
     recordOf: 'Run record',
     jobDetails: 'Job details',
     details: 'Details',
-    targetFolder: 'Folder {{folder}}',
     targetMissing_one: '{{count, number}} file missing tags',
     targetMissing_other: '{{count, number}} files missing tags',
     started: '{{kind}} job started',

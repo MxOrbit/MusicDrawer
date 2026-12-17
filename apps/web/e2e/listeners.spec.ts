@@ -1,6 +1,7 @@
+import { test } from './support/test.ts';
 import { mkdirSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
-import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import type { Job, ListenerBatch, ListenerView, Source, WorkflowSummary } from '../src/api/types';
 import {
   fileBrowser, inspector, queueSection, rowCheckbox, runSelectionAction, selectionBar,

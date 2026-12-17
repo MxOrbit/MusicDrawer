@@ -31,7 +31,7 @@ use musicdrawer::{
         audio::tagging,
         filesystem::{identity, links::Receipt},
         providers::Providers,
-        storage::{JobPreferences, ManagedLink, Store},
+        storage::{ManagedLink, Store},
     },
 };
 use serde_json::{Value, json};
@@ -730,12 +730,7 @@ fn tag_replacement_preserves_alias_inode_and_regroup_refreshes_receipt() -> Resu
             .await?
             .context("tag fixture inventory")?;
         store
-            .create_inventory_job_with_preferences(
-                &job,
-                &track.scope,
-                &[file.id],
-                JobPreferences::default(),
-            )
+            .create_inventory_job_with_preferences(&job, &track.scope, &[file.id], false)
             .await?;
         store
             .save_intent(&job.id, &track.primary, &serde_json::to_string(&intent)?)

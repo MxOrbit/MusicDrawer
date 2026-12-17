@@ -29,7 +29,7 @@ macro_rules! write_workflow {
         }
         for (index, step) in steps.iter().enumerate() {
             let (job, ids) = if let Some(ids) = &step.files {
-                let (job, ids) = resolve_selected_job!($conn, $pg, $root, &step.job, ids);
+                let (job, ids, _) = resolve_selected_job!($conn, $pg, $root, &step.job, ids);
                 (std::borrow::Cow::Owned(job), Some(ids))
             } else {
                 (std::borrow::Cow::Borrowed(&step.job), None)

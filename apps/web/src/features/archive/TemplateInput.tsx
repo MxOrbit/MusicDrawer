@@ -1,8 +1,7 @@
-import { Button, Checkbox, Group, Stack, TextInput } from '@mantine/core';
+import { Button, Group, Stack, TextInput } from '@mantine/core';
 import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import classes from './TemplateInput.module.css';
-import type { RememberControl } from './preferences';
 
 function insertField(
   template: string,
@@ -23,10 +22,9 @@ interface TemplateInputProps {
   fields: readonly string[];
   error: string | undefined;
   onChange: (value: string) => void;
-  remember?: RememberControl & { label: string };
 }
 
-export function TemplateInput({ label, value, fields, error, onChange, remember }: TemplateInputProps) {
+export function TemplateInput({ label, value, fields, error, onChange }: TemplateInputProps) {
   const { t } = useTranslation();
   const input = useRef<HTMLInputElement>(null);
 
@@ -48,7 +46,6 @@ export function TemplateInput({ label, value, fields, error, onChange, remember 
         value={value}
         onChange={(event) => onChange(event.currentTarget.value)}
         error={error}
-        disabled={remember?.disabled}
         ref={input}
         classNames={{ input: classes.templateInput }}
         spellCheck={false}
@@ -61,7 +58,6 @@ export function TemplateInput({ label, value, fields, error, onChange, remember 
             type="button"
             variant="default"
             size="compact-xs"
-            disabled={remember?.disabled}
             onClick={() => insert(field)}
             aria-label={`${label}: ${t('templates.insertField', { field })}`}
           >
@@ -69,16 +65,6 @@ export function TemplateInput({ label, value, fields, error, onChange, remember 
           </Button>
         ))}
       </Group>
-      {remember === undefined ? null : (
-        <Checkbox
-          size="sm"
-          mt={4}
-          label={remember.label}
-          checked={remember.checked}
-          disabled={remember.disabled}
-          onChange={(event) => remember.onChange(event.currentTarget.checked)}
-        />
-      )}
     </Stack>
   );
 }

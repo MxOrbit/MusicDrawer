@@ -12,12 +12,10 @@ import { FilePanel, filePanelTitle, RecordPanel } from './FilePanel';
 import { isWide, type InspectorRequest } from './inspectorRequest';
 import { JobPanel } from './JobPanel';
 import { useShell } from './ShellContext';
-import { useFolderLabel } from './labels';
 import classes from './Inspector.module.css';
 
 function useHeading(request: InspectorRequest): { title: string; subtitle?: string } {
   const { t } = useTranslation();
-  const folder = useFolderLabel();
   const job = useJob(request.mode === 'job' ? request.jobId : request.mode === 'record' ? request.jobId : '');
   switch (request.mode) {
     case 'file':
@@ -36,8 +34,7 @@ function useHeading(request: InspectorRequest): { title: string; subtitle?: stri
       if (request.kind === 'archive_music') return { title: t('musicArchive.title') };
       return {
         title: t(`actionTitle.${request.kind}`),
-        subtitle: target.kind === 'folder' ? t('inspector.targetFolder', { folder: folder(target.directory) })
-          : target.kind === 'files' ? t('actions.scope', { count: target.scope.ids.length })
+        subtitle: target.kind === 'files' ? t('actions.scope', { count: target.scope.ids.length })
           : target.kind === 'missing_tags' ? t('inspector.targetMissing', { count: target.count }) : undefined,
       };
     }
@@ -52,7 +49,7 @@ export function Inspector() {
 
 function InspectorFrame({ request }: { request: InspectorRequest }) {
   const { t } = useTranslation();
-  const { close, announce, jobStarted, actionInstance } = useShell();
+  const { close, closeIfCurrent, announce, jobStarted, inspectorInstance } = useShell();
   const { title, subtitle } = useHeading(request);
   const [footer, setFooter] = useState<HTMLElement | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -64,7 +61,7 @@ function InspectorFrame({ request }: { request: InspectorRequest }) {
     if (!focusForm && !focusFile) return;
     const frame = requestAnimationFrame(() => heading.current?.focus({ preventScroll: true }));
     return () => cancelAnimationFrame(frame);
-  }, [focusForm, focusFile, actionInstance]);
+  }, [focusForm, focusFile, inspectorInstance]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -79,12 +76,12 @@ function InspectorFrame({ request }: { request: InspectorRequest }) {
 
   const started = (job: Job) => {
     announce(t('inspector.started', { kind: t(`jobKind.${job.kind}`) }));
-    close();
+    closeIfCurrent(inspectorInstance);
     jobStarted(job);
   };
 
   const editor = (editorRequest: EditorRequest, scope?: SelectionScope) => (
-    <EditorInspector request={editorRequest} scope={scope} footerHost={footer} onClose={close} onSubmitted={started} />
+    <EditorInspector key={inspectorInstance} request={editorRequest} scope={scope} footerHost={footer} onClose={close} onSubmitted={started} />
   );
 
   return (
@@ -113,7 +110,7 @@ function InspectorFrame({ request }: { request: InspectorRequest }) {
         {request.mode === 'record' ? <RecordPanel jobId={request.jobId} row={request.row} jobKind={request.jobKind ?? null} onClose={close} /> : null}
         {request.mode === 'job' ? <JobPanel jobId={request.jobId} onClose={close} /> : null}
         {request.mode === 'action' ? (
-          <ActionPanel key={actionInstance} action={request.kind} target={request.target} onCancel={close} onCreated={started} />
+          <ActionPanel key={inspectorInstance} action={request.kind} target={request.target} onCancel={close} onCreated={started} />
         ) : null}
         {request.mode === 'editor' ? <div className={classes.content}><div className={classes.body}>{editor(request.request, request.scope)}</div></div> : null}
         <div className={classes.footer} ref={setFooter} data-slot />

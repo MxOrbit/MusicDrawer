@@ -50,7 +50,6 @@
     "referenceLink": "{{plan}} · {{step}}",
     "inUse": "Retirez cette règle de toutes les étapes des plans avant de la supprimer.",
     "scanOnly": "Analyse uniquement",
-    "rememberMode": "Mémoriser ce mode de recherche",
     "load": "Charger une règle pour cette tâche",
     "copied": "Une copie de « {{name}} » (v{{version}}) est utilisée. Les modifications s’appliquent uniquement à cette tâche.",
     "reset": "Rétablir les valeurs par défaut et les préférences",
@@ -95,6 +94,7 @@
     },
     "scopeTargets": "Dossiers de destination : {{directories}}.",
     "scopeExtras": "Organiser aussi les autres morceaux des dossiers de destination",
+    "scopeExtrasUnavailable": "Choisissez un dossier de destination différent du dossier source ou désactivez cette option.",
     "albums": "Par album",
     "tracks": "Par piste",
     "albumScope": "Pistes avec un tag d’album",
@@ -562,6 +562,9 @@
     "disc": "numéro de disque"
   },
   "newJob": {
+    "rememberConfiguration": "Mémoriser cette configuration",
+    "loadingConfiguration": "Chargement de la configuration de la tâche…",
+    "configurationLoadFailed": "Impossible de charger la configuration mémorisée.",
     "kindDescription": {
       "find_duplicates": "Recherche les copies d’un même enregistrement dans le dossier et ses sous-dossiers. Examinez ensuite chaque groupe et choisissez les copies à supprimer. L’analyse ne supprime aucun fichier.",
       "scan": "Lit les tags, les pochettes et les paroles des fichiers audio dans le dossier et ses sous-dossiers. Aucun fichier n’est modifié.",
@@ -976,7 +979,6 @@
     "selectCatalog": "Sélectionnez au moins une source.",
     "removeCatalog": "Retirer {{name}}",
     "moveCatalogEarlier": "Remonter {{name}}",
-    "rememberSources": "Mémoriser les sources et leur ordre",
     "unavailableCatalogs": "Sources indisponibles : {{names}}. Retirez-les de la liste ou configurez-les sur le serveur.",
     "catalogLoadFailed": "Impossible de charger les sources de métadonnées.",
     "retryCatalogs": "Réessayer",
@@ -994,9 +996,7 @@
       "none": "Aucun sous-dossier"
     },
     "folderTemplate": "Modèle de chemin du dossier",
-    "rememberFolderTemplate": "Mémoriser le modèle de chemin du dossier",
     "filenameTemplate": "Modèle de nom de fichier",
-    "rememberFilenameTemplate": "Mémoriser le modèle de nom de fichier",
     "exampleUnavailable": "Corrigez le modèle pour afficher un exemple.",
     "errors": {
       "empty": "Saisissez un modèle.",
@@ -1078,8 +1078,7 @@
       "strict": "Compare le titre de l’album, la liste des pistes et leur ordre. Vérifie les noms des artistes s’ils permettent d’identifier une seule édition. Les correspondances souples enregistrées sont revérifiées selon les critères stricts.",
       "relaxed": "Accepte de légères différences dans les titres, les alias d’artistes et les listes de pistes incomplètes. Si les indices sont insuffisants ou si les éditions sont difficiles à départager, passe à la source suivante."
     },
-    "catalogOrder": "Les sources sont consultées dans cet ordre jusqu’à ce que les informations nécessaires sur l’album soient trouvées.",
-    "rememberSources": "Mémoriser les sources et leur ordre pour l’archivage et le tagging"
+    "catalogOrder": "Les sources sont consultées dans cet ordre jusqu’à ce que les informations nécessaires sur l’album soient trouvées."
   },
   "automaticDecision": {
     "warning": "La sélection automatique peut se tromper.",
@@ -1701,7 +1700,6 @@
     "recordOf": "Enregistrement de l’exécution",
     "jobDetails": "Détails de la tâche",
     "details": "Détails",
-    "targetFolder": "Dossier {{folder}}",
     "targetMissing_one": "{{count, number}} fichier aux tags manquants",
     "targetMissing_other": "{{count, number}} fichiers aux tags manquants",
     "targetMissing_many": "{{count, number}} fichiers aux tags manquants",

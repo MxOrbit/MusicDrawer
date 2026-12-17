@@ -143,15 +143,32 @@ impl Fixture {
     }
 
     async fn accept(&self, preview: &Value) -> Result<Job> {
+        self.accept_with_memory(preview, None).await
+    }
+
+    async fn accept_with_memory(&self, preview: &Value, remember: Option<bool>) -> Result<Job> {
+        let mut request = json!({"confirmation_id": preview["confirmation_id"]});
+        if let Some(remember) = remember {
+            request["remember_configuration"] = json!(remember);
+        }
+        let (status, body) = self.json("POST", JOBS, request).await?;
+        ensure!(status == StatusCode::ACCEPTED, "accept: {status} {body}");
+        Ok(serde_json::from_value(body)?)
+    }
+
+    async fn refinement_preferences(&self, ids: &[&str]) -> Result<Value> {
         let (status, body) = self
             .json(
                 "POST",
-                JOBS,
-                json!({"confirmation_id": preview["confirmation_id"]}),
+                "/api/jobs/preferences",
+                json!({"kind":"refine","selection":{"mode":"files","ids":ids}}),
             )
             .await?;
-        ensure!(status == StatusCode::ACCEPTED, "accept: {status} {body}");
-        Ok(serde_json::from_value(body)?)
+        ensure!(
+            status == StatusCode::OK,
+            "refinement preferences: {status} {body}"
+        );
+        Ok(body)
     }
 
     async fn submit(&self, edits: Value) -> Result<(Job, Vec<JobFile>)> {
@@ -553,6 +570,190 @@ async fn reviewed_file_follows_a_verified_move_with_its_original_result_path() -
     let edited = fixture.file_by_id(&id).await?;
     assert_eq!(edited.path, SECOND);
     assert_eq!(edited.tags.title.as_deref(), Some("New title"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn release_preferences_follow_live_reviewed_targets_and_new_acceptances() -> Result<()> {
+    const RELEASE: &str = "87654321-1234-4abc-8abc-123456789012";
+    const MOVING: &str = "Inbox/Old/Moving.wav";
+    const MOVED: &str = "Inbox/A/x/Moving.wav";
+    const PEER: &str = "Inbox/A/y/Peer.wav";
+    const REPLACED: &str = "Inbox/Old/Replaced.wav";
+    const UNMATCHED: &str = "Inbox/AB/Unmatched.wav";
+    const LATER: &str = "Inbox/Later/New.wav";
+
+    let service = Router::new().route(
+        &format!("/ws/2/release/{RELEASE}"),
+        axum::routing::get(|| async {
+            axum::Json(json!({
+                "id":RELEASE,"title":"Reviewed release",
+                "artist-credit":[{"name":"Release artist"}],
+                "media":[{"position":1,"track-count":1,"tracks":[{
+                    "title":"Catalog title","position":1,
+                    "recording":{"id":"12345678-1234-4abc-8abc-123456789012","title":"Catalog title"}
+                }]}]
+            }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async { axum::serve(listener, service).await });
+    let fixture = Fixture::new(Providers::with_endpoints(&base, &base, &base)?).await?;
+    let root = fixture.root.path();
+    fs::create_dir_all(root.join("Inbox/A/x"))?;
+    for path in [MOVING, PEER, REPLACED, UNMATCHED, LATER] {
+        let audio = root.join(path);
+        fs::create_dir_all(audio.parent().context("test audio parent")?)?;
+        write_wav(&audio, "Local title", None)?;
+    }
+    fixture.scan().await?;
+    let moved = fixture.file_id(MOVING).await?;
+    let peer = fixture.file_id(PEER).await?;
+    let retired = fixture.file_id(REPLACED).await?;
+    let unmatched = fixture.file_id(UNMATCHED).await?;
+    let later = fixture.file_id(LATER).await?;
+    let (status, detail) = fixture
+        .json(
+            "GET",
+            &format!("/api/refinement/releases/musicbrainz/{RELEASE}"),
+            Value::Null,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    let release = |selected: &[&str], matched: &[&str], prefer_cache: bool| {
+        let matches = matched
+            .iter()
+            .map(|file_id| json!({"file_id":file_id,"track_index":0}))
+            .collect::<Vec<_>>();
+        json!({
+            "kind":"release","file_ids":selected,
+            "release":{"source":"musicbrainz","id":RELEASE,"revision":detail["revision"]},
+            "matches":matches,"scope":"matched","fields":["title"],"prefer_cache":prefer_cache
+        })
+    };
+    let retired_only = fixture
+        .preview(release(&[&retired], &[&retired], true))
+        .await?;
+    let replaced_before_scan = fixture
+        .preview(release(&[&retired], &[&retired], false))
+        .await?;
+    let reviewed = fixture
+        .preview(release(
+            &[&moved, &peer, &retired, &unmatched],
+            &[&moved, &peer, &retired],
+            false,
+        ))
+        .await?;
+    assert_eq!(reviewed["target_count"], 3);
+    assert_eq!(
+        fixture.refinement_preferences(&[&moved, &peer]).await?,
+        json!({"config":null})
+    );
+
+    fs::rename(root.join(MOVING), root.join(MOVED))?;
+    let original = tempfile::tempdir()?;
+    fs::rename(root.join(REPLACED), original.path().join("Original.wav"))?;
+    write_wav(&root.join(REPLACED), "Replacement title", None)?;
+    let invalid = fixture
+        .accept_with_memory(&replaced_before_scan, Some(true))
+        .await?;
+    fixture
+        .wait_job_status(&invalid.id, JobStatus::Failed)
+        .await?;
+    assert_eq!(
+        fixture.refinement_preferences(&[&peer]).await?,
+        json!({"config":null})
+    );
+    fixture.scan().await?;
+    assert_eq!(fixture.file_id(MOVED).await?, moved);
+    let replacement = fixture.file_id(REPLACED).await?;
+    assert_ne!(replacement, retired);
+
+    let (accepted, duplicate) = tokio::join!(
+        fixture.accept_with_memory(&reviewed, Some(true)),
+        fixture.accept_with_memory(&reviewed, Some(true)),
+    );
+    let accepted = accepted?;
+    assert_eq!(accepted.id, duplicate?.id);
+    assert!(!accepted.tagging.prefer_cache);
+    let (job, _) = fixture
+        .job_results(&accepted.id, JobStatus::PartiallyFailed)
+        .await?;
+    assert_eq!((job.updated, job.failed), (2, 1));
+    for (id, title) in [
+        (&replacement, "Replacement title"),
+        (&unmatched, "Local title"),
+    ] {
+        assert_eq!(
+            fixture.file_by_id(id).await?.tags.title.as_deref(),
+            Some(title)
+        );
+    }
+
+    let saved_false = json!({"config":{"kind":"refine","prefer_cache":false}});
+    let saved_true = json!({"config":{"kind":"refine","prefer_cache":true}});
+    let retired_job = fixture
+        .accept_with_memory(&retired_only, Some(true))
+        .await?;
+    fixture
+        .wait_job_status(&retired_job.id, JobStatus::Failed)
+        .await?;
+    let later_request = release(&[&later], &[&later], true);
+    for remember in [None, Some(false)] {
+        let preview = fixture.preview(later_request.clone()).await?;
+        let accepted = fixture.accept_with_memory(&preview, remember).await?;
+        assert!(accepted.tagging.prefer_cache);
+        assert_eq!(
+            fixture.accept_with_memory(&preview, Some(true)).await?.id,
+            accepted.id
+        );
+        assert_eq!(
+            fixture.refinement_preferences(&[&unmatched]).await?,
+            saved_false
+        );
+        fixture
+            .wait_job_status(&accepted.id, JobStatus::Completed)
+            .await?;
+    }
+
+    let latest = fixture.preview(later_request).await?;
+    let latest = fixture.accept_with_memory(&latest, Some(true)).await?;
+    fixture
+        .wait_job_status(&latest.id, JobStatus::Completed)
+        .await?;
+    assert_eq!(
+        fixture.accept_with_memory(&reviewed, Some(true)).await?.id,
+        accepted.id
+    );
+    let patch = fixture
+        .preview(json!({
+            "kind":"bulk_patch","file_ids":[moved,peer],"patch":{"set":{"title":"Patched"}}
+        }))
+        .await?;
+    let patch = fixture.accept_with_memory(&patch, Some(true)).await?;
+    fixture
+        .wait_job_status(&patch.id, JobStatus::Completed)
+        .await?;
+    assert_eq!(
+        fixture.refinement_preferences(&[&moved, &peer]).await?,
+        saved_false
+    );
+    let fallback_selections: &[&[&str]] = &[
+        &[&moved],
+        &[&replacement],
+        &[&unmatched],
+        &[&unmatched, &later],
+    ];
+    for ids in fallback_selections {
+        assert_eq!(
+            fixture.refinement_preferences(ids).await?,
+            saved_true,
+            "{ids:?}"
+        );
+    }
+
+    server.abort();
     Ok(())
 }
 

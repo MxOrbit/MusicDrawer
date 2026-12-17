@@ -5,6 +5,7 @@ use std::{env, num::NonZeroUsize, sync::Arc};
 use anyhow::{Context, Result};
 use musicdrawer::{
     domain::{
+        cleanup::CleanupOptions,
         diagnostics::{
             AttachmentAction, AttachmentResult, FileError, FileErrorStage, JobFileDetails,
         },
@@ -16,7 +17,9 @@ use musicdrawer::{
             FileAvailability, FileFilter, InventoryChange, InventoryObservation, JobOutcome,
             ObservationChange, Publish, TagFilter,
         },
-        jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, TagSelection},
+        jobs::{
+            ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, ManualJobConfig, TagSelection,
+        },
         media::Media,
         organization::MusicArchiveOptions,
         refinement::Catalog,
@@ -26,8 +29,7 @@ use musicdrawer::{
     infrastructure::{
         filesystem::{FileIdentity, observe_identity},
         storage::{
-            AlbumDirectory, ArchiveOutputRecord, InventorySelectionChanged, JobPreferences,
-            ManagedLink, Store,
+            AlbumDirectory, ArchiveOutputRecord, InventorySelectionChanged, ManagedLink, Store,
         },
     },
 };
@@ -69,8 +71,7 @@ trait ScopedJobFixture {
 
 impl ScopedJobFixture for Store {
     async fn create_scoped(&self, job: &Job, root: &str) -> Result<()> {
-        self.create_scoped_with_preferences(job, root, JobPreferences::default())
-            .await
+        self.create_scoped_with_preferences(job, root, false).await
     }
 }
 
@@ -80,6 +81,18 @@ impl Fixture {
             sqlx::raw_sql(script).execute(conn).await?;
         });
         Ok(())
+    }
+
+    async fn queue_position(&mut self) -> Result<i64> {
+        with_fixture!(self, conn, {
+            let mut tx = conn.begin().await?;
+            let position =
+                sqlx::query_scalar("SELECT last_position FROM queue_clock WHERE singleton = 1")
+                    .fetch_one(&mut *tx)
+                    .await?;
+            tx.commit().await?;
+            Ok(position)
+        })
     }
 }
 
@@ -174,7 +187,7 @@ async fn initialization_contract(url: &str, fixture: &mut Fixture) -> Result<Sto
 
     // A conflict late in the same transaction rolls back both schema scripts.
     fixture
-        .execute("CREATE TABLE job_preferences (probe TEXT NOT NULL)")
+        .execute("CREATE TABLE manual_job_configs (probe TEXT NOT NULL)")
         .await?;
     let rejected = Store::connect(url)
         .await
@@ -189,7 +202,7 @@ async fn initialization_contract(url: &str, fixture: &mut Fixture) -> Result<Sto
     ] {
         assert!(fixture.execute(query).await.is_err(), "{query}");
     }
-    fixture.execute("DROP TABLE job_preferences").await?;
+    fixture.execute("DROP TABLE manual_job_configs").await?;
     let store = competing_starters(url).await?;
     assert!(store.list_job_page(0, 1).await?.is_empty());
     with_fixture!(fixture, conn, {
@@ -430,7 +443,8 @@ async fn refinement_contract(url: &str, store: &Store, fixture: &mut Fixture) ->
                 &[frozen[0].clone(), frozen[0].clone()],
                 patch,
                 100,
-                false
+                false,
+                None,
             )
             .await
             .is_err()
@@ -439,7 +453,16 @@ async fn refinement_contract(url: &str, store: &Store, fixture: &mut Fixture) ->
     assert_eq!(store.refinement_input(id, &edit.0).await?, None);
     assert_eq!(
         store
-            .accept_refinement(confirmation, root, &refine, &frozen, patch, 100, false)
+            .accept_refinement(
+                confirmation,
+                root,
+                &refine,
+                &frozen,
+                patch,
+                100,
+                false,
+                None
+            )
             .await?
             .as_deref(),
         Some(id)
@@ -452,7 +475,7 @@ async fn refinement_contract(url: &str, store: &Store, fixture: &mut Fixture) ->
     retry.directory.clone_from(&refine.directory);
     assert_eq!(
         store
-            .accept_refinement(confirmation, root, &retry, &frozen, patch, 600, false)
+            .accept_refinement(confirmation, root, &retry, &frozen, patch, 600, false, None)
             .await?
             .as_deref(),
         Some(id)
@@ -553,7 +576,7 @@ async fn refinement_contract(url: &str, store: &Store, fixture: &mut Fixture) ->
             .await?;
         assert_eq!(
             store
-                .accept_refinement(&token, root, &one, &frozen[..1], patch, 100, single)
+                .accept_refinement(&token, root, &one, &frozen[..1], patch, 100, single, None)
                 .await?,
             Some(one.id.clone())
         );
@@ -717,7 +740,7 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
             &chosen,
             root,
             &[file_id.clone(), file_id.clone()],
-            JobPreferences::default(),
+            false,
         )
         .await?;
     assert_eq!(
@@ -1113,12 +1136,18 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
             &wrong,
             root,
             &[file_id.clone(), new_id.clone()],
-            JobPreferences::default(),
+            true,
         )
         .await
         .unwrap_err();
     assert!(err.is::<InventorySelectionChanged>());
     assert!(store.get(&wrong.id).await?.is_none());
+    assert!(
+        store
+            .manual_job_config(root, JobKind::Tag, "")
+            .await?
+            .is_none()
+    );
     assert_eq!(store.prune_inventory(10).await?, 0);
     fixture
         .execute("DELETE FROM jobs WHERE root_key = 'inventory-contract-root'")
@@ -3808,6 +3837,22 @@ async fn mutation_dispatch_contract(url: &str, store: &Store, fixture: &mut Fixt
     if let Fixture::Postgres(conn) = fixture {
         use std::time::Duration;
 
+        // A one-connection transaction pool must remain available to recovery
+        // while the external publisher holds its row lock in PostgreSQL.
+        let mut external_connection;
+        let conn = match env::var("MUSICDRAWER_TEST_POSTGRES_PUBLICATION_URL")
+            .ok()
+            .filter(|url| !url.is_empty())
+        {
+            Some(url) => {
+                let options = url.parse::<PgConnectOptions>()?.extra_float_digits(None);
+                external_connection = PgConnection::connect_with(&options)
+                    .await
+                    .context("connecting the external duplicate publisher")?;
+                &mut external_connection
+            }
+            None => conn,
+        };
         // Hold the synthetic final write open. Recovery must lock the group
         // while its visible version still has a pending action.
         let mut publication = conn.begin().await?;
@@ -4389,298 +4434,325 @@ async fn storage_contract() -> Result<()> {
     archive_scope::contract(url, &store, &mut fixture).await?;
     automation::contract(url, &store, &mut fixture).await?;
 
-    // The preferences fixture's dispatcher shares this database and runs
-    // until the test runtime shuts down. Start it after the storage contracts.
     if matches!(fixture, Fixture::Postgres(_)) {
-        matching_preferences_contract(&store).await?;
+        Box::pin(manual_job_configuration_contract(url, &store, &mut fixture)).await?;
     }
     Ok(())
 }
 
 #[tokio::test]
-async fn sqlite_matching_preferences_contract() -> Result<()> {
+async fn sqlite_manual_job_configuration_contract() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let url = format!("sqlite://{}?mode=rwc", tmp.path().join("jobs.db").display());
     let store = Store::connect(&url).await?;
-    matching_preferences_contract(&store).await
+    let mut fixture = Fixture::Sqlite(SqliteConnection::connect(&url).await?);
+    Box::pin(manual_job_configuration_contract(
+        &url,
+        &store,
+        &mut fixture,
+    ))
+    .await
 }
 
-async fn matching_preferences_contract(store: &Store) -> Result<()> {
-    use axum::{
-        Router,
-        body::{Body, to_bytes},
-        http::{Request, StatusCode},
+async fn manual_job_configuration_contract(
+    url: &str,
+    store: &Store,
+    fixture: &mut Fixture,
+) -> Result<()> {
+    const ROOT: &str = "manual-config-root";
+    const OTHER_ROOT: &str = "other-manual-config-root";
+    let tag_config = |job: &Job| {
+        Some(ManualJobConfig::Tag {
+            tagging: job.tagging.clone(),
+        })
     };
-    use musicdrawer::{
-        application::Application, http::router, infrastructure::providers::Providers,
-    };
-    use serde_json::{Value, json};
-    use tower::ServiceExt;
+    let read_tag = |directory: &'static str| store.manual_job_config(ROOT, JobKind::Tag, directory);
+    let mut a = job("manual-config-a", 40);
+    a.directory = "A".into();
+    a.tagging.catalogs = vec![Catalog::Netease, Catalog::Musicbrainz];
+    a.tagging.match_mode = MatchMode::Relaxed;
+    assert!(read_tag("A").await?.is_none());
+    store.create_scoped_with_preferences(&a, ROOT, true).await?;
+    assert_eq!(read_tag("AB").await?, tag_config(&a));
 
-    async fn request(
-        app: &Router,
-        method: &str,
-        path: &str,
-        body: Value,
-        status: StatusCode,
-    ) -> Result<Value> {
-        let reply = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(method)
-                    .uri(path)
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_string()))?,
-            )
-            .await?;
-        let actual = reply.status();
-        let result: Value =
-            serde_json::from_slice(&to_bytes(reply.into_body(), 1024 * 1024).await?)?;
-        assert_eq!(actual, status, "{result}");
-        Ok(result)
+    let mut at_root = job("manual-config-at-root", 30);
+    at_root.directory.clear();
+    at_root.tagging.fields = vec![TagField::Artist];
+    store
+        .create_scoped_with_preferences(&at_root, ROOT, true)
+        .await?;
+
+    let mut selected = job("manual-config-selection", 25);
+    selected.directory.clear();
+    selected.tagging.fields = vec![TagField::Date];
+    let mut file_ids = Vec::new();
+    for path in ["A/Group/Disc 1/one.flac", "A/Group/Disc 2/two.flac"] {
+        let observation = read_observation(path, None, path, "initial", Media::default());
+        file_ids.push(published_id(store.observe_file(ROOT, &observation).await?));
     }
+    store
+        .create_inventory_job_with_preferences(&selected, ROOT, &file_ids, true)
+        .await?;
 
-    let temp = tempfile::tempdir()?;
-    let root = temp.path().canonicalize()?;
-    std::fs::create_dir(root.join("Inbox"))?;
-    std::fs::create_dir(root.join("Library"))?;
-    let endpoint = "http://127.0.0.1:1";
-    let app = router(
-        Application::start(
-            root.clone(),
-            store.clone(),
-            Providers::with_endpoints(endpoint, endpoint, endpoint)?.with_netease(endpoint)?,
-        ),
-        root.join("web"),
-    );
-    let tagging = json!({"kind":"tag", "directory":"Inbox", "remember_match_mode":true,
-        "remember_sources":true, "tagging":{"catalogs":["musicbrainz"],"fields":["title"],"match_mode":"relaxed"}
-    });
-    let archive = json!({"kind":"archive_music", "directory":"Inbox", "remember_match_mode":true,
-        "archive_music":{"albums":{"destination":"Library", "directory_template":"{album_artist}/{album}"}}
-    });
-    let (tagging, archive) = tokio::try_join!(
-        request(&app, "POST", "/api/jobs", tagging, StatusCode::ACCEPTED),
-        request(&app, "POST", "/api/jobs", archive, StatusCode::ACCEPTED),
-    )?;
-    assert_eq!(tagging["tagging"]["match_mode"], "relaxed");
-    assert_eq!(archive["archive_music"]["albums"]["match_mode"], "strict");
+    let mut ab = job("manual-config-ab", 20);
+    ab.directory = "AB".into();
+    ab.tagging.prefer_cache = false;
+    store
+        .create_scoped_with_preferences(&ab, ROOT, true)
+        .await?;
+    assert_eq!(read_tag("").await?, tag_config(&at_root));
+    assert_eq!(read_tag("A").await?, tag_config(&a));
+    assert_eq!(read_tag("AB").await?, tag_config(&ab));
+    assert_eq!(read_tag("A/Group").await?, tag_config(&selected));
+    assert_eq!(read_tag("A/Other").await?, tag_config(&ab));
+
+    let skipped = Job {
+        id: "manual-config-opt-out".into(),
+        tagging: TaggingOptions::default(),
+        ..a.clone()
+    };
+    store
+        .create_scoped_with_preferences(&skipped, ROOT, false)
+        .await?;
     assert_eq!(
-        request(
-            &app,
-            "GET",
-            "/api/tagging/preferences",
-            Value::Null,
-            StatusCode::OK
-        )
-        .await?,
-        json!({"catalogs":["musicbrainz"], "match_mode":"relaxed"})
+        store.get(&skipped.id).await?.unwrap().tagging,
+        skipped.tagging
     );
-    assert_eq!(
-        request(
-            &app,
-            "GET",
-            "/api/archive/preferences",
-            Value::Null,
-            StatusCode::OK
-        )
-        .await?,
-        json!({"album_directory_template":null, "track_directory_template":null,
-            "track_filename_template":null, "match_mode":"strict"})
-    );
-    let music = json!({
-        "kind":"archive_music", "directory":"Inbox", "remember_sources":true, "remember_match_mode":true,
-        "remember_album_directory_template":true, "remember_album_filename_template":true,
-        "remember_track_directory_template":true, "remember_track_filename_template":true,
-        "archive_music":{
-            "albums":{
-                "destination":"Library", "custom_directory":true,
-                "directory_template":"{album} ({date})", "fallback_directory":"{album}",
-                "custom_filename":true, "filename_template":"{track} - {title}",
-                "skip_missing_filename":true, "catalogs":["netease","musicbrainz"],
-                "match_mode":"relaxed", "prefer_cache":false
+    let automatic = Job {
+        id: "manual-config-automatic".into(),
+        directory: "AB".into(),
+        trigger: JobTrigger::Automatic,
+        ..skipped.clone()
+    };
+    store
+        .create_scoped_with_preferences(&automatic, ROOT, true)
+        .await?;
+    assert_eq!(read_tag("A").await?, tag_config(&a));
+    assert_eq!(read_tag("AB").await?, tag_config(&ab));
+    assert_eq!(read_tag("Fresh").await?, tag_config(&ab));
+
+    let archive_music: MusicArchiveOptions = serde_json::from_value(serde_json::json!({
+        "albums": {
+            "directory_template": "{album} ({date})",
+            "custom_directory": true,
+            "fallback_directory": "{album}",
+            "filename_template": "{track} - {title}",
+            "custom_filename": true,
+            "lookup_release_date": false,
+            "catalogs": [],
+            "prefer_cache": false
+        },
+        "tracks": {
+            "destination": "Library",
+            "directory_template": "Singles/{artist}",
+            "fallback_directory": "Singles",
+            "filename_template": "Loose {title}"
+        },
+        "update_cue": false
+    }))?;
+    let cleanup_scan = CleanupOptions::default();
+    let configs = [
+        (
+            "archive",
+            ManualJobConfig::ArchiveMusic {
+                archive_music: Box::new(archive_music.clone()),
             },
-            "tracks":{
-                "destination":"", "directory_template":"Singles/{artist}", "fallback_directory":"Singles",
-                "filename_template":"Loose {title}", "include_album_tracks":true
-            }
-        }
-    });
-    let saved = request(
-        &app,
-        "POST",
-        "/api/jobs",
-        music.clone(),
-        StatusCode::ACCEPTED,
-    )
-    .await?;
-    let options = &saved["archive_music"];
-    assert_eq!(saved.get("selected_count"), Some(&Value::Null));
-    assert_eq!(options["tracks"]["include_album_tracks"], false);
-    assert_eq!(options["albums"]["prefer_cache"], false);
-    assert_eq!(
-        request(
-            &app,
-            "GET",
-            &format!("/api/jobs/{}", saved["id"].as_str().unwrap()),
-            Value::Null,
-            StatusCode::OK
-        )
-        .await?["archive_music"],
-        *options
-    );
-    let remembered = json!({
-        "album_directory_template":"{album} ({date})", "album_custom_directory":true,
-        "album_fallback_directory":"{album}", "album_filename_template":"{track} - {title}",
-        "album_custom_filename":true, "album_skip_missing_filename":true,
-        "track_directory_template":"Singles/{artist}", "track_custom_directory":true,
-        "track_fallback_directory":"Singles", "track_filename_template":"Loose {title}",
-        "track_custom_filename":true, "track_skip_missing_filename":false, "match_mode":"relaxed"
-    });
-    let preferences = || {
-        request(
-            &app,
-            "GET",
-            "/api/archive/preferences",
-            Value::Null,
-            StatusCode::OK,
-        )
-    };
-    assert_eq!(preferences().await?, remembered);
-    for invalid in [
-        json!({"kind":"archive_music","archive_music":{}}),
-        json!({"kind":"archive_music","archive_music":{"tracks":{"destination":"Missing"}}}),
-        json!({"kind":"archive_music","archive_music":{"albums":{"destination":"Library","additional_directory":"Missing"}}}),
-        json!({"kind":"archive_music","archive_music":{"albums":{"destination":"../outside"}}}),
-        json!({"kind":"archive_music","archive_music":{"albums":{"destination":"","catalogs":[]}}}),
-        json!({"kind":"archive_music","archive_music":{"albums":{"destination":"","catalogs":["musicbrainz","musicbrainz"]}}}),
-        json!({"kind":"archive_music","archive_music":{"tracks":{}},"remember_album_directory_template":false}),
-        json!({"kind":"archive_music","archive_music":{"tracks":{}},"remember_track_filename_template":true}),
-        json!({"kind":"archive_music","archive_music":{"albums":{"destination":null}},"remember_sources":true}),
-    ] {
-        request(&app, "POST", "/api/jobs", invalid, StatusCode::BAD_REQUEST).await?;
-    }
-    let mut rule = json!({"kind":"archive_music","archive_music":music["archive_music"]});
-    rule["archive_music"]["albums"]["match_mode"] = "strict".into();
-    rule["archive_music"]["albums"]["catalogs"] = json!(["musicbrainz"]);
-    let source = request(
-        &app,
-        "POST",
-        "/api/sources",
-        json!({
-            "directory":"Inbox",
-            "plans":[{
-                "id":"archive", "name":"Archive",
-                "steps":[{"id":"archive", "task":{"kind":"inline","config":rule}, "mode":"scan"}],
-                "triggers":[{
-                    "id":"daily", "schedule":{"kind":"daily","time":"05:00","timezone":"UTC"}
-                }]
-            }]
-        }),
-        StatusCode::CREATED,
-    )
-    .await?;
-    let automated = request(
-        &app,
-        "POST",
-        &format!(
-            "/api/sources/{}/plans/archive/triggers/daily/run?revision={}",
-            source["id"].as_str().unwrap(),
-            source["revision"].as_i64().unwrap()
         ),
-        Value::Null,
-        StatusCode::ACCEPTED,
-    )
-    .await?;
-    let mut resolved =
-        source["config"]["plans"][0]["steps"][0]["task"]["config"]["archive_music"].clone();
-    resolved["mode"] = "scan".into();
-    resolved["include_target_extras"] = false.into();
-    assert_eq!(automated["archive_music"], resolved);
-    assert_eq!(
-        automated["archive_music"]["tracks"]["include_album_tracks"],
-        false
-    );
-    assert_eq!(preferences().await?, remembered);
-    assert_eq!(
-        request(
-            &app,
-            "GET",
-            "/api/tagging/preferences",
-            Value::Null,
-            StatusCode::OK,
-        )
-        .await?,
-        json!({"catalogs":["netease","musicbrainz"], "match_mode":"relaxed"})
-    );
-    let offline = request(
-        &app,
-        "POST",
-        "/api/jobs",
-        json!({
-            "kind":"archive_music","directory":"Inbox",
-            "archive_music":{"albums":{"destination":null,"filename_template":"{title}","custom_filename":true,
-                "additional_directory":"DoesNotExist","catalogs":[],"merge_albums":true}},
-            "remember_album_filename_template":false
-        }),
-        StatusCode::ACCEPTED,
-    )
-    .await?;
-    let rule = &offline["archive_music"]["albums"];
-    assert_eq!(rule["lookup_release_date"], false);
-    assert_eq!(rule["merge_albums"], false);
-    assert!(rule["additional_directory"].is_null());
-    let mut expected = remembered;
-    for key in [
-        "album_filename_template",
-        "album_custom_filename",
-        "album_skip_missing_filename",
-    ] {
-        expected.as_object_mut().unwrap().remove(key);
-    }
-    assert_eq!(preferences().await?, expected);
-    let root_key = store
-        .root_key(saved["id"].as_str().unwrap())
-        .await?
-        .unwrap();
-    let mut selected = Vec::new();
-    for path in ["Inbox/one.wav", "Inbox/two.wav"] {
-        selected.push(published_id(
-            store
-                .observe_file(
-                    &root_key,
-                    &read_observation(path, None, path, "initial", Media::default()),
-                )
-                .await?,
-        ));
-    }
-    let mut explicit = music;
-    explicit["selection"] = json!({"mode":"files", "ids":selected});
-    explicit["archive_music"]["tracks"]["fallback_directory"] = Value::Null;
-    let accepted = request(&app, "POST", "/api/jobs", explicit, StatusCode::ACCEPTED).await?;
-    assert_eq!(accepted["selected_count"], 2);
-    let current = preferences().await?;
-    assert!(current.get("track_fallback_directory").is_none());
-    let id = accepted["id"].as_str().unwrap();
-    let detail = request(
-        &app,
-        "GET",
-        &format!("/api/jobs/{id}"),
-        Value::Null,
-        StatusCode::OK,
-    )
-    .await?;
-    assert_eq!(detail["selected_count"], 2);
-    assert!(detail.get("selection").is_none());
-    let history = request(&app, "GET", "/api/jobs", Value::Null, StatusCode::OK).await?;
+        (
+            "duplicates",
+            ManualJobConfig::FindDuplicates {
+                duplicates: DuplicateOptions { include_weak: true },
+            },
+        ),
+        (
+            "cleanup",
+            ManualJobConfig::CleanupScan {
+                cleanup_scan: cleanup_scan.clone(),
+            },
+        ),
+        ("scan", ManualJobConfig::Scan),
+    ];
+    let direct_scan = Job {
+        kind: JobKind::Scan,
+        ..job("manual-config-direct-scan", 10)
+    };
+    store.create_scoped(&direct_scan, ROOT).await?;
     assert!(
-        history
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|job| job["id"] == id && job["selected_count"] == 2)
+        store
+            .manual_job_config(ROOT, JobKind::Scan, "A")
+            .await?
+            .is_none()
     );
+    for (name, config) in &configs {
+        let mut submitted = job(&format!("manual-config-{name}"), 10);
+        submitted.directory = "A".into();
+        submitted.kind = config.kind();
+        match config {
+            ManualJobConfig::ArchiveMusic { .. } => {
+                submitted.archive_music = Some(archive_music.clone())
+            }
+            ManualJobConfig::FindDuplicates { duplicates } => {
+                submitted.duplicates = Some(duplicates.clone())
+            }
+            ManualJobConfig::CleanupScan { .. } => {
+                submitted.cleanup_scan = Some(cleanup_scan.clone())
+            }
+            _ => {}
+        }
+        store
+            .create_scoped_with_preferences(&submitted, ROOT, true)
+            .await?;
+    }
+    for (_, config) in &configs {
+        assert_eq!(
+            store
+                .manual_job_config(ROOT, config.kind(), "A")
+                .await?
+                .as_ref(),
+            Some(config)
+        );
+        assert!(
+            store
+                .manual_job_config(OTHER_ROOT, config.kind(), "A")
+                .await?
+                .is_none()
+        );
+    }
+    assert!(
+        store
+            .manual_job_config(OTHER_ROOT, JobKind::Tag, "A")
+            .await?
+            .is_none()
+    );
+    let mut other_root = Job {
+        id: "manual-config-other-root".into(),
+        directory: "A".into(),
+        ..ab.clone()
+    };
+    other_root.tagging.fields = vec![TagField::Track];
+    store
+        .create_scoped_with_preferences(&other_root, OTHER_ROOT, true)
+        .await?;
+    assert_eq!(
+        store
+            .manual_job_config(OTHER_ROOT, JobKind::Tag, "Fresh")
+            .await?,
+        tag_config(&other_root)
+    );
+    assert_eq!(read_tag("A").await?, tag_config(&a));
+    assert_eq!(read_tag("Fresh").await?, tag_config(&ab));
+
+    // Fail the preference write after the job and its queue entry were inserted.
+    fixture
+        .execute(
+            "CREATE UNIQUE INDEX manual_config_fixture_duplicate ON manual_job_configs (config)
+         WHERE root_key = 'manual-config-root' AND kind = 'tag' AND directory IN ('A', 'Rollback')",
+        )
+        .await?;
+    let rejected = Job {
+        id: "manual-config-rollback".into(),
+        directory: "Rollback".into(),
+        ..a.clone()
+    };
+    let position = fixture.queue_position().await?;
+    let error = store
+        .create_scoped_with_preferences(&rejected, ROOT, true)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .downcast_ref::<sqlx::Error>()
+            .and_then(sqlx::Error::as_database_error)
+            .is_some_and(|error| error.is_unique_violation()),
+        "{error:#}"
+    );
+    assert_eq!(fixture.queue_position().await?, position);
+    assert!(store.get(&rejected.id).await?.is_none());
+    assert_eq!(read_tag("Rollback").await?, tag_config(&ab));
+    fixture
+        .execute("DROP INDEX manual_config_fixture_duplicate")
+        .await?;
+
+    store
+        .create_scoped_with_preferences(&rejected, ROOT, true)
+        .await?;
+    assert_eq!(fixture.queue_position().await?, position + 1);
+    assert_eq!(read_tag("Fresh").await?, tag_config(&rejected));
+    let duplicate_request = Job {
+        tagging: ab.tagging.clone(),
+        ..rejected.clone()
+    };
+    assert!(
+        store
+            .create_scoped_with_preferences(&duplicate_request, ROOT, true)
+            .await
+            .is_err()
+    );
+    assert_eq!(fixture.queue_position().await?, position + 1);
+    assert_eq!(read_tag("Rollback").await?, tag_config(&rejected));
+
+    let second_store = Store::connect(url).await?;
+    let mut one = job("manual-config-parallel-one", 3);
+    one.directory = "Parallel".into();
+    one.tagging.fields = vec![TagField::Title];
+    let mut two = job("manual-config-parallel-two", 2);
+    two.directory.clone_from(&one.directory);
+    two.tagging.fields = vec![TagField::Artist];
+    let mut three = job("manual-config-parallel-three", 1);
+    three.directory = "Parallel B".into();
+    three.tagging.fields = vec![TagField::Album];
+    const PARALLEL_ROOT: &str = "parallel-manual-config-root";
+    tokio::try_join!(
+        store.create_scoped_with_preferences(&one, PARALLEL_ROOT, true),
+        second_store.create_scoped_with_preferences(&two, PARALLEL_ROOT, true),
+        store.create_scoped_with_preferences(&three, PARALLEL_ROOT, true),
+    )?;
+    let queue = store.admission_queue().await?;
+    for (exact, directory) in [(true, "Parallel"), (true, "Parallel B"), (false, "New")] {
+        let last = queue
+            .iter()
+            .filter(|entry| {
+                entry.root_key == PARALLEL_ROOT && (!exact || entry.job.directory == directory)
+            })
+            .max_by_key(|entry| entry.position)
+            .unwrap();
+        assert_eq!(
+            store
+                .manual_job_config(PARALLEL_ROOT, JobKind::Tag, directory)
+                .await?,
+            tag_config(&last.job)
+        );
+    }
+
+    // A queued job's eventual failure and history deletion cannot erase the memory.
+    store
+        .set_status(&rejected.id, JobStatus::Failed, Some("fixture failure"))
+        .await?;
+    fixture
+        .execute("DELETE FROM jobs WHERE root_key = 'manual-config-root'")
+        .await?;
+    let reopened = Store::connect(url).await?;
+    assert!(reopened.get(&a.id).await?.is_none());
+    assert_eq!(
+        reopened.manual_job_config(ROOT, JobKind::Tag, "").await?,
+        tag_config(&at_root)
+    );
+    assert_eq!(
+        reopened.manual_job_config(ROOT, JobKind::Tag, "AB").await?,
+        tag_config(&ab)
+    );
+    assert_eq!(
+        reopened
+            .manual_job_config(ROOT, JobKind::Tag, "Fresh")
+            .await?,
+        tag_config(&rejected)
+    );
+    for (_, config) in configs {
+        assert_eq!(
+            reopened.manual_job_config(ROOT, config.kind(), "A").await?,
+            Some(config)
+        );
+    }
     Ok(())
 }
 

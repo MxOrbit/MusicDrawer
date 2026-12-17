@@ -218,6 +218,11 @@ export function archiveTargets({ albums, tracks }: MusicArchiveForm, sourceDirec
   return [...new Set(destinations.filter((path): path is string => path !== null && path !== sourceDirectory))];
 }
 
+export function archiveExtrasUnavailable(form: MusicArchiveForm, sourceDirectory?: string): boolean {
+  return sourceDirectory !== undefined && form.mode === 'scan' && form.includeTargetExtras
+    && archiveTargets(form, sourceDirectory).length === 0;
+}
+
 // Compare each branch before deduplication. Two rules can share a folder but authorize different music.
 export function updateArchiveForm(current: MusicArchiveForm, next: MusicArchiveForm): MusicArchiveForm {
   next = { ...next, albums: normalizeAlbumSelection(next.albums), tracks: normalizeSelection(next.tracks) };

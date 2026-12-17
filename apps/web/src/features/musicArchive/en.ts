@@ -13,6 +13,7 @@ export const musicArchive = {
   },
   scopeTargets: 'Target folders: {{directories}}.',
   scopeExtras: 'Also organize other music in the target folders',
+  scopeExtrasUnavailable: 'Choose a target folder different from the source or turn off this option.',
   albums: 'By album',
   tracks: 'By track',
   albumScope: 'Tracks with an album tag',

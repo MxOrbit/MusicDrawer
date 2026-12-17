@@ -50,7 +50,6 @@
     "referenceLink": "{{plan}} · {{step}}",
     "inUse": "Remova esta regra de todas as etapas dos planos antes de excluí-la.",
     "scanOnly": "Somente verificar",
-    "rememberMode": "Lembrar este modo de correspondência",
     "load": "Carregar uma regra para esta tarefa",
     "copied": "Usando uma cópia de “{{name}}” (v{{version}}). As alterações se aplicam somente a esta tarefa.",
     "reset": "Restaurar padrões e preferências",
@@ -95,6 +94,7 @@
     },
     "scopeTargets": "Pastas de destino: {{directories}}.",
     "scopeExtras": "Organizar também as outras músicas nas pastas de destino",
+    "scopeExtrasUnavailable": "Escolha uma pasta de destino diferente da origem ou desative esta opção.",
     "albums": "Por álbum",
     "tracks": "Por faixa",
     "albumScope": "Faixas com tag de álbum",
@@ -562,6 +562,9 @@
     "disc": "disco"
   },
   "newJob": {
+    "rememberConfiguration": "Lembrar esta configuração",
+    "loadingConfiguration": "Carregando a configuração da tarefa…",
+    "configurationLoadFailed": "Não foi possível carregar a configuração salva.",
     "kindDescription": {
       "find_duplicates": "Encontra cópias da mesma gravação na pasta e nas subpastas. Depois, você revisa cada grupo e escolhe o que excluir. A busca não exclui nada.",
       "scan": "Lê as tags, capas e letras existentes nos arquivos de áudio da pasta e das subpastas. Nenhum arquivo é alterado.",
@@ -976,7 +979,6 @@
     "selectCatalog": "Escolha pelo menos uma fonte.",
     "removeCatalog": "Remover {{name}}",
     "moveCatalogEarlier": "Mover {{name}} para antes",
-    "rememberSources": "Lembrar fontes e ordem",
     "unavailableCatalogs": "Fontes indisponíveis: {{names}}. Remova-as da lista ou configure-as no servidor.",
     "catalogLoadFailed": "Não foi possível carregar as fontes de metadados.",
     "retryCatalogs": "Tentar novamente",
@@ -994,9 +996,7 @@
       "none": "Sem subpastas"
     },
     "folderTemplate": "Modelo de pasta",
-    "rememberFolderTemplate": "Lembrar modelo de pasta",
     "filenameTemplate": "Modelo de nome de arquivo",
-    "rememberFilenameTemplate": "Lembrar modelo de nome de arquivo",
     "exampleUnavailable": "Corrija o modelo para ver um exemplo.",
     "errors": {
       "empty": "Digite um modelo.",
@@ -1078,8 +1078,7 @@
       "strict": "Compara o título do álbum, a lista de faixas e a ordem delas. Confere os nomes dos artistas quando ajudam a identificar uma única edição. As correspondências flexíveis salvas são verificadas novamente pelos critérios do modo exato.",
       "relaxed": "Aceita pequenas diferenças nos títulos, nomes alternativos de artistas e listas de faixas incompletas. Se faltarem indícios ou for difícil distinguir as edições, passa para a próxima fonte."
     },
-    "catalogOrder": "As fontes são consultadas nesta ordem até encontrar as informações necessárias do álbum.",
-    "rememberSources": "Lembrar fontes e ordem para arquivamento e marcação"
+    "catalogOrder": "As fontes são consultadas nesta ordem até encontrar as informações necessárias do álbum."
   },
   "automaticDecision": {
     "warning": "A seleção automática pode errar.",
@@ -1701,7 +1700,6 @@
     "recordOf": "Registro da execução",
     "jobDetails": "Detalhes da tarefa",
     "details": "Detalhes",
-    "targetFolder": "Pasta {{folder}}",
     "targetMissing_one": "{{count, number}} arquivo com tags ausentes",
     "targetMissing_other": "{{count, number}} arquivos com tags ausentes",
     "targetMissing_many": "{{count, number}} arquivos com tags ausentes",

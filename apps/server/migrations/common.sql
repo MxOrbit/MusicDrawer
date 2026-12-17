@@ -146,7 +146,12 @@ CREATE TABLE task_file_work (
 CREATE INDEX task_file_work_due ON task_file_work (job_id, stage, retry_at, path);
 CREATE INDEX task_file_work_reason_path ON task_file_work (job_id, reason, path);
 
-CREATE TABLE job_preferences (
-    preference_key TEXT NOT NULL PRIMARY KEY,
-    value TEXT
+CREATE TABLE manual_job_configs (
+    root_key TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    directory TEXT NOT NULL,
+    config TEXT NOT NULL,
+    position BIGINT NOT NULL,
+    PRIMARY KEY (root_key, kind, directory)
 );
+CREATE INDEX manual_job_configs_latest ON manual_job_configs (root_key, kind, position DESC);

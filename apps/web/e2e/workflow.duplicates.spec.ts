@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test';
+import { test } from './support/test.ts';
+import { expect } from '@playwright/test';
 import { expectJobCounts, fileBrowser, fileRow, openJob, showAllResults, startFolderJob } from './support/console.ts';
 import { DUPLICATE_FIXTURE } from './support/fixture.ts';
 import { pathExists } from './support/jobs.ts';

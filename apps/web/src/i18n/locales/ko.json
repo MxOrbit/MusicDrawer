@@ -50,7 +50,6 @@
     "referenceLink": "{{plan}} · {{step}}",
     "inUse": "이 규칙을 삭제하기 전에 모든 계획 단계에서 제거하세요.",
     "scanOnly": "스캔만",
-    "rememberMode": "이 일치 기준 기억",
     "load": "이 작업의 규칙 불러오기",
     "copied": "“{{name}}” 규칙의 사본(v{{version}})을 사용 중입니다. 변경 사항은 이 작업에만 적용됩니다.",
     "reset": "기본값과 기본 설정 복원",
@@ -95,6 +94,7 @@
     },
     "scopeTargets": "대상 폴더: {{directories}}.",
     "scopeExtras": "대상 폴더의 다른 음악도 정리",
+    "scopeExtrasUnavailable": "원본과 다른 대상 폴더를 선택하거나 이 옵션을 끄세요.",
     "albums": "앨범별",
     "tracks": "트랙별",
     "albumScope": "앨범 태그가 있는 트랙",
@@ -561,6 +561,9 @@
     "disc": "디스크 번호"
   },
   "newJob": {
+    "rememberConfiguration": "이번 설정 기억하기",
+    "loadingConfiguration": "작업 설정을 불러오는 중…",
+    "configurationLoadFailed": "저장된 설정을 불러오지 못했습니다.",
     "kindDescription": {
       "find_duplicates": "폴더와 하위 폴더에서 같은 녹음의 중복 파일을 찾습니다. 스캔이 끝나면 그룹별로 확인하고 삭제할 파일을 선택할 수 있습니다. 스캔 중에는 파일을 삭제하지 않습니다.",
       "scan": "폴더와 하위 폴더에 있는 오디오 파일의 기존 태그, 커버, 가사를 읽습니다. 파일은 변경하지 않습니다.",
@@ -960,7 +963,6 @@
     "selectCatalog": "소스를 하나 이상 선택하세요.",
     "removeCatalog": "{{name}} 제거",
     "moveCatalogEarlier": "{{name}}을(를) 앞으로 이동",
-    "rememberSources": "소스와 순서 기억하기",
     "unavailableCatalogs": "사용할 수 없는 소스: {{names}}. 목록에서 제거하거나 서버에서 설정하세요.",
     "catalogLoadFailed": "메타데이터 소스를 불러오지 못했습니다.",
     "retryCatalogs": "다시 시도",
@@ -978,9 +980,7 @@
       "none": "하위 폴더 없음"
     },
     "folderTemplate": "폴더 템플릿",
-    "rememberFolderTemplate": "폴더 템플릿 기억하기",
     "filenameTemplate": "파일 이름 템플릿",
-    "rememberFilenameTemplate": "파일 이름 템플릿 기억하기",
     "exampleUnavailable": "템플릿을 수정하면 예시를 볼 수 있습니다.",
     "errors": {
       "empty": "템플릿을 입력하세요.",
@@ -1062,8 +1062,7 @@
       "strict": "앨범 제목, 트랙 목록, 곡 순서를 비교합니다. 발매 버전을 하나로 좁히는 데 필요한 경우 아티스트 이름도 확인합니다. 저장된 유사 결과도 정확한 일치 기준으로 다시 확인합니다.",
       "relaxed": "제목의 사소한 차이, 아티스트의 다른 이름, 불완전한 트랙 목록을 허용합니다. 근거가 부족하거나 발매 버전을 구분하기 어려우면 다음 소스를 확인합니다."
     },
-    "catalogOrder": "필요한 앨범 정보를 찾을 때까지 이 순서로 소스를 확인합니다.",
-    "rememberSources": "보관과 태그 지정에 쓸 출처와 순서 기억"
+    "catalogOrder": "필요한 앨범 정보를 찾을 때까지 이 순서로 소스를 확인합니다."
   },
   "automaticDecision": {
     "warning": "자동 선택이 틀릴 수 있습니다.",
@@ -1663,7 +1662,6 @@
     "recordOf": "실행 기록",
     "jobDetails": "작업 상세",
     "details": "상세",
-    "targetFolder": "폴더 {{folder}}",
     "targetMissing_one": "태그가 부족한 파일 {{count, number}}개",
     "targetMissing_other": "태그가 부족한 파일 {{count, number}}개",
     "started": "{{kind}} 작업을 시작했습니다",

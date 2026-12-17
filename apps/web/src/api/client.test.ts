@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeFile, makeJob, makeJobFile, makeQueueNode, makeSource } from '../test/fakeApi';
 import { createApi, MAX_PAGE } from './client';
+import type { JobPreferenceScope } from './types';
 
 function stubFetch(response: Response) {
   const fetchStub = vi.fn<(request: Request) => Promise<Response>>().mockImplementation(async () => response.clone());
@@ -15,6 +16,37 @@ function jsonResponse(body: unknown, status = 200) {
 describe('job control endpoints', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it('posts the opening scope with the complete selection and reads the saved configuration', async () => {
+    const api = createApi('http://localhost');
+    const config = { kind: 'refine', prefer_cache: false };
+    const fetchStub = stubFetch(jsonResponse({ config }));
+    const scope: JobPreferenceScope = { kind: 'refine', selection: { mode: 'files', ids: ['file-1', 'off-page-file'] } };
+    const controller = new AbortController();
+
+    await expect(api.getJobConfiguration(scope, controller.signal)).resolves.toEqual({ config });
+    const request = fetchStub.mock.calls[0]?.[0];
+    expect(request).toMatchObject({ method: 'POST', url: 'http://localhost/api/jobs/preferences', cache: 'no-store' });
+    await expect(request?.json()).resolves.toEqual(scope);
+    controller.abort();
+    expect(request?.signal.aborted).toBe(true);
+
+    fetchStub.mockResolvedValueOnce(jsonResponse({ config: null }));
+    await expect(api.getJobConfiguration({ kind: 'scan', directory: 'Inbox/2026' })).resolves.toEqual({ config: null });
+    await expect(fetchStub.mock.calls[1]?.[0].json()).resolves.toEqual({ kind: 'scan', directory: 'Inbox/2026' });
+
+    fetchStub.mockResolvedValueOnce(jsonResponse({ code: 'selection_changed' }, 409));
+    await expect(api.getJobConfiguration(scope)).rejects.toMatchObject({ status: 409, code: 'selection_changed' });
+  });
+
+  it.each([true, false])('passes the manual configuration write intent (%s)', async (remember) => {
+    const api = createApi('http://localhost');
+    const fetchStub = stubFetch(jsonResponse(makeJob(), 202));
+    const body = { kind: 'scan', directory: 'Inbox', remember_configuration: remember } as const;
+    await api.createJob(body);
+    expect(fetchStub.mock.calls[0]?.[0]).toMatchObject({ method: 'POST', url: 'http://localhost/api/jobs' });
+    await expect(fetchStub.mock.calls[0]?.[0].json()).resolves.toEqual(body);
   });
 
   it('reads the ordered queue and cancels a deletion without asking for a response body', async () => {

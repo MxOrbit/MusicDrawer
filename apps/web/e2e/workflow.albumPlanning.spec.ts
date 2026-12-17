@@ -1,5 +1,6 @@
+import { test } from './support/test.ts';
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { expect, test } from '@playwright/test';
+import { expect } from '@playwright/test';
 import { expectJobCounts, expectReasonCounts, fileBrowser, fileRow, inspector, knownJobIds, newJobSince, openJob, openLibrary, openRunPanel, rowCheckbox, runSelectionAction, selectionBar, showAllResults, submitAction } from './support/console.ts';
 import { wavFile } from './support/fixture.ts';
 import { allItems, createJob, expectIdSelection, fileText, musicPath, pathExists, scanFolder, waitForCompletion } from './support/jobs.ts';
@@ -148,7 +149,7 @@ test('archives exactly 102 matching tracks from mixed folders across result page
   await runSelectionAction(page, text('musicArchive.title'));
   await expect(panel.getByText(text('musicArchive.selectedScope'), { exact: true })).toBeVisible();
   await openArchiveSection(archiveRule(panel, 'albums'), 'edit');
-  await expect(archiveRule(panel, 'albums').getByRole('textbox', { name: text('archive.destination'), exact: true })).toHaveValue(text('directoryPicker.root'));
+  await expect(archiveRule(panel, 'albums').getByRole('textbox', { name: text('archive.destination'), exact: true })).toHaveValue(`/${destination}`);
   await panel.getByRole('button', { name: text('controls.cancel'), exact: true }).click();
   await expect(rowCheckbox(page, chosen)).toBeChecked();
   expect(await knownJobIds(request)).toEqual(new Set([...before, jobId]));

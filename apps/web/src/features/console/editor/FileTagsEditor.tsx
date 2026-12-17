@@ -105,7 +105,7 @@ export function FileTagsEditor({ fileId, showCover = false, onJobCreated, onView
   useEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange]);
 
   const save = useMutation({
-    mutationFn: async (patch: TagPatch) => {
+    mutationFn: async ({ patch }: { patch: TagPatch; draft: FileDraft }) => {
       const file = query.data as EditorFile;
       const preview = await api.previewRefinement({ kind: 'single_file', file_id: file.file_id, revision: file.revision, patch });
       if (preview.confirmation_id === null || preview.confirmation_id === undefined) {
@@ -113,13 +113,13 @@ export function FileTagsEditor({ fileId, showCover = false, onJobCreated, onView
       }
       return api.confirmRefinement(preview.confirmation_id);
     },
-    onSuccess: (job, patch) => {
+    onSuccess: (job, { patch, draft: submittedDraft }) => {
       if (job === null) {
         setUnchanged(true);
         return;
       }
       const file = query.data as EditorFile;
-      forgetDraft(fileId);
+      if (recallDraft(fileId)?.draft === submittedDraft) forgetDraft(fileId);
       setDraft({});
       setPhase({ kind: 'queued', job, shown: { ...file, tags: applyPatch(file.tags, patch) } });
       onJobCreated(job);
@@ -226,7 +226,7 @@ export function FileTagsEditor({ fileId, showCover = false, onJobCreated, onView
             size="sm"
             disabled={patch === null || Object.keys(errors).length > 0 || locked}
             loading={save.isPending}
-            onClick={() => patch !== null && save.mutate(patch)}
+            onClick={() => patch !== null && save.mutate({ patch, draft })}
           >
             {t('fileEdit.save')}
           </Button>

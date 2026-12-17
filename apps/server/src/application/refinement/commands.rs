@@ -23,7 +23,7 @@ use crate::{
         source_cache::{Confidence, MatchedSource},
         tagging::TagField,
     },
-    infrastructure::audio::tagging,
+    infrastructure::{audio::tagging, storage::RefinementMemory},
 };
 
 use super::{
@@ -383,7 +383,11 @@ impl Application {
         (candidate, inspected)
     }
 
-    pub(crate) async fn submit_refinement(&self, confirmation: &str) -> Result<Job> {
+    pub(crate) async fn submit_refinement(
+        &self,
+        confirmation: &str,
+        remember_configuration: bool,
+    ) -> Result<Job> {
         ensure!(
             Uuid::parse_str(confirmation).is_ok(),
             RefinementError::Invalid
@@ -413,10 +417,32 @@ impl Application {
                     })
                     .collect::<Result<Vec<_>>>()?;
                 let mut job = queued(JobKind::Refine, String::new())?;
-                if let Some(release) = release {
+                let memory = if let Some(release) = release {
                     job.tagging.catalogs = vec![release.catalog];
                     job.tagging.prefer_cache = release.prefer_cache;
-                }
+                    if remember_configuration {
+                        let ids = inputs
+                            .iter()
+                            .map(|(input, _)| input.file.id.clone())
+                            .collect::<Vec<_>>();
+                        let current = self.store.active_selection(&root, &ids).await?;
+                        let (inputs, live) = self.live_preference_paths(&root, current).await?;
+                        if live.is_empty() {
+                            None
+                        } else {
+                            let directory = self.configuration_parent(&live).await?;
+                            Some(RefinementMemory {
+                                inputs,
+                                directory,
+                                prefer_cache: release.prefer_cache,
+                            })
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 self.store
                     .accept_refinement(
                         confirmation,
@@ -426,6 +452,7 @@ impl Application {
                         &serde_json::to_string(&common_patch)?,
                         now,
                         single_edit,
+                        memory,
                     )
                     .await?
                     .ok_or(RefinementError::ConfirmationUnavailable)?

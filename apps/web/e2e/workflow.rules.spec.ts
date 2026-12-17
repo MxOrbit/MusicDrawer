@@ -1,5 +1,6 @@
+import { test } from './support/test.ts';
 import { mkdirSync } from 'node:fs';
-import { expect, test } from '@playwright/test';
+import { expect } from '@playwright/test';
 import { openLibrary, openRunPanel, submitAction } from './support/console.ts';
 import { musicPath, waitForCompletion } from './support/jobs.ts';
 import { text } from './support/text.ts';

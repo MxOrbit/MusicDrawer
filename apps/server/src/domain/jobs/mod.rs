@@ -1,9 +1,9 @@
 use crate::domain::cleanup::CleanupOptions;
 use crate::domain::diagnostics::{FileError, FileErrorStage, JobFileDetails};
+use crate::domain::duplicates::DuplicateOptions;
 use crate::domain::media::Media;
 use crate::domain::organization::MusicArchiveOptions;
-use crate::domain::refinement::Catalog;
-use crate::domain::tagging::{MatchMode, TagField, TaggingOptions};
+use crate::domain::tagging::{TagField, TaggingOptions};
 use serde::{Deserialize, Serialize};
 use task_engine::Predecessor;
 use utoipa::ToSchema;
@@ -24,55 +24,60 @@ pub enum JobKind {
     Workflow,
 }
 
-#[derive(Default)]
-pub(crate) struct PreferenceUpdate {
-    pub sources: Option<bool>,
-    pub album_directory_template: Option<bool>,
-    pub album_filename_template: Option<bool>,
-    pub track_directory_template: Option<bool>,
-    pub track_filename_template: Option<bool>,
-    pub remember_match_mode: Option<bool>,
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ManualJobConfig {
+    Scan,
+    Tag {
+        tagging: TaggingOptions,
+    },
+    ArchiveMusic {
+        archive_music: Box<MusicArchiveOptions>,
+    },
+    FindDuplicates {
+        duplicates: DuplicateOptions,
+    },
+    CleanupScan {
+        cleanup_scan: CleanupOptions,
+    },
+    Refine {
+        prefer_cache: bool,
+    },
 }
 
-#[derive(Default, Serialize, ToSchema)]
-pub(crate) struct TaggingPreferences {
-    /// Shared source order for manual tagging and online album archiving. Null uses the defaults.
-    #[schema(required = true)]
-    pub catalogs: Option<Vec<Catalog>>,
-    /// Remembered manual tagging mode. Omitted when using the default.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub match_mode: Option<MatchMode>,
-}
+impl ManualJobConfig {
+    pub fn kind(&self) -> JobKind {
+        match self {
+            Self::Scan => JobKind::Scan,
+            Self::Tag { .. } => JobKind::Tag,
+            Self::ArchiveMusic { .. } => JobKind::ArchiveMusic,
+            Self::FindDuplicates { .. } => JobKind::FindDuplicates,
+            Self::CleanupScan { .. } => JobKind::CleanupScan,
+            Self::Refine { .. } => JobKind::Refine,
+        }
+    }
 
-#[derive(Default, Serialize, ToSchema)]
-pub(crate) struct ArchivePreferences {
-    #[schema(required = true)]
-    pub album_directory_template: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub album_filename_template: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub album_custom_directory: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub album_fallback_directory: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub album_custom_filename: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub album_skip_missing_filename: Option<bool>,
-    #[schema(required = true)]
-    pub track_directory_template: Option<String>,
-    #[schema(required = true)]
-    pub track_filename_template: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub track_custom_directory: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub track_fallback_directory: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub track_custom_filename: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub track_skip_missing_filename: Option<bool>,
-    /// Remembered manual archive mode for a template that uses online album information.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub match_mode: Option<MatchMode>,
+    pub(crate) fn from_job(job: &Job) -> Option<Self> {
+        if job.trigger != JobTrigger::Manual {
+            return None;
+        }
+        match job.kind {
+            JobKind::Scan => Some(Self::Scan),
+            JobKind::Tag => Some(Self::Tag {
+                tagging: job.tagging.clone(),
+            }),
+            JobKind::ArchiveMusic => Some(Self::ArchiveMusic {
+                archive_music: Box::new(job.archive_music.clone()?),
+            }),
+            JobKind::FindDuplicates => Some(Self::FindDuplicates {
+                duplicates: job.duplicates.clone()?,
+            }),
+            JobKind::CleanupScan => Some(Self::CleanupScan {
+                cleanup_scan: job.cleanup_scan.clone()?,
+            }),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

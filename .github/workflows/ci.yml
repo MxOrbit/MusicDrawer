@@ -171,6 +171,7 @@ jobs:
       - name: Run storage contract
         env:
           MUSICDRAWER_TEST_POSTGRES_URL: ${{ matrix.url }}
+          MUSICDRAWER_TEST_POSTGRES_PUBLICATION_URL: ${{ matrix.tracking != '' && 'postgresql://musicdrawer:musicdrawer@127.0.0.1:5432/musicdrawer_test?sslmode=disable' || '' }}
         run: |
           if [[ -z "$MUSICDRAWER_TEST_POSTGRES_URL" ]]; then
             unset MUSICDRAWER_TEST_POSTGRES_URL

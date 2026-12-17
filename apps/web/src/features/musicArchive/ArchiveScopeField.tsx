@@ -2,7 +2,7 @@ import { Checkbox, SegmentedControl, Stack, Text } from '@mantine/core';
 import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useFolderLabel } from '../shell/labels';
-import { archiveModes, archiveTargets, type ArchiveMode, type MusicArchiveForm } from './options';
+import { archiveExtrasUnavailable, archiveModes, archiveTargets, type ArchiveMode, type MusicArchiveForm } from './options';
 import classes from './MusicArchiveFields.module.css';
 
 export function ArchiveScopeField({ form, sourceDirectory, onChange }: {
@@ -15,6 +15,7 @@ export function ArchiveScopeField({ form, sourceDirectory, onChange }: {
   const labelId = useId();
   const descriptionId = useId();
   const targets = archiveTargets(form, sourceDirectory);
+  const extrasUnavailable = archiveExtrasUnavailable(form, sourceDirectory);
   const directories = new Intl.ListFormat(i18n.resolvedLanguage ?? i18n.language).format(targets.map(folderLabel));
 
   return (
@@ -33,10 +34,12 @@ export function ArchiveScopeField({ form, sourceDirectory, onChange }: {
         {t(`musicArchive.scopeHelp.${form.mode}`)}
         {targets.length > 0 ? <> {t('musicArchive.scopeTargets', { directories })}</> : null}
       </Text>
-      {form.mode === 'scan' && targets.length > 0 ? (
+      {form.mode === 'scan' && (targets.length > 0 || extrasUnavailable) ? (
         <Checkbox
           label={t('musicArchive.scopeExtras')}
           aria-describedby={descriptionId}
+          aria-invalid={extrasUnavailable || undefined}
+          error={extrasUnavailable ? <span role="alert">{t('musicArchive.scopeExtrasUnavailable')}</span> : undefined}
           checked={form.includeTargetExtras}
           onChange={(event) => onChange({ ...form, includeTargetExtras: event.currentTarget.checked })}
         />
