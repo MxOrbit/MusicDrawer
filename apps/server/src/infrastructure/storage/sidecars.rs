@@ -43,6 +43,7 @@ impl Store {
         original: &str,
     ) -> Result<Vec<String>> {
         with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
             let row: Option<(String, Option<String>)> = sqlx::query_as(
                 "SELECT i.links, d.details FROM job_items i
                  LEFT JOIN job_file_details d ON d.result_id = i.id
@@ -51,8 +52,9 @@ impl Store {
             )
             .bind(job)
             .bind(original)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await?;
+            tx.commit().await?;
             let Some((links, details)) = row else {
                 return Ok(Vec::new());
             };
@@ -165,11 +167,13 @@ impl Store {
                     query.push_bind(path_key(path)).push(", ");
                 }
                 query.push("NULL)");
+                let mut tx = pool.begin().await?;
                 let rows = query
                     .build_query_as()
                     .persistent(false)
-                    .fetch_all(pool)
+                    .fetch_all(&mut *tx)
                     .await?;
+                tx.commit().await?;
                 moves.extend(
                     rows.into_iter()
                         .map(SidecarMove::decode)
@@ -188,6 +192,7 @@ impl Store {
         identity: &FileIdentity,
     ) -> Result<Option<SidecarMove>> {
         with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
             let row = sqlx::query_as(
                 "SELECT r.original_path, r.old_path, r.actual_path, r.identity, r.output_observation
                  FROM job_move_receipts r JOIN job_items i
@@ -202,8 +207,9 @@ impl Store {
             .bind(serde_json::to_string(identity)?)
             .bind(job)
             .bind(source)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await?;
+            tx.commit().await?;
             row.map(SidecarMove::decode).transpose()
         })
     }
