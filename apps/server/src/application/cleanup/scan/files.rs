@@ -1,20 +1,16 @@
 use std::{
     fs::File,
-    io::Read,
-    time::{Duration, Instant},
+    io::{self, Read},
 };
 
 use anyhow::{Context, Result, ensure};
 use rustix::fs::FileType;
 
 use crate::{
-    application::{
-        cleanup::recovery::{
-            LinkObservation,
-            LinkTarget::{Resolved, Unresolved},
-            observe_link,
-        },
-        queue::interruptible,
+    application::cleanup::recovery::{
+        LinkObservation, LinkTarget,
+        LinkTarget::{Resolved, Unresolved},
+        observe_link,
     },
     domain::{
         cleanup::{
@@ -29,6 +25,7 @@ use crate::{
     },
     infrastructure::{
         audio::{embedded_lyric_evidence, open_regular_file},
+        discovery::ReadChanged,
         filesystem::{
             PinnedDirectory,
             activity::{MoveBusy, guard_for_removal},
@@ -44,7 +41,6 @@ use crate::{
 use super::{Node, Observation, Scanner, diagnostic, parent_path};
 
 const TEXT_LIMIT: u64 = 1024 * 1024;
-const LOCK_POLL: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum AlbumEvidence {
@@ -80,13 +76,15 @@ impl Layout {
 pub(super) fn possible_album_member(entry: &Observation, layout: Layout) -> bool {
     match entry.kind {
         CleanupEntryKind::Directory => layout.child(entry.name()).is_album_layout(),
-        CleanupEntryKind::File => {
-            let extension = extension(entry.name());
-            matches!(extension.as_str(), "cue" | "log" | "txt")
-                || is_named_attachment(entry.name(), &extension, layout)
-        }
+        CleanupEntryKind::File => possible_album_file(entry.name(), layout),
         _ => false,
     }
+}
+
+pub(super) fn possible_album_file(name: &str, layout: Layout) -> bool {
+    let extension = extension(name);
+    matches!(extension.as_str(), "cue" | "log" | "txt")
+        || is_named_attachment(name, &extension, layout)
 }
 
 pub(super) struct FileOutcome {
@@ -95,6 +93,8 @@ pub(super) struct FileOutcome {
     pub(super) music: bool,
     pub(super) gap: Option<CleanupFinding>,
     pub(super) busy: bool,
+    pub(super) error: Option<anyhow::Error>,
+    pub(super) needs_slot: bool,
 }
 
 pub(super) struct LinkProbe(pub(super) Result<LinkObservation>);
@@ -102,26 +102,67 @@ pub(super) struct LinkProbe(pub(super) Result<LinkObservation>);
 impl LinkProbe {
     pub(super) fn may_own_lyrics(&self) -> bool {
         match &self.0 {
-            Ok(link) => matches!(
-                link.target,
-                Resolved(FileType::RegularFile) | Unresolved(LinkUnverifiable)
-            ),
+            Ok(link) => target_can_own_lyrics(link.target),
             Err(_) => true,
         }
     }
 }
 
+pub(super) fn target_can_own_lyrics(target: LinkTarget) -> bool {
+    matches!(
+        target,
+        Resolved(FileType::RegularFile) | Unresolved(LinkUnverifiable)
+    )
+}
+
 impl FileOutcome {
     fn new(observed: &Observation) -> Self {
-        let mut node = Node::new(observed);
+        Self::from_node(Node::new(observed), observed.is_audio_file())
+    }
+
+    fn from_node(mut node: Node, music: bool) -> Self {
         node.recognized = false;
         Self {
             node,
             evidence: AlbumEvidence::None,
-            music: observed.is_audio_file(),
+            music,
             gap: None,
             busy: false,
+            error: None,
+            needs_slot: false,
         }
+    }
+
+    pub(super) fn queued(observed: &Observation) -> Self {
+        let mut outcome = Self::new(observed);
+        outcome.needs_slot = true;
+        outcome
+    }
+
+    pub(super) fn missing(path: &str, kind: CleanupEntryKind) -> Self {
+        let mut outcome = Self::from_node(Node::unobserved(path, kind), false);
+        outcome.problem(
+            IncompleteCoverage,
+            Some("Saved cleanup path is missing or has changed type".into()),
+            true,
+        );
+        outcome
+    }
+
+    pub(super) fn failed(observed: &Observation, detail: String) -> Self {
+        let mut outcome = Self::new(observed);
+        outcome.node.invalidate();
+        outcome.problem(ReadError, Some(detail), true);
+        outcome
+    }
+
+    pub(super) fn unverified(observed: &Observation, error: anyhow::Error) -> Self {
+        let mut outcome = Self::failed(
+            observed,
+            crate::application::diagnostics::error_message(&error),
+        );
+        outcome.error = Some(error);
+        outcome
     }
 
     fn problem(&mut self, kind: CleanupFindingKind, detail: Option<String>, gap: bool) {
@@ -209,9 +250,25 @@ where
         }
         // Ordinary actionable and recognized files also get a cooperative read
         // lock, so a grouped result never treats a busy member as eligible.
+        let _slot = if self.context_remaining.is_none()
+            && !self.claimed_read
+            && let Some(slots) = &self.input.active_files
+        {
+            match slots.clone().try_acquire_owned() {
+                Ok(slot) => Some(slot),
+                Err(tokio::sync::TryAcquireError::NoPermits) => {
+                    outcome.needs_slot = true;
+                    return Ok(outcome);
+                }
+                Err(error) => return Err(error.into()),
+            }
+        } else {
+            None
+        };
         let read = self.read_file(directory, entry, |file| {
             if embedded {
-                let (empty_tags, unknown) = embedded_lyric_evidence(file, &entry.path)?;
+                let (empty_tags, unknown) =
+                    embedded_lyric_evidence(file, &entry.path).map_err(embedded_read_error)?;
                 return Ok(Content::Embedded {
                     empty_tags,
                     unknown,
@@ -295,6 +352,9 @@ where
             }
             Ok(_) => {}
             Err(error) => {
+                if let Err(error) = entry.verify_named(directory) {
+                    return Ok(FileOutcome::unverified(entry, error));
+                }
                 outcome.busy = error.is::<MoveBusy>();
                 if outcome.busy {
                     outcome.problem(Busy, None, true);
@@ -305,9 +365,7 @@ where
                         true,
                     );
                 }
-                if entry.verify_named(directory).is_err() {
-                    outcome.node.invalidate();
-                }
+                outcome.error = Some(error);
             }
         }
         Ok(outcome)
@@ -344,6 +402,7 @@ where
         }
         match probe.0 {
             Ok(LinkObservation { link, target, .. }) => {
+                outcome.node.link_can_own_lyrics = target_can_own_lyrics(target);
                 if let Some(encoded) = &mut outcome.node.member.stamp
                     && let Some(mut proof) = super::ScanProof::decode(encoded)
                 {
@@ -396,68 +455,19 @@ where
         entry: &Observation,
         read: impl Fn(&File) -> Result<T>,
     ) -> Result<Result<T>> {
-        loop {
-            (self.check_cancelled)()?;
-            let attempt = {
-                let _slot = if let Some(slots) = &self.input.active_files {
-                    Some(
-                        tokio::runtime::Handle::current()
-                            .block_on(interruptible(slots.clone().acquire_owned()))??,
-                    )
-                } else {
-                    None
-                };
-                (|| {
-                    let file = open_regular_file(directory, entry.name())?;
-                    entry.verify_open(&file)?;
-                    let read_guard = guard_for_removal(file)?;
-                    let file = read_guard.file();
-                    let result =
-                        read(file).with_context(|| format!("Read cleanup file {:?}", entry.path));
-                    entry.verify_open(file)?;
-                    entry.verify_named(directory)?;
-                    result
-                })()
-            };
-            (self.check_cancelled)()?;
-            match attempt {
-                Err(error) if error.is::<MoveBusy>() => {
-                    let now = Instant::now();
-                    let since = *self.busy_since.entry(entry.path.clone()).or_insert(now);
-                    if !self.context_file
-                        && let Some((activity, job_id)) = &self.input.live_activity
-                    {
-                        activity.note_file_busy(job_id, &entry.path, now);
-                    }
-                    if !self.retrying {
-                        return Ok(Err(error));
-                    }
-                    let remaining = if self.input.busy_timeout.is_zero() {
-                        LOCK_POLL
-                    } else {
-                        self.input.busy_timeout.saturating_sub(since.elapsed())
-                    };
-                    if remaining.is_zero() {
-                        self.clear_file_busy(&entry.path);
-                        return Ok(Err(error));
-                    }
-                    std::thread::sleep(remaining.min(LOCK_POLL));
-                }
-                result => {
-                    self.clear_file_busy(&entry.path);
-                    return Ok(result);
-                }
-            }
-        }
-    }
-
-    fn clear_file_busy(&mut self, path: &str) {
-        if self.busy_since.remove(path).is_some()
-            && !self.context_file
-            && let Some((activity, job_id)) = &self.input.live_activity
-        {
-            activity.reset_busy(job_id, path);
-        }
+        (self.check_cancelled)()?;
+        let result = (|| {
+            let file = open_regular_file(directory, entry.name())?;
+            entry.verify_open(&file)?;
+            let read_guard = guard_for_removal(file)?;
+            let file = read_guard.file();
+            let result = read(file).with_context(|| format!("Read cleanup file {:?}", entry.path));
+            entry.verify_open(file)?;
+            entry.verify_named(directory)?;
+            result
+        })();
+        (self.check_cancelled)()?;
+        Ok(result)
     }
 }
 
@@ -467,6 +477,23 @@ enum Content {
     Cue(cue::AudioSheet),
     RipLog(bool),
     None,
+}
+
+fn embedded_read_error(error: anyhow::Error) -> anyhow::Error {
+    for cause in error.chain() {
+        if cause.is::<io::Error>() || cause.is::<rustix::io::Errno>() || cause.is::<ReadChanged>() {
+            return error;
+        }
+        if let Some(error) = cause.downcast_ref::<lofty::error::LoftyError>()
+            && let lofty::error::ErrorKind::Io(io) = error.kind()
+        {
+            // Lofty exposes this error through kind(), outside the cause chain.
+            let kind = io.kind();
+            return anyhow::Error::new(io::Error::from(kind)).context(error.to_string());
+        }
+    }
+    // Unrecognized container and parser errors are stable for this input version.
+    error.context(io::Error::from(io::ErrorKind::InvalidData))
 }
 
 fn is_named_attachment(name: &str, extension: &str, layout: Layout) -> bool {

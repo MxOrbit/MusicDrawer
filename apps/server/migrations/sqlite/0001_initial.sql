@@ -373,20 +373,6 @@ CREATE TABLE provider_cooldowns (
     resume_at BIGINT NOT NULL
 );
 
-CREATE TABLE job_deferred_files (
-    job_id TEXT NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
-    path TEXT NOT NULL,
-    reason TEXT NOT NULL,
-    retry_at BIGINT NOT NULL,
-    delay_ms BIGINT NOT NULL CHECK (delay_ms >= 0),
-    missing_fields TEXT NOT NULL DEFAULT '[]',
-    PRIMARY KEY (job_id, path)
-);
-
-CREATE INDEX job_deferred_files_due ON job_deferred_files (job_id, retry_at);
-
-CREATE INDEX job_deferred_files_reason_path ON job_deferred_files (job_id, reason, path);
-
 CREATE TABLE job_move_receipts (
     job_id TEXT NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
     input_key TEXT NOT NULL,

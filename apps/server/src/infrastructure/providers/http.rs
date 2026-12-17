@@ -27,6 +27,23 @@ const MAX_REDIRECTS: usize = 4;
 static INSTALL_TLS: Once = Once::new();
 static LOOPBACK_CLIENT: OnceCell<Client> = OnceCell::const_new();
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProviderRequestError {
+    Network,
+    Upstream(StatusCode),
+}
+
+impl std::fmt::Display for ProviderRequestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Network => f.write_str("provider network request failed"),
+            Self::Upstream(status) => write!(f, "provider returned HTTP {status}"),
+        }
+    }
+}
+
+impl std::error::Error for ProviderRequestError {}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Service<'a> {
     MusicBrainz,
@@ -78,6 +95,7 @@ struct Gate {
 
 struct GateState {
     next_request: Instant,
+    legacy_admission: Instant,
     cooldown: Option<Deadline>,
 }
 
@@ -85,13 +103,19 @@ impl Default for GateState {
     fn default() -> Self {
         Self {
             next_request: Instant::now(),
+            legacy_admission: Instant::now(),
             cooldown: None,
         }
     }
 }
 
 impl Gate {
-    async fn admit(&self, interval: Duration, admission: &mut HttpAdmission) -> Result<bool> {
+    async fn admit(
+        &self,
+        interval: Duration,
+        admission: &mut HttpAdmission,
+        file_retries: bool,
+    ) -> Result<bool> {
         loop {
             let changed = self.changed.notified();
             let next = {
@@ -99,14 +123,19 @@ impl Gate {
                 let now = Instant::now();
                 if state.cooldown.is_some_and(|deadline| deadline.is_live(now)) {
                     return Ok(false);
-                } else if state.next_request <= now {
+                }
+                let next = if file_retries {
+                    state.next_request
+                } else {
+                    state.next_request.max(state.legacy_admission)
+                };
+                if next <= now {
                     // Pace admission from the request's start. The response can
                     // overlap independent requests admitted at later slots.
                     state.next_request = now + interval;
                     return Ok(true);
-                } else {
-                    state.next_request
                 }
+                next
             };
             ensure!(
                 next <= Instant::now() + REQUEST_TIMEOUT,
@@ -181,10 +210,10 @@ impl Gate {
         merged.unix_ms
     }
 
-    fn postpone_admission(&self, next: Instant) {
+    fn postpone_legacy_admission(&self, next: Instant) {
         let mut state = self.state.lock().unwrap();
-        if next > state.next_request {
-            state.next_request = next;
+        if next > state.legacy_admission {
+            state.legacy_admission = next;
             self.changed.notify_waiters();
         }
     }
@@ -346,7 +375,7 @@ impl Http {
         } else {
             timeout(REQUEST_TIMEOUT, fetch)
                 .await
-                .context("provider request timed out")?
+                .context(ProviderRequestError::Network)?
         }
     }
 
@@ -360,13 +389,14 @@ impl Http {
     ) -> Result<Option<Vec<u8>>> {
         let provider = service.provider();
         let gate = &self.gates[provider as usize];
-        let flight = self.flights.join(&url, limit, service, form);
+        let (flight, joined_503_retry) = self.flights.join(&url, limit, service, form);
         let joined = flight.retries();
+        // A caller joining the short retry shares its response and admission.
+        let file_retries = cache::file_retries() && !joined_503_retry;
         loop {
-            let mut driver = match flight.driver.try_lock() {
-                Ok(driver) => driver,
-                Err(_) => admission.wait(flight.driver.lock()).await,
-            };
+            let mut driver = flight
+                .lock(admission, file_retries && service == Service::MusicBrainz)
+                .await?;
             let short = !telemetry::tracked() && flight.manual_retry(&driver, joined, service)?;
             if let Some(result) = &driver.result {
                 return result.read();
@@ -374,7 +404,10 @@ impl Http {
             if driver.pending.is_none() {
                 let client = self.client(&driver.url, service).await?;
                 let mut waiting = RateWait::start(provider);
-                if !gate.admit(service.interval(), admission).await? {
+                if !gate
+                    .admit(service.interval(), admission, file_retries)
+                    .await?
+                {
                     drop(driver);
                     let outcome = admission
                         .wait(gate.wait_for_cooldown(short, &mut waiting))
@@ -484,6 +517,13 @@ impl Http {
                     attempt
                         .complete(RequestOutcome::HttpFailure(status.as_u16()))
                         .await;
+                    if status.is_server_error() {
+                        return Err(ProviderRequestError::Upstream(status).into());
+                    }
+                    if status == StatusCode::REQUEST_TIMEOUT {
+                        return Err(ProviderRequestError::Network)
+                            .context(format!("provider returned HTTP {status}"));
+                    }
                     bail!("provider returned HTTP {status}");
                 }
             }
@@ -537,8 +577,8 @@ impl Http {
                 StatusCode::SERVICE_UNAVAILABLE
                     if !interval.is_zero() && provider != Provider::Acoustid =>
                 {
-                    // Preserve ordinary error handling and the legacy short
-                    // retry. Only a 429 can park a scoped lookup indefinitely.
+                    // Consumers with file retries pace 503s through their own
+                    // retry deadline. The source-wide cooldown is for 429s.
                     let delay = if response.headers().contains_key(header::RETRY_AFTER) {
                         retry_delay(response, received)
                     } else {
@@ -550,7 +590,7 @@ impl Http {
                         let next = now
                             .checked_add(delay)
                             .unwrap_or_else(|| now + Duration::from_secs(86_400));
-                        gate.postpone_admission(next);
+                        gate.postpone_legacy_admission(next);
                     }
                 }
                 _ => {}
@@ -560,7 +600,7 @@ impl Http {
             Ok(response) => response,
             Err(error) => {
                 complete(timer, wait_record, transport_outcome(&error, "transport")).await;
-                return Err(error.without_url()).context("requesting provider");
+                return Err(transport_error(error));
             }
         };
         Ok(Attempt {
@@ -622,6 +662,16 @@ fn transport_outcome(error: &reqwest::Error, reason: &'static str) -> RequestOut
     } else {
         reason
     })
+}
+
+fn transport_error(error: reqwest::Error) -> anyhow::Error {
+    let network = error.is_timeout() || error.is_request() || error.is_body();
+    let error = anyhow::Error::new(error.without_url());
+    if network {
+        error.context(ProviderRequestError::Network)
+    } else {
+        error
+    }
 }
 
 fn client_builder() -> ClientBuilder {
@@ -730,7 +780,7 @@ async fn read_body(
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|error| {
         let outcome = transport_outcome(&error, "response_body");
-        (error.without_url().into(), outcome)
+        (transport_error(error), outcome)
     })? {
         if chunk.len() > limit - body.len() {
             return Err(too_large());

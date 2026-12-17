@@ -451,9 +451,7 @@ impl Application {
                     // a tag or lyric edit. Its current version is read by the job.
                     let version_required = current.file.identity.ends_with(":-");
                     if version_required || pending_import {
-                        let observed = super::sources::retry_source_observation(|| {
-                            scan.observe(&current.path, &stamp)
-                        })?;
+                        let observed = scan.observe(&current.path, &stamp)?;
                         if version_required {
                             ensure!(
                                 observed.version == current.file.version
@@ -488,6 +486,12 @@ impl Application {
                             .await?;
                     }
                     Ok(Ok(input))
+                }
+                Err(error)
+                    if job.kind != JobKind::ArchiveMusic
+                        && error.is::<discovery::ReadChanged>() =>
+                {
+                    Err(error)
                 }
                 Err(error) if super::sources::source_read_busy(&error) => {
                     Err(super::queue::Deferred::busy_path(original_path))
@@ -536,6 +540,12 @@ impl Application {
             })
             .await?;
             return match resolved {
+                Err(error)
+                    if job.kind != JobKind::ArchiveMusic
+                        && error.is::<discovery::ReadChanged>() =>
+                {
+                    Err(error)
+                }
                 Err(error) if super::sources::source_read_busy(&error) => {
                     Err(super::queue::Deferred::busy_path(original_path))
                 }
@@ -548,6 +558,11 @@ impl Application {
             spawn_blocking(move || super::sources::observe_source_file(&root, &owned_path)).await?;
         let (version, observed) = match observed {
             Ok(value) => value,
+            Err(error)
+                if job.kind != JobKind::ArchiveMusic && error.is::<discovery::ReadChanged>() =>
+            {
+                return Err(error);
+            }
             Err(error) if super::sources::source_read_busy(&error) => {
                 return Err(super::queue::Deferred::busy_path(original_path));
             }

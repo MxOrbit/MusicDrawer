@@ -112,13 +112,21 @@ CREATE TABLE job_failures (
     job_id TEXT NOT NULL PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
     failure TEXT NOT NULL
 );
-CREATE TABLE job_reconciliation_details (
-    job_id TEXT NOT NULL,
+CREATE TABLE task_file_work (
+    job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    stage TEXT NOT NULL,
     path TEXT NOT NULL,
-    diagnostic TEXT NOT NULL,
-    PRIMARY KEY (job_id, path),
-    FOREIGN KEY (job_id, path) REFERENCES job_deferred_files(job_id, path) ON DELETE CASCADE
+    payload TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    retry_at BIGINT NOT NULL,
+    delay_ms BIGINT NOT NULL CHECK (delay_ms >= 0),
+    wait_started_at BIGINT,
+    missing_fields TEXT NOT NULL DEFAULT '[]',
+    diagnostic TEXT,
+    PRIMARY KEY (job_id, stage, path)
 );
+CREATE INDEX task_file_work_due ON task_file_work (job_id, stage, retry_at, path);
+CREATE INDEX task_file_work_reason_path ON task_file_work (job_id, reason, path);
 
 CREATE TABLE job_preferences (
     preference_key TEXT NOT NULL PRIMARY KEY,

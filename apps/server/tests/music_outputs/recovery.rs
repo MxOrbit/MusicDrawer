@@ -112,7 +112,7 @@ fn cancelled_primary_copy_recovers_without_starting_the_second_release() -> Resu
             "published primary copy with aborted inventory acknowledgement",
             || async {
                 let diagnostic: Option<String> = sqlx::query_scalar(
-                "SELECT diagnostic FROM job_reconciliation_details WHERE job_id = ? AND path = ?",
+                "SELECT diagnostic FROM task_file_work WHERE job_id = ? AND path = ? AND reason = 'reconciling'",
             )
             .bind(&job.id)
             .bind(SOURCE)

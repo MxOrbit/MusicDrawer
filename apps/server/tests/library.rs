@@ -1175,6 +1175,49 @@ async fn unreadable_directory_preserves_old_tags_and_siblings_still_reconcile() 
 }
 
 #[tokio::test]
+async fn scan_sweeps_multiple_inventory_pages_with_incomplete_coverage() -> Result<()> {
+    const TRACKS: usize = 137;
+    const PRESERVED: &str = "Incomplete/keep.wav";
+    let library = Library::new().await?;
+    let deleted: HashSet<_> = (0..TRACKS)
+        .map(|index| format!("Covered/track-{index:03}.wav"))
+        .collect();
+    for path in &deleted {
+        library.wav(path, None)?;
+    }
+    library.wav(PRESERVED, Some("Preserve this record"))?;
+    library.scan("").await?;
+    let before = library.records("directory=Incomplete").await?;
+    assert_eq!(before.len(), 1);
+    for path in &deleted {
+        fs::remove_file(library.root.join(path))?;
+    }
+
+    // An excluded directory entry supplies no coverage for its old children.
+    let incomplete = library.root.join("Incomplete");
+    fs::remove_file(library.root.join(PRESERVED))?;
+    fs::remove_dir(&incomplete)?;
+    symlink(library._temp.path(), &incomplete)?;
+
+    let scan = library.scan("").await?;
+    let removed = library
+        .items(&scan, "observation=removed&limit=200")
+        .await?;
+    let removed_paths: HashSet<_> = removed.into_iter().map(|row| row.result.path).collect();
+    assert_eq!(removed_paths, deleted);
+    assert_eq!(library.records("").await?, before);
+
+    fs::remove_file(&incomplete)?;
+    fs::create_dir(&incomplete)?;
+    let scan = library.scan("Incomplete").await?;
+    let removed = library.items(&scan, "observation=removed").await?;
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0].result.path, PRESERVED);
+    assert!(library.records("").await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn selects_the_whole_large_library_in_one_snapshot() -> Result<()> {
     let library = Library::new().await?;
     const ARTISTS: usize = 4696;

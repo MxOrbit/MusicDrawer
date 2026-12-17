@@ -1,5 +1,6 @@
 mod ancestors;
 mod files;
+mod pending;
 mod proof;
 mod tree;
 
@@ -8,10 +9,10 @@ mod tests;
 
 use std::{
     cell::Cell,
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -20,9 +21,12 @@ use rustix::fs::AtFlags;
 #[cfg(target_vendor = "apple")]
 use rustix::fs::FileType;
 use rustix::fs::{self, Stat};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
-use super::recovery::{RecoveryEvidence, is_private_staging_path};
+use super::{
+    Application, Job, queue,
+    recovery::{RecoveryEvidence, is_private_staging_path},
+};
 use crate::{
     application::{activity::Activity, diagnostics::error_message, telemetry::Telemetry},
     domain::{
@@ -38,12 +42,14 @@ use crate::{
         sources::FileScope,
     },
     infrastructure::{
+        audio::is_music,
         discovery::{in_scope, valid_segment},
         filesystem::{DirectoryId, PinnedDirectory, cleanup::stamp, lyrics, open_directory},
     },
 };
 pub(super) use ancestors::{AlbumProtection, AlbumScope, protected_album_now};
-use files::{AlbumEvidence, Layout};
+use files::{AlbumEvidence, FileOutcome, Layout};
+use pending::{PendingFile, PendingScan, Reports};
 pub(super) use proof::{CleanupDependency, EntryIdentity, EntryVersion, ScanProof, exact_stamp};
 use tree::{DirectoryEntries, Node, Observation, changed, diagnostic, verify_directory};
 
@@ -123,62 +129,77 @@ pub(super) struct ScanInput {
     pub(super) protected_dirs: Vec<String>,
     pub(super) ignores: IgnorePath,
     pub(super) event_directories: Option<(FileScope, IgnorePath)>,
-    pub(super) busy_timeout: Duration,
+    #[cfg(test)]
+    pub(super) busy_timeout: std::time::Duration,
     pub(super) active_files: Option<Arc<Semaphore>>,
     pub(super) live_activity: Option<(Activity, String)>,
     pub(super) progress: Option<(Telemetry, String)>,
     pub(super) recovery: RecoveryEvidence,
 }
 
+pub(super) async fn discover(
+    app: &Application,
+    job: &Job,
+    input: ScanInput,
+    writer: mpsc::Sender<CleanupRecord>,
+    emit: impl FnMut(CleanupRecord) -> Result<()> + Send + 'static,
+    check_cancelled: impl Fn() -> Result<()> + Send + 'static,
+) -> Result<()> {
+    let saved_waits = app.file_waits(job, pending::STAGE).await?;
+    // The ancestor probe is a single bounded read of context outside the
+    // selected directory. Acquire its permit before entering blocking I/O.
+    let context_slot = if input.directory.contains('/') {
+        Some(pending::wait(&writer, app.queue.active_slot()).await??)
+    } else {
+        None
+    };
+    let (report, reports) = mpsc::unbounded_channel();
+    let known_waits = saved_waits.clone();
+    let traversal = queue::spawn_publication(move || {
+        let mut scanner = Scanner::new(input, emit, check_cancelled, known_waits);
+        scanner.pending.reports = Reports::Stream(report);
+        let selected = scanner.selected()?;
+        if let Some((directory, observed, layout, artifact)) = selected
+            && !scanner.scan_ancestors(&observed, context_slot)?
+        {
+            scanner.directory(&directory, observed, layout, false, artifact, false)?;
+        }
+        scanner.pending.reports = Reports::Disabled;
+        Ok::<_, anyhow::Error>(scanner)
+    });
+    let (scanner, due) =
+        tokio::join!(traversal, pending::schedule(app, job, reports, saved_waits),);
+    let due = due?;
+    pending::resolve(app, job, scanner??, &writer, due).await
+}
+
+#[cfg(test)]
 pub(super) fn scan(
     input: ScanInput,
     emit: impl FnMut(CleanupRecord) -> Result<()>,
     check_cancelled: impl Fn() -> Result<()>,
 ) -> Result<()> {
-    check_cancelled()?;
-    ensure!(
-        !input.options.categories.is_empty(),
-        "select at least one cleanup category"
-    );
-    for scope in std::iter::once(&input.directory).chain(&input.protected_dirs) {
-        ensure!(
-            scope.is_empty() || scope.split('/').all(valid_segment),
-            "invalid root-relative cleanup scope {scope:?}"
-        );
+    let mut scanner = Scanner::new(input, emit, check_cancelled, HashMap::new());
+    scanner.pending.reports = Reports::Fixture(Vec::new());
+    if let Some((directory, observed, layout, artifact)) = scanner.selected()?
+        && !scanner.scan_ancestors(&observed, None)?
+    {
+        scanner.directory(&directory, observed, layout, false, artifact, false)?;
     }
-    if input.ignores_directory(&input.directory) {
-        return Ok(());
-    }
-    let selected = open_directory(&input.root, &input.directory)
-        .with_context(|| format!("open selected cleanup directory {:?}", input.directory))?;
-    let observed = Observation::directory(input.directory.clone(), &selected)?;
-    let layout = input
-        .directory
-        .split('/')
-        .filter(|component| !component.is_empty())
-        .fold(Layout::Ordinary, Layout::child);
-    let protected_roots = std::iter::once(&input.directory)
-        .chain(&input.protected_dirs)
-        .map(|path| normalized_path(path))
-        .collect();
-    let mut scanner = Scanner {
-        input,
-        selected_ancestors: selected.ancestors.clone(),
-        protected_roots,
-        context_remaining: None,
-        context_file: false,
-        inherited_protection: None,
-        own_workspace: None,
-        emit,
-        check_cancelled,
-        busy_since: HashMap::new(),
-        retries: Vec::new(),
-        retrying: false,
+    // Synchronous fixtures exercise the traversal and completion with a single
+    // follow-up probe. HTTP tests exercise the production scheduler and waits.
+    let Reports::Fixture(reports) = std::mem::take(&mut scanner.pending.reports) else {
+        unreachable!("test file reports")
     };
-    if let Some(artifact) = scanner.entry_access(&observed.path, true) {
-        scanner.scan_scope(&selected, observed, layout, artifact)?;
+    for (file, initial) in reports {
+        let result = scanner.attempt_file(&file)?;
+        let result = if result.busy && !scanner.input.busy_timeout.is_zero() {
+            initial
+        } else {
+            result
+        };
+        scanner.settle_file(file, result)?;
     }
-    scanner.retry()?;
     (scanner.check_cancelled)()
 }
 
@@ -208,24 +229,10 @@ struct Scanner<Emit, Cancel> {
     own_workspace: Option<String>,
     emit: Emit,
     check_cancelled: Cancel,
-    busy_since: HashMap<String, Instant>,
-    retries: Vec<Retry>,
-    retrying: bool,
-}
-
-enum Retry {
-    Directory {
-        observed: Observation,
-        layout: Layout,
-        artifact: bool,
-    },
-    File {
-        observed: Observation,
-        parent_stamp: String,
-        layout: Layout,
-        orphan_lyric: bool,
-        artifact: bool,
-    },
+    pending: PendingScan,
+    saved_paths: HashSet<String>,
+    saved_branches: HashMap<String, BTreeSet<String>>,
+    claimed_read: bool,
 }
 
 #[derive(Default)]
@@ -238,9 +245,72 @@ struct Coverage {
     automatic_removal: Option<CleanupDependency>,
 }
 
+#[derive(Default)]
 struct DirectoryResult {
     coverage: Coverage,
     node: Option<Node>,
+    waiting: bool,
+}
+
+struct DirectoryState {
+    observed: Observation,
+    names: Vec<Vec<u8>>,
+    children_count: usize,
+    node: Node,
+    coverage: Coverage,
+    evidence: AlbumEvidence,
+    dependencies: Vec<CleanupDependency>,
+    files: Vec<Node>,
+    audio_links: Vec<Observation>,
+    waited: bool,
+    layout: Layout,
+    retain: bool,
+    artifact: bool,
+    defer_empty: bool,
+    album_possible: bool,
+    inherited: bool,
+    hold: bool,
+    waiting: usize,
+}
+
+impl DirectoryState {
+    fn add_child(&mut self, layout: Layout, result: DirectoryResult) {
+        if result.waiting {
+            // A descendant with a pending file read is physically nonempty.
+            self.coverage.empty = false;
+            self.waiting += 1;
+            return;
+        }
+        let coverage = result.coverage;
+        if layout.is_album_layout() {
+            let evidence = if coverage.album_material {
+                AlbumEvidence::Strong
+            } else {
+                AlbumEvidence::Weak
+            };
+            self.evidence = self.evidence.max(evidence);
+            self.coverage.album_material |= coverage.album_material;
+        }
+        self.coverage.music |= coverage.music;
+        self.coverage.empty &= coverage.empty;
+        self.coverage.busy |= coverage.busy;
+        self.dependencies.extend(coverage.automatic_removal);
+        if self.coverage.gap.is_none() {
+            self.coverage.gap = coverage.gap;
+        }
+        self.node.children.extend(result.node);
+    }
+
+    fn add_file(&mut self, result: FileOutcome) {
+        self.evidence = self.evidence.max(result.evidence);
+        self.coverage.album_material |= result.evidence != AlbumEvidence::None;
+        self.coverage.music |= result.music;
+        self.coverage.busy |= result.busy;
+        if self.coverage.gap.is_none() {
+            self.coverage.gap = result.gap;
+        }
+        self.files.push(result.node);
+    }
 }
 
 impl<Emit, Cancel> Scanner<Emit, Cancel>
@@ -248,6 +318,76 @@ where
     Emit: FnMut(CleanupRecord) -> Result<()>,
     Cancel: Fn() -> Result<()>,
 {
+    fn new(
+        input: ScanInput,
+        emit: Emit,
+        check_cancelled: Cancel,
+        saved_waits: HashMap<String, i64>,
+    ) -> Self {
+        let protected_roots = std::iter::once(&input.directory)
+            .chain(&input.protected_dirs)
+            .map(|path| normalized_path(path))
+            .collect();
+        let saved_paths: HashSet<_> = saved_waits.into_keys().collect();
+        let mut saved_branches: HashMap<String, BTreeSet<String>> = HashMap::new();
+        for path in &saved_paths {
+            let mut branch = path.as_str();
+            while !branch.is_empty() {
+                let parent = parent_path(branch);
+                saved_branches
+                    .entry(parent.to_owned())
+                    .or_default()
+                    .insert(branch.to_owned());
+                branch = parent;
+            }
+        }
+        Self {
+            input,
+            selected_ancestors: Vec::new(),
+            protected_roots,
+            context_remaining: None,
+            context_file: false,
+            inherited_protection: None,
+            own_workspace: None,
+            emit,
+            check_cancelled,
+            pending: PendingScan::default(),
+            saved_paths,
+            saved_branches,
+            claimed_read: false,
+        }
+    }
+
+    fn selected(&mut self) -> Result<Option<(PinnedDirectory, Observation, Layout, bool)>> {
+        (self.check_cancelled)()?;
+        ensure!(
+            !self.input.options.categories.is_empty(),
+            "select at least one cleanup category"
+        );
+        for scope in std::iter::once(&self.input.directory).chain(&self.input.protected_dirs) {
+            ensure!(
+                scope.is_empty() || scope.split('/').all(valid_segment),
+                "invalid root-relative cleanup scope {scope:?}"
+            );
+        }
+        let Some(artifact) = self.entry_access(&self.input.directory, true) else {
+            return Ok(None);
+        };
+        let directory =
+            open_directory(&self.input.root, &self.input.directory).with_context(|| {
+                format!("open selected cleanup directory {:?}", self.input.directory)
+            })?;
+        self.selected_ancestors.clone_from(&directory.ancestors);
+        let observed = Observation::directory(self.input.directory.clone(), &directory)?;
+        let layout = self
+            .input
+            .directory
+            .split('/')
+            .filter(|name| !name.is_empty())
+            .fold(Layout::Ordinary, Layout::child);
+        Ok(Some((directory, observed, layout, artifact)))
+    }
+
     fn enabled(&self, category: CleanupCategory) -> bool {
         !self.context_file && self.input.options.categories.contains(&category)
     }
@@ -338,7 +478,6 @@ where
         let check_listing = || self.check_listing_entry(&observed.path);
         let discovered = || {
             if in_selection
-                && !self.retrying
                 && self.context_remaining.is_none()
                 && let Some((telemetry, job_id)) = &self.input.progress
             {
@@ -355,13 +494,22 @@ where
         // Decide if a directory can absorb its children before entering any of them.
         // Ordinary child directories do not supply album evidence to their parent.
         let has_audio = listing.children.iter().any(Observation::is_audio_file);
+        let saved_branches = self.saved_branches.get(&observed.path);
         let album_possible = !observed.path.is_empty()
             && !layout.is_album_layout()
             && (!node.findings.is_empty()
                 || listing
                     .children
                     .iter()
-                    .any(|item| files::possible_album_member(item, layout)));
+                    .any(|item| files::possible_album_member(item, layout))
+                || saved_branches.into_iter().flatten().any(|path| {
+                    let name = basename(path);
+                    if self.saved_paths.contains(path) {
+                        files::possible_album_file(name, layout)
+                    } else {
+                        layout.child(name).is_album_layout()
+                    }
+                }));
         let inherited =
             self.inherited_protection.is_some() && observed.path == self.input.directory;
         let hold = retain || album_possible || artifact || inherited;
@@ -397,18 +545,59 @@ where
             }
         }
 
-        let mut coverage = Coverage {
-            music: has_audio,
-            empty: !self.protected_root_in(&observed.path),
-            gap: node.findings.first().cloned(),
-            ..Coverage::default()
+        let mut state = DirectoryState {
+            observed,
+            names: listing.names,
+            children_count: listing.children.len(),
+            coverage: Coverage {
+                music: has_audio,
+                empty: !self.protected_root_in(&node.member.entry.path),
+                gap: node.findings.first().cloned(),
+                ..Coverage::default()
+            },
+            evidence: if layout.is_album_layout() {
+                AlbumEvidence::Weak
+            } else {
+                AlbumEvidence::None
+            },
+            node,
+            dependencies: Vec::new(),
+            files: Vec::new(),
+            audio_links: Vec::new(),
+            waited: false,
+            layout,
+            retain,
+            artifact,
+            defer_empty,
+            album_possible,
+            inherited,
+            hold,
+            waiting: 0,
         };
-        let mut evidence = if layout.is_album_layout() {
-            AlbumEvidence::Weak
-        } else {
-            AlbumEvidence::None
-        };
-        let mut dependencies = Vec::new();
+
+        // A missing saved file (or any missing branch leading to it) is a
+        // coverage gap. A substitute of a different type must not be scanned.
+        let mut rejected = HashSet::new();
+        if let Some(branches) = saved_branches {
+            for path in branches {
+                let kind = if self.saved_paths.contains(path) {
+                    CleanupEntryKind::File
+                } else {
+                    CleanupEntryKind::Directory
+                };
+                if !listing
+                    .children
+                    .binary_search_by(|entry| entry.path.cmp(path))
+                    .is_ok_and(|index| listing.children[index].kind == kind)
+                {
+                    if kind == CleanupEntryKind::File && is_music(Path::new(path)) {
+                        audio_stems.insert(stem_key(stem(basename(path))));
+                    }
+                    rejected.insert(path.clone());
+                    state.add_file(FileOutcome::missing(path, kind));
+                }
+            }
+        }
 
         for entry in listing
             .children
@@ -416,14 +605,17 @@ where
             .filter(|entry| entry.kind == CleanupEntryKind::Directory)
         {
             (self.check_cancelled)()?;
-            if self.own_workspace.as_deref() == Some(entry.path.as_str()) {
+            if rejected.contains(&entry.path)
+                || self.own_workspace.as_deref() == Some(entry.path.as_str())
+            {
                 continue;
             }
             let Some(artifact) = self.entry_access(&entry.path, true) else {
-                coverage
+                state
+                    .coverage
                     .gap
                     .get_or_insert_with(|| excluded_finding(&entry.path));
-                coverage.empty = false;
+                state.coverage.empty = false;
                 continue;
             };
             let child_layout = layout.child(entry.name());
@@ -448,45 +640,29 @@ where
                 )?,
                 Err(error) => self.unreadable(entry, error, hold)?,
             };
-            if child_layout.is_album_layout() {
-                let from_layout = if child.coverage.album_material {
-                    AlbumEvidence::Strong
-                } else {
-                    AlbumEvidence::Weak
-                };
-                evidence = evidence.max(from_layout);
-            }
-            coverage.album_material |=
-                child_layout.is_album_layout() && child.coverage.album_material;
-            coverage.music |= child.coverage.music;
-            coverage.empty &= child.coverage.empty;
-            coverage.busy |= child.coverage.busy;
-            dependencies.extend(child.coverage.automatic_removal);
-            if coverage.gap.is_none() {
-                coverage.gap = child.coverage.gap;
-            }
-            node.children.extend(child.node);
+            state.add_child(child_layout, child);
         }
 
-        // Keep direct leaf findings until the listing has been rechecked. Orphan
-        // status depends on the complete set of potential owners in this directory.
-        let prior_children = node.children.len();
-        let mut deferred_files = Vec::new();
         for entry in listing
             .children
             .iter()
             .filter(|entry| entry.kind != CleanupEntryKind::Directory)
         {
             (self.check_cancelled)()?;
-            coverage.empty = false;
+            state.coverage.empty = false;
+            if rejected.contains(&entry.path) {
+                continue;
+            }
             if self.protected_root_in(&entry.path) {
-                coverage
+                state
+                    .coverage
                     .gap
                     .get_or_insert_with(|| excluded_finding(&entry.path));
                 continue;
             }
             let Some(artifact) = self.entry_access(&entry.path, false) else {
-                coverage
+                state
+                    .coverage
                     .gap
                     .get_or_insert_with(|| excluded_finding(&entry.path));
                 continue;
@@ -494,76 +670,188 @@ where
             let orphan_lyric = in_selection
                 && is_lyric(entry.name())
                 && self.enabled(OrphanLyrics)
-                && node.findings.is_empty()
+                && state.node.findings.is_empty()
                 && !lyrics::has_owner(entry.name(), &audio_stems);
             // Ancestor observations contribute album evidence without cleanup
             // category matches or live queue wait entries.
             self.context_file = !in_selection;
-            let file = match audio_links.remove(entry.path.as_str()) {
-                Some(probe) => Ok(self.file_from_link_probe(entry, artifact, probe)),
-                None => self.file(directory, entry, layout, orphan_lyric, hold, artifact),
+            let file = if self.saved_paths.contains(&entry.path) {
+                if self.context_remaining.is_some() {
+                    Ok(FileOutcome::failed(
+                        entry,
+                        "Saved cleanup read requires verification".into(),
+                    ))
+                } else {
+                    Ok(FileOutcome::queued(entry))
+                }
+            } else {
+                match audio_links.remove(entry.path.as_str()) {
+                    Some(probe) => {
+                        state.audio_links.push(entry.clone());
+                        Ok(self.file_from_link_probe(entry, artifact, probe))
+                    }
+                    None => self.file(directory, entry, layout, orphan_lyric, hold, artifact),
+                }
             };
             self.context_file = false;
-            let file = file?;
-            evidence = evidence.max(file.evidence);
-            coverage.album_material |= file.evidence != AlbumEvidence::None;
-            coverage.music |= file.music;
-            coverage.busy |= file.busy;
-            if coverage.gap.is_none() {
-                coverage.gap = file.gap;
-            }
-            if file.busy && !hold && !self.retrying {
-                deferred_files.push(Retry::File {
-                    observed: entry.clone(),
-                    parent_stamp: observed.stamp.clone(),
-                    layout,
-                    orphan_lyric,
-                    artifact,
-                });
+            let outcome = file?;
+            if self.context_remaining.is_none() && pending::should_wait(&outcome) {
+                if outcome.busy {
+                    self.note_busy(&entry.path);
+                }
+                self.pending.reports.send((
+                    PendingFile {
+                        observed: entry.clone(),
+                        parent: state.observed.clone(),
+                        layout,
+                        orphan_lyric,
+                        inspect_album: hold,
+                        artifact,
+                    },
+                    outcome,
+                ))?;
+                state.waiting += 1;
             } else {
-                node.children.push(file.node);
+                state.add_file(outcome);
             }
         }
 
+        self.verify_listing(directory, &mut state)?;
+        if state.waiting != 0 {
+            if !hold {
+                for child in std::mem::take(&mut state.node.children) {
+                    self.deliver(child)?;
+                }
+                // These leaf findings depend on this listing, not on another
+                // leaf's contents. Keep their proofs for automatic ancestors.
+                self.publish_files(directory, &mut state)?;
+            }
+            state.waited = true;
+            self.pending
+                .directories
+                .insert(state.observed.path.clone(), state);
+            return Ok(DirectoryResult {
+                waiting: true,
+                ..DirectoryResult::default()
+            });
+        }
+        self.finish_directory(directory, state)
+    }
+
+    fn verify_listing(
+        &self,
+        directory: &PinnedDirectory,
+        state: &mut DirectoryState,
+    ) -> Result<()> {
+        let observed = &state.observed;
         if let Err(error) = self.bound_directory(&observed.path).and_then(|current| {
             ensure!(
                 current.ancestors == directory.ancestors,
-                "directory binding changed"
+                changed(&observed.path)
             );
-            verify_directory(&current, &observed, &listing.names, || {
+            verify_directory(&current, observed, &state.names, || {
                 self.check_listing_entry(&observed.path)
             })
         }) {
-            // Cancellation may have interrupted the verification itself.
             (self.check_cancelled)()?;
             if error.is::<ancestors::ContextLimit>() {
                 return Err(error);
             }
             let issue = diagnostic(IncompleteCoverage, &observed.path, error_message(&error));
-            coverage.gap = Some(issue.clone());
-            node.findings.push(issue);
-            node.invalidate();
-        } else if !hold {
-            self.retries.extend(deferred_files);
-            for child in &mut node.children[prior_children..] {
-                (self.check_cancelled)()?;
-                let path = &child.member.entry.path;
-                if !child.categories.is_empty()
-                    && let Some(expected) = child.member.stamp.as_ref()
-                    && !tree::stat_child(directory, basename(path))
-                        .is_ok_and(|stat| stamp(&stat) == exact_stamp(expected))
-                {
-                    child.findings.push(diagnostic(
-                        ReadError,
-                        path,
-                        "File changed before the result was recorded",
-                    ));
-                    child.invalidate();
-                    child.status = ScanIssue;
-                }
+            state.coverage.gap = Some(issue.clone());
+            state.node.findings.push(issue);
+            state.node.invalidate();
+            state.files.clear();
+        }
+        Ok(())
+    }
+
+    fn publish_files(
+        &mut self,
+        directory: &PinnedDirectory,
+        state: &mut DirectoryState,
+    ) -> Result<()> {
+        for mut child in std::mem::take(&mut state.files) {
+            (self.check_cancelled)()?;
+            let path = &child.member.entry.path;
+            if state.node.member.stamp.is_none() && child.status != ScanIssue {
+                continue;
+            }
+            if child.categories.contains(&OrphanLyrics)
+                && (!state.node.findings.is_empty()
+                    || self.alias_owns_lyric(directory, state, basename(path))?)
+            {
+                child
+                    .categories
+                    .retain(|category| *category != OrphanLyrics);
+            }
+            if !child.categories.is_empty()
+                && let Some(expected) = child.member.stamp.as_ref()
+                && !tree::stat_child(directory, basename(path))
+                    .is_ok_and(|stat| stamp(&stat) == exact_stamp(expected))
+            {
+                child.findings.push(diagnostic(
+                    ReadError,
+                    path,
+                    "File changed before the result was recorded",
+                ));
+                child.invalidate();
+                child.status = ScanIssue;
+                state
+                    .coverage
+                    .gap
+                    .get_or_insert_with(|| child.findings[0].clone());
+            }
+            state.dependencies.extend(self.automatic_removal(&child));
+            self.deliver(child)?;
+        }
+        Ok(())
+    }
+
+    fn alias_owns_lyric(
+        &self,
+        directory: &PinnedDirectory,
+        state: &DirectoryState,
+        lyric: &str,
+    ) -> Result<bool> {
+        if !state.waited {
+            return Ok(false);
+        }
+        let mut stems = HashSet::new();
+        for entry in &state.audio_links {
+            if self.probe_link(directory, entry)?.may_own_lyrics() {
+                stems.insert(stem_key(stem(entry.name())));
             }
         }
+        Ok(lyrics::has_owner(lyric, &stems))
+    }
 
+    fn finish_directory(
+        &mut self,
+        directory: &PinnedDirectory,
+        mut state: DirectoryState,
+    ) -> Result<DirectoryResult> {
+        if state.hold {
+            state.node.children.append(&mut state.files);
+        } else {
+            self.publish_files(directory, &mut state)?;
+        }
+        let DirectoryState {
+            observed,
+            mut node,
+            mut coverage,
+            evidence,
+            dependencies,
+            retain,
+            artifact,
+            defer_empty,
+            album_possible,
+            inherited,
+            hold,
+            children_count,
+            waited,
+            ..
+        } = state;
         coverage.empty &= coverage.gap.is_none();
         let album = album_possible
             && !coverage.music
@@ -571,29 +859,19 @@ where
                 || !node.findings.is_empty()
                 || coverage.gap.is_some());
 
-        if !retain && hold && coverage.busy && !self.retrying && node.member.stamp.is_some() {
-            self.retries.push(Retry::Directory {
-                observed,
-                layout,
-                artifact,
-            });
-            return Ok(DirectoryResult {
-                coverage,
-                node: None,
-            });
-        }
-
         if hold
             && !retain
             && node.member.stamp.is_some()
-            && let Err(error) = self.verify_members(directory, &node).and_then(|()| {
-                let current = self.bound_directory(&observed.path)?;
-                ensure!(
-                    current.ancestors == directory.ancestors,
-                    changed(&observed.path)
-                );
-                observed.verify_open(&current)
-            })
+            && let Err(error) = self
+                .verify_members(directory, &node, waited)
+                .and_then(|()| {
+                    let current = self.bound_directory(&observed.path)?;
+                    ensure!(
+                        current.ancestors == directory.ancestors,
+                        changed(&observed.path)
+                    );
+                    observed.verify_directory(&current)
+                })
         {
             (self.check_cancelled)()?;
             let issue = diagnostic(IncompleteCoverage, &observed.path, error_message(&error));
@@ -618,12 +896,6 @@ where
             // audio file or a direct album marker.
             if hold || node.member.stamp.is_none() {
                 node.suppress_descendants = true;
-            } else {
-                for child in &mut node.children[prior_children..] {
-                    child
-                        .categories
-                        .retain(|category| *category != OrphanLyrics);
-                }
             }
         } else if coverage.empty && self.enabled(EmptyDirectory) {
             node.categories.push(EmptyDirectory);
@@ -634,6 +906,7 @@ where
                 return Ok(DirectoryResult {
                     coverage,
                     node: Some(node),
+                    waiting: false,
                 });
             }
         } else if !hold
@@ -641,21 +914,14 @@ where
             && self.input.options.auto_clean.contains(&EmptyDirectory)
             && coverage.gap.is_none()
             && node.member.entry.selectable
+            && !dependencies.is_empty()
+            && dependencies.len() == children_count
+            && let Some(encoded) = &mut node.member.stamp
+            && let Some(mut proof) = ScanProof::decode(encoded)
         {
-            dependencies.extend(
-                node.children[prior_children..]
-                    .iter()
-                    .filter_map(|child| self.automatic_removal(child)),
-            );
-            if !dependencies.is_empty()
-                && dependencies.len() == listing.children.len()
-                && let Some(encoded) = &mut node.member.stamp
-                && let Some(mut proof) = ScanProof::decode(encoded)
-            {
-                proof.dependencies = dependencies;
-                *encoded = proof.encode();
-                node.categories.push(EmptyDirectory);
-            }
+            proof.dependencies = dependencies;
+            *encoded = proof.encode();
+            node.categories.push(EmptyDirectory);
         }
 
         coverage.automatic_removal = self.automatic_removal(&node);
@@ -664,12 +930,14 @@ where
             Ok(DirectoryResult {
                 coverage,
                 node: Some(node),
+                waiting: false,
             })
         } else {
             self.deliver(node)?;
             Ok(DirectoryResult {
                 coverage,
                 node: None,
+                waiting: false,
             })
         }
     }
@@ -693,12 +961,14 @@ where
             Ok(DirectoryResult {
                 coverage,
                 node: Some(node),
+                waiting: false,
             })
         } else {
             self.deliver(node)?;
             Ok(DirectoryResult {
                 coverage,
                 node: None,
+                waiting: false,
             })
         }
     }
@@ -760,7 +1030,12 @@ where
         node.findings.extend(findings);
     }
 
-    fn verify_members(&self, directory: &PinnedDirectory, node: &Node) -> Result<()> {
+    fn verify_members(
+        &self,
+        directory: &PinnedDirectory,
+        node: &Node,
+        recheck_links: bool,
+    ) -> Result<()> {
         for child in &node.children {
             (self.check_cancelled)()?;
             let Some(expected) = child.member.stamp.as_deref() else {
@@ -771,13 +1046,25 @@ where
             if stamp(&tree::stat_child(directory, name)?) != exact_stamp(expected) {
                 return Err(changed(path));
             }
+            if recheck_links && let Some(link) = &child.member.entry.link {
+                let current = super::recovery::observe_link(&self.input.root, path, link.managed)?;
+                ensure!(
+                    current.matches(directory, exact_stamp(expected))
+                        && current.link == *link
+                        && current.target.finding()
+                            == ScanProof::decode(expected).and_then(|proof| proof.link_finding)
+                        && child.link_can_own_lyrics
+                            == files::target_can_own_lyrics(current.target),
+                    changed(path)
+                );
+            }
             if child.member.entry.kind == CleanupEntryKind::Directory {
                 let child_dir = directory.open_child(name.as_ref())?;
                 ensure!(
                     stamp(&fs::fstat(&child_dir)?) == exact_stamp(expected),
                     changed(path)
                 );
-                self.verify_members(&child_dir, child)?;
+                self.verify_members(&child_dir, child, recheck_links)?;
                 ensure!(
                     stamp(&fs::fstat(&child_dir)?) == exact_stamp(expected),
                     changed(path)
@@ -803,76 +1090,6 @@ where
         }
         if !node.categories.is_empty() || node.status == ScanIssue {
             self.send(node.record(Vec::new()))?;
-        }
-        Ok(())
-    }
-
-    fn retry(&mut self) -> Result<()> {
-        self.retrying = true;
-        for retry in std::mem::take(&mut self.retries) {
-            (self.check_cancelled)()?;
-            match retry {
-                Retry::Directory {
-                    observed,
-                    layout,
-                    artifact,
-                } => {
-                    let opened = self.bound_directory(&observed.path).and_then(|directory| {
-                        observed.verify_open(&directory)?;
-                        Ok(directory)
-                    });
-                    match opened {
-                        Ok(directory) => {
-                            self.directory(&directory, observed, layout, false, artifact, false)?;
-                        }
-                        Err(error) => {
-                            self.unreadable(&observed, error, false)?;
-                        }
-                    }
-                }
-                Retry::File {
-                    observed,
-                    parent_stamp,
-                    layout,
-                    orphan_lyric,
-                    artifact,
-                } => {
-                    let parent = parent_path(&observed.path);
-                    let result = self.bound_directory(parent).and_then(|directory| {
-                        ensure!(
-                            stamp(&fs::fstat(&directory)?) == parent_stamp,
-                            changed(parent)
-                        );
-                        observed.verify_named(&directory)?;
-                        Ok(directory)
-                    });
-                    match result {
-                        Ok(directory) => {
-                            let outcome = self.file(
-                                &directory,
-                                &observed,
-                                layout,
-                                orphan_lyric,
-                                false,
-                                artifact,
-                            )?;
-                            let bound = self.bound_directory(parent).is_ok_and(|current| {
-                                current.ancestors == directory.ancestors
-                                    && fs::fstat(&current)
-                                        .is_ok_and(|stat| stamp(&stat) == parent_stamp)
-                            });
-                            if bound {
-                                self.deliver(outcome.node)?;
-                            } else {
-                                self.unreadable(&observed, changed(parent), false)?;
-                            }
-                        }
-                        Err(error) => {
-                            self.unreadable(&observed, error, false)?;
-                        }
-                    }
-                }
-            }
         }
         Ok(())
     }

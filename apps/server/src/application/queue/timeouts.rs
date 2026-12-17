@@ -250,6 +250,17 @@ mod tests {
         store
             .defer_busy(&job.id, path, 1_000, Some(now_millis()? - 1))
             .await?;
+        let fixture = sqlx::SqlitePool::connect(&database).await?;
+        sqlx::query(
+            "UPDATE task_file_work SET wait_started_at = $3
+             WHERE job_id = $1 AND path = $2 AND stage = 'execute'",
+        )
+        .bind(&job.id)
+        .bind(path)
+        .bind(now_millis()? - 1_800_000)
+        .execute(&fixture)
+        .await?;
+        fixture.close().await;
         drop(store);
         let store = Store::connect(&database).await?;
         let app = Application::start(root, store.clone(), Providers::new()?);

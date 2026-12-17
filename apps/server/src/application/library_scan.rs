@@ -1,24 +1,19 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::Path,
     sync::Arc,
-    time::Duration,
 };
 
 use anyhow::{Context, Result};
 use futures_util::FutureExt;
-use tokio::{
-    sync::mpsc,
-    task::spawn_blocking,
-    time::{Instant, sleep_until},
-};
+use tokio::{sync::mpsc, task::spawn_blocking};
 
 use super::{
     Application,
     diagnostics::error_message,
-    queue::{check_cancelled, interruptible},
+    queue::{check_cancelled, interruptible, is_retryable_file_read},
     root_key,
-    telemetry::{Stage, Telemetry, Track},
+    telemetry::{Stage, Track},
 };
 use crate::{
     domain::{
@@ -42,9 +37,13 @@ use crate::{
     },
 };
 
+pub(super) mod scheduler;
+
+use scheduler::{ReadSchedule, ReadWork};
+
 const PAGE_SIZE: u32 = 128;
-const RECHECK_ATTEMPTS: usize = 3;
-const READ_POLL: Duration = Duration::from_millis(250);
+const READ_STAGE: &str = "library_scan";
+const DIRECT_SCAN_ATTEMPTS: usize = 3;
 
 fn stale_managed_link(root: &Path, row: &ManagedLink) -> Result<bool> {
     let Some(receipt) = row.proven_receipt() else {
@@ -77,128 +76,6 @@ pub(super) fn add_lyrics_diagnostics(item: &mut JobItem, errors: Vec<FileError>)
                 file_errors.push(error);
             }
         }
-    }
-}
-
-pub(super) enum ReadWork<E, T> {
-    New(E),
-    Retry(Instant, T),
-}
-
-/// Park external waits outside the active read loop. Only retry state is
-/// retained, so a locked file never holds a reader, reservation, or writer.
-pub(super) struct ReadWaits<'a, T> {
-    retries: BTreeMap<(Instant, u64), (Instant, T)>,
-    sequence: u64,
-    input_open: bool,
-    timeout: Duration,
-    telemetry: &'a Telemetry,
-    job_id: &'a str,
-    discovered: i64,
-    processed: i64,
-    known_total: Option<i64>,
-}
-
-impl<'a, T> ReadWaits<'a, T> {
-    pub(super) fn new(
-        timeout: Duration,
-        telemetry: &'a Telemetry,
-        job_id: &'a str,
-        known_total: Option<i64>,
-    ) -> Self {
-        if known_total.is_some() {
-            telemetry.set_progress(job_id, JobPhase::Executing, Some(0), known_total);
-        }
-        Self {
-            retries: BTreeMap::new(),
-            sequence: 0,
-            input_open: true,
-            timeout,
-            telemetry,
-            job_id,
-            discovered: 0,
-            processed: 0,
-            known_total,
-        }
-    }
-
-    pub(super) fn discovered(&mut self) {
-        self.discovered += 1;
-        if self.known_total.is_none() {
-            self.telemetry.advance_progress(self.job_id, 1);
-        }
-    }
-
-    pub(super) fn processed(&mut self) {
-        self.processed += 1;
-        if !self.input_open || self.known_total.is_some() {
-            self.telemetry.advance_progress(self.job_id, 1);
-        }
-    }
-
-    pub(super) async fn park(
-        &mut self,
-        track: &Track,
-        since: Option<Instant>,
-        input: T,
-    ) -> Result<bool> {
-        let now = Instant::now();
-        let since = match since {
-            Some(since) => since,
-            None => {
-                track.begin_file_wait().await?;
-                now
-            }
-        };
-        let remaining = self.timeout.saturating_sub(now.duration_since(since));
-        let delay = if self.timeout.is_zero() {
-            READ_POLL
-        } else if remaining.is_zero() {
-            return Ok(false);
-        } else {
-            remaining.min(READ_POLL)
-        };
-        self.sequence += 1;
-        self.retries
-            .insert((now + delay, self.sequence), (since, input));
-        Ok(true)
-    }
-
-    pub(super) async fn next<E>(
-        &mut self,
-        incoming: &mut mpsc::Receiver<E>,
-    ) -> Result<Option<ReadWork<E, T>>> {
-        while self.input_open || !self.retries.is_empty() {
-            let due = self.retries.first_key_value().map(|((at, _), _)| *at);
-            // With the discovery stream drained, only a due retry can
-            // resume this reader. An open stream can still supply new work.
-            let paused = !self.input_open && due.is_some_and(|at| at > Instant::now());
-            let _pause = paused.then(|| self.telemetry.pause_progress(self.job_id));
-            tokio::select! {
-                entry = interruptible(incoming.recv()), if self.input_open => {
-                    match entry? {
-                        Some(entry) => return Ok(Some(ReadWork::New(entry))),
-                        None => {
-                            self.input_open = false;
-                            if self.known_total.is_none() {
-                                self.telemetry.set_progress(
-                                    self.job_id,
-                                    JobPhase::Executing,
-                                    Some(self.processed),
-                                    Some(self.discovered),
-                                );
-                            }
-                        }
-                    }
-                }
-                retry = interruptible(async { sleep_until(due.expect("has pending read")).await }), if due.is_some() => {
-                    retry?;
-                    let (_, (since, input)) = self.retries.pop_first().expect("has pending read");
-                    return Ok(Some(ReadWork::Retry(since, input)));
-                }
-            }
-        }
-        Ok(None)
     }
 }
 
@@ -255,10 +132,11 @@ enum ProbedRead {
 
 enum FileProgress {
     Done,
+    Busy,
     Held,
     Moved(String),
-    ExternalBusy,
-    Retry(Option<anyhow::Error>),
+    Waiting(i64),
+    Unverified(anyhow::Error),
 }
 
 #[derive(Debug)]
@@ -371,7 +249,8 @@ impl Application {
 
         self.revalidate_managed_links(key, &path, &|_| false, true)
             .await?;
-        for _ in 0..RECHECK_ATTEMPTS {
+        // The direct refresh runs synchronously outside a queued job.
+        for _ in 0..DIRECT_SCAN_ATTEMPTS {
             let expected = self.store.inventory_path(key, &path).await?;
             let reader = root.clone();
             let selected = path.clone();
@@ -659,18 +538,14 @@ impl Scan<'_> {
             blocked: self.exclusions.iter().cloned().collect(),
             ..Coverage::default()
         };
-        let mut held = BTreeSet::new();
-        let mut waits = ReadWaits::new(
-            self.app.queue.file_busy_timeout,
-            &self.app.telemetry,
-            &self.job.id,
-            None,
-        );
-        while let Some(work) = waits.next(&mut rx).await? {
+        let mut held = BTreeMap::new();
+        let saved = self.app.file_waits(self.job, READ_STAGE).await?;
+        let mut schedule = ReadSchedule::new(saved, &self.app.telemetry, &self.job.id, None);
+        while let Some(work) = schedule.next(&mut rx).await? {
             let event = match work {
-                ReadWork::New(event) => event,
-                ReadWork::Retry(since, path) => {
-                    self.reconcile_file(path, &mut held, true, &mut waits, Some(since))
+                ReadWork::Discovered(event) => event,
+                ReadWork::Ready { path, restored, .. } => {
+                    self.resume_file(path, &mut held, true, &mut schedule, restored)
                         .boxed()
                         .await?;
                     continue;
@@ -679,10 +554,16 @@ impl Scan<'_> {
             match event {
                 ScanEvent::Audio(path) => {
                     if coverage.observed.insert(path.clone()) {
-                        waits.discovered();
-                        self.reconcile_file(path, &mut held, true, &mut waits, None)
-                            .boxed()
-                            .await?;
+                        schedule.discovered();
+                        let track = self.app.telemetry.track(&self.job.id, &path);
+                        track.start().await?;
+                        if schedule.restore(&path, ()).is_none() {
+                            track.begin_file_wait().await?;
+                        } else {
+                            self.reconcile_file(path, &mut held, true, &mut schedule, false)
+                                .boxed()
+                                .await?;
+                        }
                     }
                 }
                 ScanEvent::Covered(path, stamp) => {
@@ -701,10 +582,11 @@ impl Scan<'_> {
                         self.put_read_problem(
                             &error.path,
                             "discovery_failed",
-                            Some(FileError {
+                            FileError {
                                 stage: FileErrorStage::Discover,
                                 message: error.detail,
-                            }),
+                            },
+                            false,
                         )
                         .boxed()
                         .await?;
@@ -715,13 +597,13 @@ impl Scan<'_> {
         walker.await.context("joining library directory walk")?;
         // Only replacements were held, so unrelated files could stream. Any
         // remaining paths need a fresh read before the absence sweep.
-        while let Some(path) = held.pop_first() {
-            self.reconcile_file(path, &mut held, false, &mut waits, None)
+        while let Some((path, deferred)) = held.pop_first() {
+            self.reconcile_file(path, &mut held, false, &mut schedule, deferred)
                 .boxed()
                 .await?;
         }
-        while let Some(ReadWork::Retry(since, path)) = waits.next(&mut rx).await? {
-            self.reconcile_file(path, &mut held, false, &mut waits, Some(since))
+        while let Some(ReadWork::Ready { path, restored, .. }) = schedule.next(&mut rx).await? {
+            self.resume_file(path, &mut held, false, &mut schedule, restored)
                 .boxed()
                 .await?;
         }
@@ -745,54 +627,131 @@ impl Scan<'_> {
         Ok(())
     }
 
+    async fn resume_file(
+        &self,
+        path: String,
+        held: &mut BTreeMap<String, bool>,
+        defer_replacement: bool,
+        schedule: &mut ReadSchedule<'_, ()>,
+        restored: bool,
+    ) -> Result<()> {
+        let track = self.app.telemetry.track(&self.job.id, &path);
+        if restored
+            && let Some(failure) = self
+                .app
+                .file_retry_failure(self.job, READ_STAGE, &path)
+                .await?
+        {
+            let stage = match failure.kind {
+                task_engine::FailureKind::Retry(task_engine::RetryClass::FileChanged) => {
+                    FileErrorStage::Verify
+                }
+                _ => FileErrorStage::Read,
+            };
+            self.put_read_problem(
+                &path,
+                "read_failed",
+                FileError {
+                    stage,
+                    message: failure.detail,
+                },
+                true,
+            )
+            .boxed()
+            .await?;
+            track.finish().await?;
+            schedule.processed();
+            return Ok(());
+        }
+        self.reconcile_file(path, held, defer_replacement, schedule, true)
+            .boxed()
+            .await
+    }
+
     async fn reconcile_file(
         &self,
         mut path: String,
-        held: &mut BTreeSet<String>,
+        held: &mut BTreeMap<String, bool>,
         defer_replacement: bool,
-        waits: &mut ReadWaits<'_, String>,
-        mut since: Option<Instant>,
+        schedule: &mut ReadSchedule<'_, ()>,
+        mut deferred: bool,
     ) -> Result<()> {
         loop {
             let track = self.app.telemetry.track(&self.job.id, &path);
-            if since.is_none() {
-                track.start().await?;
-            }
-            match self
-                .file(&path, defer_replacement, &track, &mut since)
-                .boxed()
-                .await?
-            {
-                FileProgress::ExternalBusy => {
-                    if !waits.park(&track, since, path.clone()).await? {
+            match self.file(&path, defer_replacement, &track).boxed().await? {
+                FileProgress::Waiting(at) => {
+                    track.begin_file_wait().await?;
+                    schedule.defer(path, at, ());
+                    return Ok(());
+                }
+                FileProgress::Unverified(error) => {
+                    let busy = error.is::<ScanReadBusy>();
+                    let at = if busy {
+                        track.begin_file_wait().await?;
+                        self.app.file_read_busy(self.job, READ_STAGE, &path).await?
+                    } else if is_retryable_file_read(&error) {
+                        self.app
+                            .file_retry(self.job, READ_STAGE, &path, &error)
+                            .await?
+                    } else {
+                        None
+                    };
+                    if let Some(at) = at {
+                        if !busy {
+                            track.begin_file_wait().await?;
+                        }
+                        schedule.defer(path, at, ());
+                        return Ok(());
+                    }
+                    if busy {
                         let expected = self.app.store.inventory_path(self.key, &path).await?;
                         let file_id = self.app.retryable_read_id(&path, expected.as_ref()).await?;
-                        self.put_skipped_read(&path, "file_busy_timeout", file_id.as_deref())
-                            .await?;
-                        track.finish().await?;
-                        waits.processed();
+                        self.put_skipped_read(
+                            &path,
+                            "file_busy_timeout",
+                            file_id.as_deref(),
+                            deferred,
+                        )
+                        .await?;
+                    } else {
+                        self.put_read_problem(
+                            &path,
+                            "read_failed",
+                            FileError {
+                                stage: FileErrorStage::Verify,
+                                message: error_message(&error),
+                            },
+                            deferred,
+                        )
+                        .boxed()
+                        .await?;
                     }
-                    return Ok(());
                 }
                 FileProgress::Held => {
-                    if since.is_some() {
+                    if deferred {
                         track.end_file_wait().await?;
                     }
-                    held.insert(path);
+                    held.insert(path, deferred);
                     return Ok(());
                 }
-                FileProgress::Moved(source) if held.remove(&source) => {
-                    track.finish().await?;
-                    waits.processed();
-                    path = source;
-                    since = None;
+                FileProgress::Busy => {
+                    self.put_skipped_read(&path, "file_busy", None, deferred)
+                        .await?
                 }
-                _ => {
-                    track.finish().await?;
-                    waits.processed();
-                    return Ok(());
+                FileProgress::Moved(source) => {
+                    if let Some(was_deferred) = held.remove(&source) {
+                        track.finish().await?;
+                        schedule.processed();
+                        path = source;
+                        deferred = was_deferred;
+                        continue;
+                    }
                 }
+                FileProgress::Done => {}
             }
+            track.finish().await?;
+            schedule.processed();
+            return Ok(());
         }
     }
 
@@ -801,97 +760,81 @@ impl Scan<'_> {
         path: &str,
         defer_replacement: bool,
         track: &Track,
-        since: &mut Option<Instant>,
     ) -> Result<FileProgress> {
         let _slot = self.app.queue.active_slot().await?;
-        let mut last_verification_error = None;
-        for _ in 0..RECHECK_ATTEMPTS {
-            check_cancelled()?;
-            let (expected, cached) = self.app.store.inventory_read(self.key, path).await?;
-            if self
+        check_cancelled()?;
+        let (expected, cached) = self.app.store.inventory_read(self.key, path).await?;
+        if self
+            .app
+            .store
+            .inventory_path_pending(self.key, path)
+            .await?
+        {
+            return Ok(FileProgress::Busy);
+        }
+        let old_identity = expected
+            .as_ref()
+            .filter(|old| defer_replacement && !old.identity.ends_with(":-"))
+            .map(|old| old.identity.clone());
+        let root = self.root.clone();
+        let selected = path.to_owned();
+        let probed = interruptible(track.stage(
+            Stage::Read,
+            spawn_blocking(move || {
+                probe_read(&root, &selected, old_identity.as_deref(), cached.as_ref())
+            }),
+        ))
+        .await??;
+        let read = match probed {
+            ProbedRead::Read(read) => read,
+            ProbedRead::Replacement(stamp) => {
+                // An incoming move can claim an occupied destination.
+                // Hold an ordinary replacement so later paths can claim the old identity.
+                if self
+                    .app
+                    .scan_move_from(
+                        self.key,
+                        &self.root,
+                        path,
+                        expected.as_ref(),
+                        &stamp,
+                        self.ignores.as_ref(),
+                    )
+                    .boxed()
+                    .await?
+                    .is_none()
+                {
+                    return Ok(FileProgress::Held);
+                }
+                let root = self.root.clone();
+                let selected = path.to_owned();
+                interruptible(track.stage(
+                    Stage::Read,
+                    spawn_blocking(move || read_audio(&root, &selected, stamp, None)),
+                ))
+                .await??
+            }
+        };
+        let read = match read {
+            FileRead::Failed(_, error)
+                if error.is::<ReadChanged>() || error.is::<ScanReadBusy>() =>
+            {
+                return Ok(FileProgress::Unverified(error));
+            }
+            read => read,
+        };
+        if let FileRead::Failed(_, error) = &read
+            && is_retryable_file_read(error)
+            && let Some(at) = self
                 .app
-                .store
-                .inventory_path_pending(self.key, path)
+                .file_retry(self.job, READ_STAGE, path, error)
                 .await?
-            {
-                self.put_busy(path).await?;
-                return Ok(FileProgress::Done);
-            }
-            let old_identity = expected
-                .as_ref()
-                .filter(|old| defer_replacement && !old.identity.ends_with(":-"))
-                .map(|old| old.identity.clone());
-            let root = self.root.clone();
-            let selected = path.to_owned();
-            let probed = interruptible(track.stage(
-                Stage::Read,
-                spawn_blocking(move || {
-                    probe_read(&root, &selected, old_identity.as_deref(), cached.as_ref())
-                }),
-            ))
-            .await??;
-            let read = match probed {
-                ProbedRead::Read(read) => read,
-                ProbedRead::Replacement(stamp) => {
-                    // An incoming move still gets to claim an occupied destination.
-                    // For a plain replacement, keep the old identity available
-                    // to later paths and leave the occupant's tags unread for now.
-                    if self
-                        .app
-                        .scan_move_from(
-                            self.key,
-                            &self.root,
-                            path,
-                            expected.as_ref(),
-                            &stamp,
-                            self.ignores.as_ref(),
-                        )
-                        .boxed()
-                        .await?
-                        .is_none()
-                    {
-                        return Ok(FileProgress::Held);
-                    }
-                    let root = self.root.clone();
-                    let selected = path.to_owned();
-                    interruptible(track.stage(
-                        Stage::Read,
-                        spawn_blocking(move || read_audio(&root, &selected, stamp, None)),
-                    ))
-                    .await??
-                }
-            };
-            match self
-                .publish_read(path, expected, read, defer_replacement)
-                .boxed()
-                .await?
-            {
-                FileProgress::Retry(error) => {
-                    if error.is_none() && since.take().is_some() {
-                        track.end_file_wait().await?;
-                    }
-                    last_verification_error = error;
-                    continue;
-                }
-                result => return Ok(result),
-            }
+        {
+            return Ok(FileProgress::Waiting(at));
         }
-        match last_verification_error {
-            Some(error) => {
-                self.put_read_problem(
-                    path,
-                    "read_failed",
-                    Some(FileError {
-                        stage: FileErrorStage::Verify,
-                        message: error_message(&error),
-                    }),
-                )
-                .boxed()
-                .await?;
-            }
-            _ => self.put_busy(path).await?,
-        }
-        Ok(FileProgress::Done)
+        self.publish_read(path, expected, read, defer_replacement)
+            .boxed()
+            .await
     }
 
     async fn publish_read(
@@ -901,10 +844,6 @@ impl Scan<'_> {
         read: FileRead,
         defer_replacement: bool,
     ) -> Result<FileProgress> {
-        if matches!(&read, FileRead::Failed(_, error) if error.is::<ScanReadBusy>() || error.is::<ReadChanged>())
-        {
-            return Ok(FileProgress::ExternalBusy);
-        }
         // An application move or atomic tag exchange holds this lock until its
         // receipt and inventory update have committed. Compare-and-swap also
         // rules out another observation that committed during our media read.
@@ -915,8 +854,7 @@ impl Scan<'_> {
             .inventory_path_pending(self.key, path)
             .await?
         {
-            self.put_busy(path).await?;
-            return Ok(FileProgress::Done);
+            return Ok(FileProgress::Busy);
         }
         let root = self.root.clone();
         let selected = path.to_owned();
@@ -941,8 +879,7 @@ impl Scan<'_> {
                         .inventory_path_pending(self.key, &found.source)
                         .await?
                 {
-                    self.put_busy(path).await?;
-                    return Ok(FileProgress::Done);
+                    return Ok(FileProgress::Busy);
                 }
                 let verified = interruptible(spawn_blocking(move || {
                     verify_audio(&root, &selected, &stamp, observed, movement)
@@ -950,7 +887,7 @@ impl Scan<'_> {
                 .await??;
                 let (observed, movement) = match verified {
                     Ok(verified) => verified,
-                    Err(error) => return Ok(retry_read(error)),
+                    Err(error) => return Ok(FileProgress::Unverified(error)),
                 };
                 let (change, item) = scan_result(path, observed, *media, movement);
                 (change, item, None)
@@ -970,7 +907,7 @@ impl Scan<'_> {
                 }))
                 .await??;
                 if let Err(error) = verified {
-                    return Ok(retry_read(error));
+                    return Ok(FileProgress::Unverified(error));
                 }
                 let detail = error_message(&error);
                 (
@@ -1010,7 +947,10 @@ impl Scan<'_> {
             tracing::warn!(job = %self.job.id, ?path, stage = "read", %detail, "could not read scan audio");
         }
         Ok(match (outcome, observation.change) {
-            (Publish::Stale, _) => FileProgress::Retry(None),
+            (Publish::Stale, _) => FileProgress::Unverified(
+                anyhow::Error::new(ReadChanged)
+                    .context("inventory changed before scan publication"),
+            ),
             (_, ObservationChange::Move { source, .. }) => FileProgress::Moved(source),
             _ => FileProgress::Done,
         })
@@ -1020,7 +960,8 @@ impl Scan<'_> {
         &self,
         path: &str,
         reason: &str,
-        error: Option<FileError>,
+        error: FileError,
+        deferred: bool,
     ) -> Result<()> {
         let _mutation = interruptible(self.app.mutation.lock()).await?;
         if self
@@ -1029,37 +970,38 @@ impl Scan<'_> {
             .inventory_path_pending(self.key, path)
             .await?
         {
-            return self.put_busy(path).await;
+            return self
+                .put_skipped_read(path, "file_busy", None, deferred)
+                .await;
         }
-        let mut item = JobItem::failed(path.to_owned(), reason);
-        if let Some(error) = &error {
-            item = item.with_file_error(error.stage, error.message.clone());
-        }
-        for _ in 0..RECHECK_ATTEMPTS {
-            let expected = self.app.store.inventory_path(self.key, path).await?;
-            let observation = InventoryObservation {
-                path: path.to_owned(),
-                expected,
-                change: ObservationChange::Unreadable { identity: None },
-            };
-            check_cancelled()?;
-            let result = self
-                .app
+        let item = JobItem::failed(path.to_owned(), reason)
+            .with_file_error(error.stage, error.message.clone());
+        let expected = self.app.store.inventory_path(self.key, path).await?;
+        let observation = InventoryObservation {
+            path: path.to_owned(),
+            expected,
+            change: ObservationChange::Unreadable { identity: None },
+        };
+        check_cancelled()?;
+        let result = self
+            .app
+            .store
+            .record_scan_observation(self.key, &self.job.id, &observation, &item)
+            .await?;
+        if result == Publish::Stale {
+            // The diagnostic needs no claim about the current inventory identity.
+            self.app
                 .store
-                .record_scan_observation(self.key, &self.job.id, &observation, &item)
+                .put_file_item(&self.job.id, None, &item)
                 .await?;
-            if result != Publish::Stale {
-                if let Some(error) = &error {
-                    tracing::warn!(job = %self.job.id, ?path, stage = ?error.stage, detail = %error.message, "could not scan library path");
-                }
-                break;
+            if deferred {
+                self.app
+                    .clear_file_retry(self.job, READ_STAGE, path)
+                    .await?;
             }
         }
+        tracing::warn!(job = %self.job.id, ?path, stage = ?error.stage, detail = %error.message, "could not scan library path");
         Ok(())
-    }
-
-    async fn put_busy(&self, path: &str) -> Result<()> {
-        self.put_skipped_read(path, "file_busy", None).await
     }
 
     /// A skipped read leaves identity and first-scan eligibility intact.
@@ -1068,6 +1010,7 @@ impl Scan<'_> {
         path: &str,
         reason: &str,
         file_id: Option<&str>,
+        deferred: bool,
     ) -> Result<()> {
         check_cancelled()?;
         let mut item = base_item(path, "", ItemStatus::Skipped);
@@ -1075,7 +1018,13 @@ impl Scan<'_> {
         self.app
             .store
             .put_file_item(&self.job.id, file_id, &item)
-            .await
+            .await?;
+        if deferred {
+            self.app
+                .clear_file_retry(self.job, READ_STAGE, path)
+                .await?;
+        }
+        Ok(())
     }
 
     async fn sweep(&self, coverage: &Coverage, targeted: bool) -> Result<()> {
@@ -1144,7 +1093,7 @@ impl Scan<'_> {
             .inventory_path_pending(self.key, &path)
             .await?
         {
-            return self.put_busy(&path).await;
+            return self.put_skipped_read(&path, "file_busy", None, false).await;
         }
         let checked = interruptible(spawn_blocking(move || root.exact(&selected))).await??;
         let proof = match checked {
@@ -1221,9 +1170,10 @@ fn probe_read(
             }
             read_audio(root, path, stamp, cached)
         }
-        Ok(ScanPath::Missing(_)) => {
-            FileRead::Failed(None, anyhow::anyhow!("audio disappeared after discovery"))
-        }
+        Ok(ScanPath::Missing(_)) => FileRead::Failed(
+            None,
+            anyhow::Error::new(ReadChanged).context("audio disappeared after discovery"),
+        ),
         Ok(_) => FileRead::Failed(None, anyhow::anyhow!("expected a regular audio file")),
         Err(error) => FileRead::Failed(None, error),
     };
@@ -1239,14 +1189,6 @@ fn read_audio(
     match root.read_cached(path, &stamp, cached) {
         Ok((media, observed)) => FileRead::Read(stamp, Box::new(media), observed),
         Err(error) => FileRead::Failed(Some(stamp), error),
-    }
-}
-
-fn retry_read(error: anyhow::Error) -> FileProgress {
-    if error.is::<ReadChanged>() || error.is::<ScanReadBusy>() {
-        FileProgress::ExternalBusy
-    } else {
-        FileProgress::Retry(Some(error))
     }
 }
 
@@ -1316,49 +1258,5 @@ fn base_item(path: &str, actual_path: &str, status: ItemStatus) -> JobItem {
         links: Vec::new(),
         media: None,
         details: None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::infrastructure::storage::Store;
-
-    #[tokio::test]
-    async fn streaming_progress_pauses_only_after_discovery_drains() -> Result<()> {
-        let telemetry = Telemetry::new(Store::connect("sqlite::memory:").await?);
-        telemetry.set_progress("scan", JobPhase::Enumerating, Some(0), None);
-        let mut waits = ReadWaits::new(Duration::ZERO, &telemetry, "scan", None);
-        waits.discovered();
-        waits.discovered();
-        waits.processed();
-        let now = Instant::now();
-        waits
-            .retries
-            .insert((now + Duration::from_secs(60), 0), (now, "locked"));
-        let (send, mut receive) = mpsc::channel::<()>(1);
-
-        {
-            let next = waits.next(&mut receive);
-            tokio::pin!(next);
-            assert!(next.as_mut().now_or_never().is_none());
-            let progress = telemetry.job_progress("scan").unwrap();
-            assert_eq!(progress.phase, JobPhase::Enumerating);
-            assert_eq!((progress.completed, progress.total), (Some(2), None));
-            assert!(!progress.paused);
-        }
-
-        drop(send);
-        {
-            let next = waits.next(&mut receive);
-            tokio::pin!(next);
-            assert!(next.as_mut().now_or_never().is_none());
-            let progress = telemetry.job_progress("scan").unwrap();
-            assert_eq!(progress.phase, JobPhase::Executing);
-            assert_eq!((progress.completed, progress.total), (Some(1), Some(2)));
-            assert!(progress.paused);
-        }
-        assert!(!telemetry.job_progress("scan").unwrap().paused);
-        Ok(())
     }
 }

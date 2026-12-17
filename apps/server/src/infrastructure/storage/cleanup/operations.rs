@@ -177,6 +177,12 @@ impl Store {
                     .execute(&mut *tx)
                     .await?;
             }
+            sqlx::query(
+                "DELETE FROM task_file_work WHERE job_id = $1 AND stage = 'cleanup_discovery'",
+            )
+            .bind(job_id)
+            .execute(&mut *tx)
+            .await?;
             tx.commit().await?;
             Ok(true)
         })

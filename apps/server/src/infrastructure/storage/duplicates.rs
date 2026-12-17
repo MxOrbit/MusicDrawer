@@ -147,8 +147,8 @@ impl Store {
             ensure!(status.is_some(), "duplicate scan is not running");
             clear_job_failure!(&mut *tx, job_id);
             super::statistics::finalize_job_statistics!(&mut *tx, job_id, now);
+            delete_job_deferrals!(&mut *tx, job_id);
             if status.as_deref() == Some("cancelled") {
-                delete_job_deferrals!(&mut *tx, job_id);
                 tx.commit().await?;
                 return Ok(());
             }

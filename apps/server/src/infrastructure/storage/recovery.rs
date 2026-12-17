@@ -228,10 +228,16 @@ macro_rules! start_job_attempt {
 pub(super) use start_job_attempt;
 
 macro_rules! reset_job_progress {
-    ($conn:expr, $id:expr) => {{
+    ($conn:expr, $id:expr, $renew_retry_budget:expr) => {{
         // Inventory observations are verified and committed independently of a
         // scan's derived results. A source claim or selected file binding is
         // part of the original scope and survives a new comparison pass.
+        if $renew_retry_budget {
+            sqlx::query("DELETE FROM task_file_work WHERE job_id = $1")
+                .bind($id)
+                .execute($conn)
+                .await?;
+        }
         for statement in [
             "DELETE FROM job_items WHERE job_id = $1",
             "DELETE FROM job_file_statistics WHERE job_id = $1",
@@ -242,9 +248,13 @@ macro_rules! reset_job_progress {
             "DELETE FROM job_inventory_inputs WHERE job_id = $1 AND EXISTS (
                 SELECT 1 FROM jobs WHERE id = $1 AND selection IS NULL AND origin IS NULL
              )",
-            "DELETE FROM job_path_identities WHERE job_id = $1 AND EXISTS (
+            "DELETE FROM job_path_identities AS p WHERE job_id = $1 AND EXISTS (
                 SELECT 1 FROM jobs WHERE id = $1 AND selection IS NULL AND origin IS NULL
+             ) AND NOT EXISTS (
+                SELECT 1 FROM task_file_work w
+                WHERE w.job_id = p.job_id AND w.stage = 'duplicates_scan' AND w.path = p.path
              )",
+            "DELETE FROM inventory_scan_entries WHERE job_id = $1",
             "UPDATE jobs SET updated = 0, unchanged = 0, skipped = 0, failed = 0, missing_tags = 0
              WHERE id = $1",
             "UPDATE job_statistics SET timed_files = 0, file_ms = 0, read_ms = 0,
@@ -252,7 +262,6 @@ macro_rules! reset_job_progress {
         ] {
             sqlx::query(statement).bind($id).execute($conn).await?;
         }
-        delete_job_deferrals!($conn, $id);
     }};
 }
 pub(super) use reset_job_progress;
@@ -281,7 +290,9 @@ macro_rules! requeue_job {
                 save_work!($conn, &work, None);
             }
             if recovery == JobRecovery::Restart {
-                $crate::infrastructure::storage::recovery::reset_job_progress!($conn, $id);
+                $crate::infrastructure::storage::recovery::reset_job_progress!(
+                    $conn, $id, $reason == "user_continued"
+                );
             } else {
                 // A resumed primary cleanup uses the same targets and keeps
                 // every result certified by its saved evidence.

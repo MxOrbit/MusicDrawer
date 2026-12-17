@@ -153,7 +153,7 @@ impl Store {
                  WHERE j.status = 'running' AND s.waiting_since IS NOT NULL
                  GROUP BY s.job_id
                  UNION ALL
-                 SELECT d.job_id, d.reason, COUNT(*) FROM job_deferred_files d
+                 SELECT d.job_id, d.reason, COUNT(*) FROM task_file_work d
                  JOIN jobs j ON j.id = d.job_id
                  WHERE j.status = 'running' AND d.reason IN ('write_grace', 'reconciling')
                  GROUP BY d.job_id, d.reason",
@@ -589,7 +589,7 @@ impl Store {
             let mut work_waiting = Vec::new();
             if active {
                 let counts: Vec<(String, i64)> = sqlx::query_as(
-                    "SELECT reason, COUNT(*) FROM job_deferred_files
+                    "SELECT reason, COUNT(*) FROM task_file_work
                      WHERE job_id = $1 AND reason IN ('waiting_for_tags', 'write_grace', 'reconciling')
                      GROUP BY reason ORDER BY reason",
                 )
@@ -598,9 +598,7 @@ impl Store {
                 .await?;
                 for (reason, count) in counts {
                     let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
-                        "SELECT f.path, f.missing_fields, d.diagnostic FROM job_deferred_files f
-                         LEFT JOIN job_reconciliation_details d
-                           ON f.reason = 'reconciling' AND d.job_id = f.job_id AND d.path = f.path
+                        "SELECT f.path, f.missing_fields, f.diagnostic FROM task_file_work f
                          WHERE f.job_id = $1 AND f.reason = $2 ORDER BY f.path LIMIT $3",
                     )
                     .bind(id)

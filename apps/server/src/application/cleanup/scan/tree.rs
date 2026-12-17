@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, ensure};
 use rustix::{
     fd::AsFd,
     fs::{self, AtFlags, Dir, FileType, Stat},
@@ -14,7 +14,7 @@ use crate::{
     },
     infrastructure::{
         audio::is_music,
-        discovery::{in_scope, valid_segment},
+        discovery::{ReadChanged, in_scope, valid_segment},
         filesystem::{DirectoryId, PinnedDirectory, cleanup::stamp},
     },
 };
@@ -70,9 +70,22 @@ impl Observation {
     }
 
     pub(super) fn verify_named(&self, parent: impl AsFd) -> Result<()> {
-        let found = stat_child(parent, self.name()).with_context(|| changed(&self.path))?;
+        let found = stat_child(parent, self.name())?;
         ensure!(stamp(&found) == self.stamp, changed(&self.path));
         Ok(())
+    }
+
+    pub(super) fn verify_directory(&self, directory: &PinnedDirectory) -> Result<()> {
+        ensure!(
+            directory.ancestors.split_last().map(|(_, parents)| parents)
+                == Some(self.ancestors.as_slice()),
+            changed(&self.path)
+        );
+        self.verify_open(directory)
+    }
+
+    pub(super) fn proof(&self) -> ScanProof {
+        ScanProof::capture(&self.stat, &self.ancestors)
     }
 
     #[allow(clippy::unnecessary_cast)] // Stat field widths vary by platform.
@@ -98,13 +111,15 @@ impl Observation {
                 link: None,
                 result: None,
             },
-            stamp: Some(ScanProof::capture(&self.stat, &self.ancestors).encode()),
+            stamp: Some(self.proof().encode()),
         }
     }
 }
 
 pub(super) fn changed(path: &str) -> anyhow::Error {
-    anyhow!("Cleanup entry changed during observation at {path:?}")
+    anyhow::Error::new(ReadChanged).context(format!(
+        "Cleanup entry changed during observation at {path:?}"
+    ))
 }
 
 pub(super) fn diagnostic(
@@ -260,19 +275,42 @@ pub(super) struct Node {
     pub(super) status: CleanupStatus,
     pub(super) suppress_descendants: bool,
     pub(super) recognized: bool,
+    pub(super) link_can_own_lyrics: bool,
     pub(super) references: Vec<String>,
     pub(super) children: Vec<Self>,
 }
 
 impl Node {
     pub(super) fn new(entry: &Observation) -> Self {
+        Self::from_member(entry.as_member())
+    }
+
+    pub(super) fn unobserved(path: &str, kind: CleanupEntryKind) -> Self {
+        Self::from_member(CleanupMember {
+            entry: CleanupEntry {
+                id: entry_id(path),
+                path: path.to_owned(),
+                kind,
+                bytes: None,
+                modified_at: None,
+                selectable: false,
+                preview: None,
+                link: None,
+                result: None,
+            },
+            stamp: None,
+        })
+    }
+
+    fn from_member(member: CleanupMember) -> Self {
         Self {
-            member: entry.as_member(),
+            member,
             categories: Vec::new(),
             findings: Vec::new(),
             status: CleanupStatus::Pending,
             suppress_descendants: false,
             recognized: true,
+            link_can_own_lyrics: false,
             references: Vec::new(),
             children: Vec::new(),
         }

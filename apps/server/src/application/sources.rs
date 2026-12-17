@@ -4,7 +4,7 @@ mod plans;
 mod scheduler;
 mod windows;
 
-use std::{path::Path, thread, time::Duration};
+use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use rustix::{
@@ -474,7 +474,7 @@ impl Application {
                         if stamp.physical_identity() != input.file.identity {
                             return None;
                         }
-                        let observed = match retry_source_observation(|| scan.observe(path, &stamp)) {
+                        let observed = match scan.observe(path, &stamp) {
                             Ok(observed) => observed,
                             Err(error) if source_read_busy(&error) => return Some((input, None)),
                             Err(error) => {
@@ -559,31 +559,13 @@ pub(super) fn observe_source_file(root: &Path, path: &str) -> Result<(String, Fi
 }
 
 fn source_version(root: &Path, path: &str, observed: &FileObservation) -> Result<String> {
-    retry_source_observation(|| {
-        let (version, identity) = monitor::fingerprint(root, path)?;
-        ensure!(observed.identity == identity, ReadChanged);
-        Ok(version)
-    })
+    let (version, identity) = monitor::fingerprint(root, path)?;
+    ensure!(observed.identity == identity, ReadChanged);
+    Ok(version)
 }
 
 pub(super) fn source_read_busy(error: &anyhow::Error) -> bool {
     error.is::<ReadChanged>() || error.is::<discovery::ScanReadBusy>()
-}
-
-pub(super) fn retry_source_observation<T>(mut read: impl FnMut() -> Result<T>) -> Result<T> {
-    let mut delays = [5, 10, 20].into_iter();
-    loop {
-        match read() {
-            Err(error) if error.is::<ReadChanged>() => {
-                let Some(delay) = delays.next() else {
-                    return Err(error
-                        .context("audio or lyrics kept changing after three observation retries"));
-                };
-                thread::sleep(Duration::from_millis(delay));
-            }
-            result => return result,
-        }
-    }
 }
 
 fn discover_versions(
@@ -683,37 +665,5 @@ mod tests {
         );
         assert_eq!(run(FileScope::Source, &[])?.len(), 4);
         Ok(())
-    }
-
-    #[test]
-    fn source_observation_only_retries_observed_changes_with_a_bound() {
-        let mut attempts = 0;
-        let version = retry_source_observation(|| {
-            attempts += 1;
-            ensure!(attempts >= 3, ReadChanged);
-            Ok("current")
-        })
-        .unwrap();
-        assert_eq!((version, attempts), ("current", 3));
-
-        attempts = 0;
-        let error = retry_source_observation::<()>(|| {
-            attempts += 1;
-            Err(ReadChanged.into())
-        })
-        .unwrap_err();
-        assert_eq!(attempts, 4);
-        assert!(
-            error.is::<ReadChanged>() && error.to_string().contains("three observation retries")
-        );
-
-        attempts = 0;
-        let error = retry_source_observation::<()>(|| {
-            attempts += 1;
-            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into())
-        })
-        .unwrap_err();
-        assert_eq!(attempts, 1);
-        assert!(error.is::<std::io::Error>());
     }
 }

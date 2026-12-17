@@ -7,11 +7,14 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use futures_util::future::BoxFuture;
 use reqwest::{StatusCode, Url};
+use tokio::sync::{MutexGuard, watch};
 
-use super::{CatalogAccessError, MAX_SHORT_RETRY, Service, cache};
+use super::{
+    CatalogAccessError, HttpAdmission, MAX_SHORT_RETRY, ProviderRequestError, Service, cache,
+};
 
 #[derive(Default)]
 pub(super) struct Flights(Mutex<HashMap<blake3::Hash, Weak<Flight>>>);
@@ -23,7 +26,7 @@ impl Flights {
         limit: usize,
         service: Service<'_>,
         form: Option<&str>,
-    ) -> Arc<Flight> {
+    ) -> (Arc<Flight>, bool) {
         let provider = service.provider();
         let mut digest = blake3::Hasher::new();
         digest.update(&[provider as u8, u8::from(form.is_some())]);
@@ -43,14 +46,16 @@ impl Flights {
         let key = digest.finalize();
         let mut flights = self.0.lock().unwrap();
         if let Some(flight) = flights.get(&key).and_then(Weak::upgrade) {
+            let joined_503_retry = *flight.legacy_503.borrow();
             drop(flights);
             cache::shared_request(provider);
-            return flight;
+            return (flight, joined_503_retry);
         }
         let flight = Arc::new(Flight {
             key,
             registry: self.clone(),
             retries: AtomicUsize::new(0),
+            legacy_503: watch::Sender::new(false),
             driver: tokio::sync::Mutex::new(Driver {
                 url: url.clone(),
                 origin: url.origin(),
@@ -64,7 +69,7 @@ impl Flights {
             }),
         });
         flights.insert(key, Arc::downgrade(&flight));
-        flight
+        (flight, false)
     }
 }
 
@@ -72,7 +77,8 @@ pub(super) struct Flight {
     key: blake3::Hash,
     registry: Arc<Flights>,
     retries: AtomicUsize,
-    pub driver: tokio::sync::Mutex<Driver>,
+    legacy_503: watch::Sender<bool>,
+    driver: tokio::sync::Mutex<Driver>,
 }
 
 pub(super) struct Driver {
@@ -101,7 +107,10 @@ pub(super) enum Retry {
 pub(super) enum Completion {
     Done(Option<Vec<u8>>),
     Limited,
-    Failed(Arc<dyn std::error::Error + Send + Sync>),
+    Failed {
+        error: Arc<dyn std::error::Error + Send + Sync>,
+        request_error: Option<ProviderRequestError>,
+    },
 }
 
 impl Completion {
@@ -110,19 +119,59 @@ impl Completion {
             Self::Done(body) => Ok(body.clone()),
             Self::Limited => Err(CatalogAccessError::RateLimited)
                 .context("provider returned HTTP 429 Too Many Requests"),
-            Self::Failed(error) => Err(anyhow::Error::new(error.clone())),
+            Self::Failed {
+                error,
+                request_error,
+            } => {
+                let error = anyhow::Error::new(error.clone());
+                // The shared error's trait object hides the original anyhow downcasts.
+                Err(match request_error {
+                    Some(kind) => error.context(*kind),
+                    None => error,
+                })
+            }
         }
     }
 }
 
 impl Flight {
+    pub(super) async fn lock(
+        &self,
+        admission: &mut HttpAdmission,
+        file_retries: bool,
+    ) -> Result<MutexGuard<'_, Driver>> {
+        let driver = match self.driver.try_lock() {
+            Ok(driver) => Some(driver),
+            Err(_) if file_retries => {
+                // A Tag caller can share the first wire attempt and receive its
+                // 503 while a different caller drives the legacy short retry.
+                let mut retry = self.legacy_503.subscribe();
+                admission
+                    .wait(async {
+                        tokio::select! {
+                            _ = retry.wait_for(|failed| *failed) => None,
+                            driver = self.driver.lock() => Some(driver),
+                        }
+                    })
+                    .await
+            }
+            Err(_) => Some(admission.wait(self.driver.lock()).await),
+        };
+        driver
+            .filter(|_| !file_retries || !*self.legacy_503.borrow())
+            .ok_or_else(|| ProviderRequestError::Upstream(StatusCode::SERVICE_UNAVAILABLE).into())
+    }
+
     pub(super) fn retries(&self) -> usize {
         self.retries.load(Ordering::Relaxed)
     }
 
     pub(super) fn retry(&self, driver: &mut Driver, retry: Retry) {
-        if matches!(retry, Retry::Temporary(_)) {
+        if let Retry::Temporary(status) = retry {
             driver.retry_available = false;
+            if status == StatusCode::SERVICE_UNAVAILABLE {
+                self.legacy_503.send_replace(true);
+            }
         }
         driver.last_retry = Some(retry);
         self.retries.fetch_add(1, Ordering::Relaxed);
@@ -143,7 +192,7 @@ impl Flight {
             Retry::Cooldown(delay) if available && delay <= MAX_SHORT_RETRY => Ok(true),
             Retry::Temporary(_) if available => Ok(true),
             Retry::Temporary(StatusCode::SERVICE_UNAVAILABLE) => {
-                bail!("provider returned HTTP {}", StatusCode::SERVICE_UNAVAILABLE)
+                Err(ProviderRequestError::Upstream(StatusCode::SERVICE_UNAVAILABLE).into())
             }
             _ => Err(CatalogAccessError::RateLimited)
                 .context("provider returned HTTP 429 Too Many Requests"),
@@ -172,7 +221,10 @@ impl Flight {
         let completion = match result {
             Ok(body) => Completion::Done(body),
             Err(error) if error.is::<CatalogAccessError>() => Completion::Limited,
-            Err(error) => Completion::Failed(Arc::from(error.into_boxed_dyn_error())),
+            Err(error) => Completion::Failed {
+                request_error: error.downcast_ref::<ProviderRequestError>().copied(),
+                error: Arc::from(error.into_boxed_dyn_error()),
+            },
         };
         driver.result.insert(completion).read()
     }

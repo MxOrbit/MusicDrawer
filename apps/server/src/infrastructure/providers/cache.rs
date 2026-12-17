@@ -78,6 +78,7 @@ impl Drop for MetadataRead {
 struct Lookup {
     cache: Option<Cache>,
     prefer_cache: bool,
+    file_retries: bool,
     usage: Cell<SourceUsage>,
     association: Cell<Option<Provider>>,
 }
@@ -122,9 +123,27 @@ impl Providers {
         prefer_cache: bool,
         lookup: F,
     ) -> (F::Output, SourceUsage) {
+        self.scoped_lookup(prefer_cache, false, lookup).await
+    }
+
+    pub(crate) async fn tag_lookup_scope<F: Future>(
+        &self,
+        prefer_cache: bool,
+        lookup: F,
+    ) -> (F::Output, SourceUsage) {
+        self.scoped_lookup(prefer_cache, true, lookup).await
+    }
+
+    async fn scoped_lookup<F: Future>(
+        &self,
+        prefer_cache: bool,
+        file_retries: bool,
+        lookup: F,
+    ) -> (F::Output, SourceUsage) {
         let context = Lookup {
             cache: self.cache.clone(),
             prefer_cache,
+            file_retries,
             usage: Cell::default(),
             association: Cell::default(),
         };
@@ -136,6 +155,12 @@ impl Providers {
             })
             .await
     }
+}
+
+pub(super) fn file_retries() -> bool {
+    LOOKUP
+        .try_with(|lookup| lookup.file_retries)
+        .unwrap_or(false)
 }
 
 fn now() -> i64 {

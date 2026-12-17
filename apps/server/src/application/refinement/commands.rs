@@ -557,6 +557,11 @@ impl Application {
                 self.put_input_item(&job.id, &path, item).await
             }
             Err(error) if error.is::<tagging::TagBusy>() => Err(error),
+            Err(error)
+                if !error.is::<RevisionChanged>() && queue::is_retryable_file_read(&error) =>
+            {
+                Err(error.context(format!("prepare manual tag edit for {current_path:?}")))
+            }
             Err(error) => {
                 let failure = if error.is::<RevisionChanged>() {
                     let stage = if error.is::<tagging::RefinementRead>() {

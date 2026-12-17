@@ -11,7 +11,7 @@ use musicdrawer::{
     domain::{
         diagnostics::FileErrorStage,
         duplicates::DuplicateState,
-        inventory::FileAvailability,
+        inventory::{FileAvailability, FileFilter},
         jobs::{Job, JobStatus},
     },
     http::router,
@@ -61,6 +61,180 @@ async fn post(app: &Router, path: &str, body: Value, expected: StatusCode) -> Re
 const WAV: &[u8] =
     b"RIFF\x34\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0\
               data\x10\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+
+async fn finished_job(store: &Store, id: &str) -> Result<Job> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let job = store.snapshot(id).await?.context("scan job")?;
+            if job.status.is_terminal() {
+                return Ok(job);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?
+}
+
+#[test]
+fn restart_diagnoses_missing_and_replaced_waiting_directory_candidates() -> Result<()> {
+    use rustix::fs::{FlockOperation, flock};
+
+    const REPLACED: &str = "A-replaced.wav";
+    const MISSING: &str = "B-missing.wav";
+    const WAITING: [&str; 2] = [REPLACED, MISSING];
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().canonicalize()?;
+    let root = base.join("music");
+    fs::create_dir(&root)?;
+    let mut original = WAV.to_vec();
+    *original.last_mut().unwrap() = 1;
+    for path in WAITING {
+        fs::write(root.join(path), &original)?;
+    }
+    fs::write(root.join("first.wav"), WAV)?;
+    fs::write(root.join("second.wav"), WAV)?;
+    let url = format!("sqlite://{}", base.join("jobs.db").display());
+
+    let (job_id, key, before, locks) = runtime(async {
+        let store = Store::connect(&url).await?;
+        let app = start(&root, &store)?;
+        let scan: Job = serde_json::from_value(
+            post(
+                &app,
+                "/api/jobs",
+                json!({"kind":"scan"}),
+                StatusCode::ACCEPTED,
+            )
+            .await?,
+        )?;
+        assert_eq!(
+            finished_job(&store, &scan.id).await?.status,
+            JobStatus::Completed
+        );
+        let key = store.root_key(&scan.id).await?.context("scan root")?;
+        let mut before = Vec::new();
+        let mut locks = Vec::new();
+        for path in WAITING {
+            let row = store
+                .inventory_path(&key, path)
+                .await?
+                .context("original inventory row")?;
+            before.push((path, row));
+            let lock = fs::File::open(root.join(path))?;
+            flock(&lock, FlockOperation::LockExclusive)?;
+            locks.push(lock);
+        }
+        let queued: Job = serde_json::from_value(
+            post(
+                &app,
+                "/api/jobs",
+                json!({"kind":"find_duplicates"}),
+                StatusCode::ACCEPTED,
+            )
+            .await?,
+        )?;
+        let mut db = SqliteConnection::connect(&url).await?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let parked: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM task_file_work w
+                     JOIN job_path_identities p ON p.job_id = w.job_id AND p.path = w.path
+                     WHERE w.job_id = $1 AND w.stage = 'duplicates_scan' AND w.path IN ($2, $3)
+                       AND p.identity IS NOT NULL",
+                )
+                .bind(&queued.id)
+                .bind(REPLACED)
+                .bind(MISSING)
+                .fetch_one(&mut db)
+                .await?;
+                if parked == 2 {
+                    return anyhow::Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .context("directory candidates did not persist both waits and pins")??;
+        Ok((queued.id, key, before, locks))
+    })?;
+
+    let replacement = base.join("replacement.wav");
+    fs::write(&replacement, WAV)?;
+    fs::rename(&replacement, root.join(REPLACED))?;
+    fs::remove_file(root.join(MISSING))?;
+    for lock in locks {
+        flock(lock, FlockOperation::Unlock)?;
+    }
+
+    runtime(async {
+        let store = Store::connect(&url).await?;
+        let app = start(&root, &store)?;
+        let job = finished_job(&store, &job_id).await?;
+        assert_eq!(job.status, JobStatus::Completed);
+        assert_eq!((job.unchanged, job.skipped, job.failed), (2, 2, 0));
+        let rows = store
+            .job_files(&key, &job_id, &FileFilter::default(), 0, 10)
+            .await?;
+        for path in WAITING {
+            let row = rows
+                .iter()
+                .find(|row| row.result.path == path)
+                .context("saved candidate result")?;
+            assert_eq!(row.result.reason.as_deref(), Some("source_file_changed"));
+            assert!(row.result.actual_path.is_empty());
+            if path == MISSING {
+                let details = store
+                    .job_file_details(&key, &job_id, &row.id)
+                    .await?
+                    .context("missing candidate diagnostic")?;
+                assert!(
+                    details
+                        .file_errors
+                        .iter()
+                        .any(|error| error.stage == FileErrorStage::Verify)
+                );
+            }
+        }
+        let groups = store.duplicate_groups(&job_id, None, 0, 10).await?;
+        assert_eq!(groups.len(), 1);
+        let group = &groups[0];
+        assert_eq!(group.files.len(), 2);
+        assert!(
+            group
+                .files
+                .iter()
+                .all(|file| !WAITING.contains(&file.path.as_str()))
+        );
+        post(
+            &app,
+            &format!("/api/jobs/{job_id}/duplicates/{}/preview", group.id),
+            json!({"paths":["second.wav"]}),
+            StatusCode::OK,
+        )
+        .await?;
+
+        let mut db = SqliteConnection::connect(&url).await?;
+        for (path, row) in before {
+            assert_eq!(store.inventory_path(&key, path).await?, Some(row));
+            let inventory_rows: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM inventory_files WHERE root_key = $1 AND path = $2",
+            )
+            .bind(&key)
+            .bind(path)
+            .fetch_one(&mut db)
+            .await?;
+            assert_eq!(inventory_rows, 1);
+        }
+        let waits: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM task_file_work WHERE job_id = $1 AND stage = 'duplicates_scan'",
+        )
+        .bind(job_id)
+        .fetch_one(&mut db)
+        .await?;
+        assert_eq!(waits, 0);
+        Ok(())
+    })
+}
 
 #[test]
 fn restart_restores_staged_audio_when_keeper_subtitle_changed_or_stays_locked() -> Result<()> {

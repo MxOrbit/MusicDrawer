@@ -367,7 +367,7 @@ impl Fixture {
 
     pub async fn deferred(&self, job: &Job, path: &str) -> Result<Option<(String, i64)>> {
         Ok(sqlx::query_as(
-            "SELECT reason, delay_ms FROM job_deferred_files WHERE job_id = ? AND path = ?",
+            "SELECT reason, delay_ms FROM task_file_work WHERE job_id = ? AND path = ?",
         )
         .bind(&job.id)
         .bind(path)

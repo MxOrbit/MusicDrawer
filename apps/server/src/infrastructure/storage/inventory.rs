@@ -1217,6 +1217,14 @@ impl Store {
                     replaced_file_id.as_deref(),
                     Some(*change)
                 );
+                sqlx::query(
+                    "DELETE FROM task_file_work
+                     WHERE job_id = $1 AND stage = 'library_scan' AND path = $2",
+                )
+                .bind(job_id)
+                .bind(&observation.path)
+                .execute(&mut *tx)
+                .await?;
                 if matches!(
                     observation.change,
                     ObservationChange::Read { .. } | ObservationChange::Move { .. }

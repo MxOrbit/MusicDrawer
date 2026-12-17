@@ -6,7 +6,7 @@ use musicdrawer::{
         inventory::{FileResult, JobOutcome},
         jobs::JobKind,
         refinement::Catalog,
-        stats::{JobStatistics, WorkWaitReason},
+        stats::{JobStatistics, Provider, WorkWaitReason},
         tagging::TagField,
     },
     infrastructure::audio,
@@ -29,7 +29,8 @@ async fn tag_with_assets(
     native: StatusCode,
     recording_status: StatusCode,
 ) -> Result<(FileResult, JobFileDetails, Option<String>)> {
-    let (providers, server) = asset_fixture(lrclib, native, recording_status).await?;
+    let (providers, server) =
+        asset_fixture(lrclib, native, recording_status, StatusCode::FORBIDDEN).await?;
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
     let path = root.join("Song.wav");
@@ -48,6 +49,7 @@ async fn asset_fixture(
     lrclib: StatusCode,
     native: StatusCode,
     recording_status: StatusCode,
+    artwork: StatusCode,
 ) -> Result<(Providers, JoinHandle<std::io::Result<()>>)> {
     let fixture =
         Router::new().fallback(move |request: Request| async move {
@@ -76,7 +78,7 @@ async fn asset_fixture(
             }
             "/api/get" => (lrclib, PRIVATE_RESPONSE).into_response(),
             path if path == format!("/release/{RELEASE}/front-500") => {
-                StatusCode::SERVICE_UNAVAILABLE.into_response()
+                artwork.into_response()
             }
             "/api/search/get" => Json(json!({"code":200,"result":{
                 "songCount":1,"hasMore":false,"songs":[{"id":91,"name":"Song",
@@ -150,6 +152,121 @@ async fn tag_result(app: &Router, job_id: &str) -> Result<(FileResult, JobFileDe
     let details: JobFileDetails = serde_json::from_value(value)?;
     assert!(!serde_json::to_string(&details)?.contains("fixture-secret"));
     Ok((row.result, details))
+}
+
+async fn tag_stats(app: &Router, job_id: &str) -> Result<JobStatistics> {
+    let (status, stats) = request(
+        app,
+        "GET",
+        &format!("/api/jobs/{job_id}/stats"),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    Ok(serde_json::from_value(stats)?)
+}
+
+#[tokio::test]
+async fn tag_waits_on_a_503_then_keeps_usable_fields_after_retry_exhaustion() -> Result<()> {
+    let (providers, server) = asset_fixture(
+        StatusCode::OK,
+        StatusCode::NOT_FOUND,
+        StatusCode::OK,
+        StatusCode::SERVICE_UNAVAILABLE,
+    )
+    .await?;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    const PATH: &str = "Needs/Song.wav";
+    fs::create_dir(root.join("Needs"))?;
+    fs::create_dir(root.join("Ready"))?;
+    write_wav(&root.join(PATH), Some("Song"))?;
+    write_wav(&root.join("Ready/Already.wav"), Some("Already"))?;
+    let original = fs::read(root.join(PATH))?;
+    let store = Store::connect("sqlite::memory:").await?;
+    let app = router(
+        Application::start(root.clone(), store.clone(), providers),
+        root.join("web"),
+    );
+    let (status, job) = request(
+        &app,
+        "POST",
+        "/api/jobs",
+        json!({"kind":"tag","directory":"Needs","tagging":{
+            "catalogs":["musicbrainz"],"fields":["lyrics","artwork"]
+        }}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let job: Job = serde_json::from_value(job)?;
+    timeout(Duration::from_secs(10), async {
+        while !store.deferred_file(&job.id, PATH).await? {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    assert!(store.items(&job.id, 0, 1, None).await?.is_empty());
+    assert!(store.file_intent(&job.id, PATH).await?.is_none());
+    assert_eq!(fs::read(root.join(PATH))?, original);
+    let stats = tag_stats(&app, &job.id).await?;
+    assert_eq!(
+        stats
+            .providers
+            .iter()
+            .find(|p| p.provider == Provider::CoverArt)
+            .map(|p| (p.requests, p.failures)),
+        Some((1, 1)),
+    );
+
+    let independent = submit_job(
+        &app,
+        json!({"kind":"tag","directory":"Ready","tagging":{
+            "catalogs":["musicbrainz"],"fields":["title"]
+        }}),
+    )
+    .await?;
+    assert_eq!(independent.status, JobStatus::Completed);
+    assert_eq!(independent.unchanged, 1);
+    assert_eq!(tag_stats(&app, &independent.id).await?.network_requests, 0);
+    assert!(store.items(&job.id, 0, 1, None).await?.is_empty());
+
+    // Allow the real 5/15/30-second upstream backoffs to expire.
+    timeout(Duration::from_secs(65), async {
+        loop {
+            let stats = tag_stats(&app, &job.id).await?;
+            if stats
+                .providers
+                .iter()
+                .any(|p| p.provider == Provider::CoverArt && p.failures >= 4)
+            {
+                break Ok::<_, anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await??;
+    let done = finish(&app, &job.id).await?;
+    assert_eq!(done.status, JobStatus::Completed);
+    let (result, details) = tag_result(&app, &job.id).await?;
+    assert_eq!(result.status, ItemStatus::Updated);
+    assert_eq!(result.updated_fields, [TagField::Lyrics]);
+    assert_eq!(result.missing, ["artwork"]);
+    assert_eq!(details.sources[0].errors[0].field, Some(TagField::Artwork));
+    assert!(details.sources[0].errors[0].message.contains("503"));
+    let stats = tag_stats(&app, &job.id).await?;
+    assert_eq!(stats.processed_files, 1);
+    assert_eq!(
+        stats
+            .providers
+            .iter()
+            .find(|p| p.provider == Provider::CoverArt)
+            .map(|p| (p.requests, p.failures)),
+        Some((4, 4)),
+    );
+    assert!(!store.deferred_file(&job.id, PATH).await?);
+    server.abort();
+    Ok(())
 }
 
 const DAMAGED_LYRIC: &[u8] = b"\xff\xfe\x61";
@@ -242,7 +359,13 @@ async fn damaged_lyrics_leave_other_tag_updates_missing_fields_and_failures_visi
     let audio = root.join("b.wav");
     write_wav(&audio, Some("Song"))?;
     fs::write(root.join("b.zh.lrc"), DAMAGED_LYRIC)?;
-    let (providers, server) = asset_fixture(StatusCode::OK, StatusCode::OK, StatusCode::OK).await?;
+    let (providers, server) = asset_fixture(
+        StatusCode::OK,
+        StatusCode::OK,
+        StatusCode::OK,
+        StatusCode::FORBIDDEN,
+    )
+    .await?;
     let (result, details) = run_tag(
         &root,
         providers,
@@ -264,8 +387,13 @@ async fn damaged_lyrics_leave_other_tag_updates_missing_fields_and_failures_visi
             .is_none()
     );
 
-    let (providers, server) =
-        asset_fixture(StatusCode::OK, StatusCode::OK, StatusCode::BAD_GATEWAY).await?;
+    let (providers, server) = asset_fixture(
+        StatusCode::OK,
+        StatusCode::OK,
+        StatusCode::FORBIDDEN,
+        StatusCode::FORBIDDEN,
+    )
+    .await?;
     let (result, details) = run_tag(
         &root,
         providers,
@@ -293,7 +421,7 @@ async fn exact_match_distinguishes_absent_failed_and_found_lyrics() -> Result<()
             Some("tag_no_data"),
         ),
         (
-            StatusCode::BAD_GATEWAY,
+            StatusCode::FORBIDDEN,
             ItemStatus::Failed,
             JobOutcome::Failed,
             LookupOutcome::Failed,
@@ -350,7 +478,7 @@ async fn exact_match_distinguishes_absent_failed_and_found_lyrics() -> Result<()
                 assert_eq!(source.errors.len(), 1);
                 assert_eq!(source.errors[0].field, Some(TagField::Lyrics));
                 assert!(source.errors[0].message.contains("LRCLIB"));
-                assert!(source.errors[0].message.contains("502"));
+                assert!(source.errors[0].message.contains("403"));
             } else {
                 assert!(source.errors.is_empty());
             }
@@ -381,13 +509,13 @@ async fn asset_errors_preserve_verified_fields_and_catalog_fallback() -> Result<
     assert_eq!(source.errors.len(), 1);
     assert_eq!(source.errors[0].field, Some(TagField::Artwork));
     assert!(source.errors[0].message.contains("Cover Art Archive"));
-    assert!(source.errors[0].message.contains("503"));
+    assert!(source.errors[0].message.contains("403"));
 
     let (unresolved, details, _) = tag_with_assets(
         &["netease"],
         &[TagField::Lyrics],
         StatusCode::NOT_FOUND,
-        StatusCode::BAD_GATEWAY,
+        StatusCode::FORBIDDEN,
         StatusCode::OK,
     )
     .await?;
@@ -418,7 +546,7 @@ async fn asset_errors_preserve_verified_fields_and_catalog_fallback() -> Result<
 async fn core_lookup_failure_has_a_safe_message_and_no_match_has_no_error() -> Result<()> {
     for (http, status, outcome, reason) in [
         (
-            StatusCode::BAD_GATEWAY,
+            StatusCode::FORBIDDEN,
             ItemStatus::Failed,
             LookupOutcome::Failed,
             "provider_failed",
@@ -446,7 +574,7 @@ async fn core_lookup_failure_has_a_safe_message_and_no_match_has_no_error() -> R
         if status == ItemStatus::Failed {
             assert_eq!(source.errors.len(), 1);
             assert_eq!(source.errors[0].field, None);
-            assert!(source.errors[0].message.contains("502"));
+            assert!(source.errors[0].message.contains("403"));
             assert!(!source.errors[0].message.contains("http://"));
             assert!(
                 !source.errors[0]
@@ -538,8 +666,13 @@ async fn staging_permission_failure_reports_the_write_error() -> Result<()> {
     if rustix::process::geteuid().is_root() {
         return Ok(());
     }
-    let (providers, server) =
-        asset_fixture(StatusCode::OK, StatusCode::NOT_FOUND, StatusCode::OK).await?;
+    let (providers, server) = asset_fixture(
+        StatusCode::OK,
+        StatusCode::NOT_FOUND,
+        StatusCode::OK,
+        StatusCode::FORBIDDEN,
+    )
+    .await?;
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
     let directory = root.join("Protected");
@@ -580,8 +713,13 @@ async fn staging_permission_failure_reports_the_write_error() -> Result<()> {
 #[tokio::test]
 async fn published_tag_replays_its_diagnostics_when_the_result_transaction_rolls_back() -> Result<()>
 {
-    let (providers, server) =
-        asset_fixture(StatusCode::OK, StatusCode::NOT_FOUND, StatusCode::OK).await?;
+    let (providers, server) = asset_fixture(
+        StatusCode::OK,
+        StatusCode::NOT_FOUND,
+        StatusCode::OK,
+        StatusCode::FORBIDDEN,
+    )
+    .await?;
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
     let path = "Song.wav";

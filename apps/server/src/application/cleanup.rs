@@ -125,6 +125,7 @@ impl Application {
                 let ignored: scan::IgnorePath = Arc::new(job.automation_directory_ignore());
                 (scope, ignored)
             }),
+            #[cfg(test)]
             busy_timeout: self.queue.file_busy_timeout,
             active_files: Some(self.queue.active_files.clone()),
             live_activity: Some((self.activity.clone(), job.id.clone())),
@@ -132,36 +133,45 @@ impl Application {
             recovery,
         };
         let (send, mut receive) = mpsc::channel(RESULT_BATCH);
-        let work = queue::spawn_publication(move || {
-            scan::scan(
-                input,
-                |record| {
-                    send.blocking_send(record)
-                        .context("save cleanup scan results")
-                },
-                || {
-                    queue::check_cancelled()?;
-                    ensure!(!send.is_closed(), "cleanup scan result writer stopped");
-                    Ok(())
-                },
-            )
-        });
-        let mut batch = Vec::with_capacity(RESULT_BATCH);
-        let mut saved = Ok(());
-        while receive.recv_many(&mut batch, RESULT_BATCH).await != 0 {
-            saved = self.store.save_cleanup_records(&job.id, &batch).await;
-            if saved.is_err() {
-                receive.close();
-                break;
+        let writer = send.clone();
+        let writer_check = send.clone();
+        let discovery = scan::discover(
+            self,
+            job,
+            input,
+            writer,
+            move |record| {
+                send.blocking_send(record)
+                    .context("save cleanup scan results")
+            },
+            move || {
+                queue::check_cancelled()?;
+                ensure!(
+                    !writer_check.is_closed(),
+                    "cleanup scan result writer stopped"
+                );
+                Ok(())
+            },
+        );
+        let save = async {
+            let mut batch = Vec::with_capacity(RESULT_BATCH);
+            while receive.recv_many(&mut batch, RESULT_BATCH).await != 0 {
+                if let Err(error) = self.store.save_cleanup_records(&job.id, &batch).await {
+                    receive.close();
+                    return Err(error);
+                }
+                batch.clear();
             }
-            batch.clear();
-        }
-        let scanned = work.await;
+            Ok(())
+        };
+        let (scanned, saved) = tokio::join!(discovery, save);
         self.activity.forget_job(&job.id);
-        let scanned = scanned?;
         saved?;
         queue::check_cancelled()?;
         if let Err(error) = scanned {
+            if error.is::<sqlx::Error>() || error.is::<tokio::task::JoinError>() {
+                return Err(error);
+            }
             return self
                 .fail_job(job, "cleanup_scan_failed", FileErrorStage::Discover, &error)
                 .await;

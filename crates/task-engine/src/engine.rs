@@ -108,6 +108,23 @@ impl Report {
     pub fn claim(&self) -> &Claim {
         &self.claim
     }
+
+    /// Record a failure after the adapter verified that no effects need
+    /// reconciliation. Read-only operations can report this directly.
+    pub fn verified_failure(claim: Claim, failure: Failure) -> Self {
+        Self {
+            claim,
+            resolution: failure_resolution(failure),
+        }
+    }
+
+    /// Park a claim at a safe point until the requested wake condition.
+    pub fn resource_wait(claim: Claim, wait: ResourceWait) -> Self {
+        Self {
+            claim,
+            resolution: Resolution::Wait(wait),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -201,6 +218,10 @@ async fn resolve_failure(
             }
         }
     }
+    failure_resolution(failure)
+}
+
+fn failure_resolution(failure: Failure) -> Resolution {
     match failure.kind {
         FailureKind::Retry(class) => Resolution::Retry(failure, class),
         _ => Resolution::Finish(Terminal::Failed(failure)),

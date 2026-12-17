@@ -81,7 +81,8 @@ pub(in crate::application::cleanup) fn protected_album_now(
             protected_dirs: Vec::new(),
             ignores,
             event_directories: scope.event_directories.clone(),
-            busy_timeout: Duration::ZERO,
+            #[cfg(test)]
+            busy_timeout: std::time::Duration::ZERO,
             active_files: None,
             live_activity: None,
             progress: None,
@@ -95,9 +96,10 @@ pub(in crate::application::cleanup) fn protected_album_now(
         own_workspace: own_workspace.map(str::to_owned),
         emit: |_| Ok(()),
         check_cancelled,
-        busy_since: HashMap::new(),
-        retries: Vec::new(),
-        retrying: false,
+        pending: PendingScan::default(),
+        saved_paths: HashSet::new(),
+        saved_branches: HashMap::new(),
+        claimed_read: false,
     };
     let mut layout = Layout::Ordinary;
     for (end, _) in path.match_indices('/') {
@@ -139,38 +141,29 @@ where
     Emit: FnMut(CleanupRecord) -> Result<()>,
     Cancel: Fn() -> Result<()>,
 {
-    pub(super) fn scan_scope(
+    pub(super) fn scan_ancestors(
         &mut self,
-        selected: &PinnedDirectory,
-        observed: Observation,
-        layout: Layout,
-        artifact: bool,
-    ) -> Result<()> {
+        observed: &Observation,
+        slot: Option<OwnedSemaphorePermit>,
+    ) -> Result<bool> {
         self.context_remaining = Some(Cell::new(CONTEXT_ENTRY_LIMIT));
-        let context = self.scoped_album(&observed);
+        let context = self.scoped_album(observed);
         self.context_remaining = None;
-        self.busy_since
-            .retain(|path, _| in_scope(&observed.path, path));
-        if let Some(mut group) = context? {
-            let mut members = group.node.take_members();
-            for member in &mut members {
-                (self.check_cancelled)()?;
-                if let Some(stamp) = &mut member.stamp {
-                    let mut proof = ScanProof::decode(stamp).context("invalid member proof")?;
-                    proof.ancestor_digest = Some(group.protection.digest.clone());
-                    *stamp = proof.encode();
-                }
-            }
-            self.send(group.node.record(members))?;
-        } else {
-            if let Some(node) = self
-                .directory(selected, observed, layout, false, artifact, false)?
-                .node
-            {
-                self.deliver(node)?;
+        drop(slot);
+        let Some(mut group) = context? else {
+            return Ok(false);
+        };
+        let mut members = group.node.take_members();
+        for member in &mut members {
+            (self.check_cancelled)()?;
+            if let Some(stamp) = &mut member.stamp {
+                let mut proof = ScanProof::decode(stamp).context("invalid member proof")?;
+                proof.ancestor_digest = Some(group.protection.digest.clone());
+                *stamp = proof.encode();
             }
         }
-        Ok(())
+        self.send(group.node.record(members))?;
+        Ok(true)
     }
 
     pub(super) fn check_listing_entry(&self, path: &str) -> Result<()> {
@@ -257,7 +250,7 @@ where
             "incomplete ancestor coverage"
         );
         let node = result.node.expect("retained ancestor");
-        self.verify_members(&directory, &node)?;
+        self.verify_members(&directory, &node, false)?;
         let current = self.bound_directory(&observed.path)?;
         ensure!(
             current.ancestors == directory.ancestors,

@@ -1,4 +1,4 @@
-use axum::{Json, extract::Request, routing::post};
+use axum::{Json, extract::Request, response::Response, routing::post};
 use futures_util::{FutureExt, future::join_all};
 use serde_json::json;
 use tokio::io::AsyncReadExt;
@@ -282,6 +282,157 @@ async fn a_mandated_cooldown_does_not_spend_the_jobs_musicbrainz_retry() {
 }
 
 #[tokio::test]
+async fn tag_shares_the_first_503_with_an_archive_caller_that_retries() {
+    for tag_first in [false, true] {
+        let fixture = Fixture::start(|index| {
+            if index == 0 {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    [(header::RETRY_AFTER, "1")],
+                )
+                    .into_response()
+            } else {
+                "done".into_response()
+            }
+        })
+        .await;
+        let providers = Providers::new().unwrap();
+        let metrics = telemetry().await;
+        let track = metrics.track("one", "song.wav");
+        let get = || {
+            providers
+                .http
+                .get(fixture.at("limited"), 16, Service::MusicBrainz)
+        };
+        let mut tag = Box::pin(track.scope(providers.tag_lookup_scope(false, get())));
+        let mut archive = Box::pin(track.scope(providers.lookup_scope(false, get())));
+        if tag_first {
+            assert!(tag.as_mut().now_or_never().is_none());
+        } else {
+            assert!(archive.as_mut().now_or_never().is_none());
+        }
+        let (result, tag_usage) = timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                output = &mut tag => output,
+                output = &mut archive => panic!("archive completed before Tag returned: {output:?}"),
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            result.unwrap_err().downcast_ref::<ProviderRequestError>(),
+            Some(&ProviderRequestError::Upstream(
+                StatusCode::SERVICE_UNAVAILABLE
+            )),
+        );
+        let (result, archive_usage) = timeout(Duration::from_secs(5), archive).await.unwrap();
+        assert_eq!(result.unwrap().unwrap(), b"done");
+        assert_eq!(tag_usage.network_requests, u32::from(tag_first));
+        assert_eq!(archive_usage.network_requests, 2 - u32::from(tag_first));
+        assert_eq!(tag_usage.shared_requests + archive_usage.shared_requests, 1);
+        assert_eq!(fixture.attempts.load(Ordering::SeqCst), 2);
+    }
+}
+
+#[tokio::test]
+async fn tag_joining_a_pending_musicbrainz_retry_shares_its_success() {
+    let retry_started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let fixture = serve(Router::new().fallback(get({
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let retry_started = retry_started.clone();
+        let release = release.clone();
+        move || {
+            let attempt = attempts.fetch_add(1, Ordering::SeqCst);
+            let retry_started = retry_started.clone();
+            let release = release.clone();
+            async move {
+                if attempt == 0 {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        [(header::RETRY_AFTER, "1")],
+                    )
+                        .into_response()
+                } else {
+                    retry_started.notify_one();
+                    release.notified().await;
+                    "done".into_response()
+                }
+            }
+        }
+    })))
+    .await;
+    let providers = Providers::new().unwrap();
+    let metrics = telemetry().await;
+    let track = metrics.track("one", "song.wav");
+    let get = || {
+        providers
+            .http
+            .get(fixture.url.clone(), 16, Service::MusicBrainz)
+    };
+    let mut manual = Box::pin(providers.lookup_scope(false, get()));
+    timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            _ = retry_started.notified() => {}
+            output = &mut manual => panic!("manual lookup completed before the retry: {output:?}"),
+        }
+    })
+    .await
+    .unwrap();
+    let mut tag = Box::pin(track.scope(providers.tag_lookup_scope(false, get())));
+    assert!(tag.as_mut().now_or_never().is_none());
+    release.notify_one();
+    let ((manual, manual_usage), (tag, tag_usage)) =
+        timeout(Duration::from_secs(5), async { tokio::join!(manual, tag) })
+            .await
+            .unwrap();
+    assert_eq!(manual.unwrap().unwrap(), b"done");
+    assert_eq!(tag.unwrap().unwrap(), b"done");
+    assert_eq!(manual_usage.network_requests, 2);
+    assert_eq!(
+        (tag_usage.network_requests, tag_usage.shared_requests),
+        (0, 1)
+    );
+    assert_eq!(fixture.attempts.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_shared_body_timeout_keeps_the_typed_network_failure() {
+    let fixture = serve(Router::new().fallback(get(|| async {
+        Response::new(axum::body::Body::from_stream(
+            futures_util::stream::pending::<std::io::Result<axum::body::Bytes>>(),
+        ))
+    })))
+    .await;
+    let providers = Providers::new().unwrap();
+    let metrics = telemetry().await;
+    let a = metrics.track("one", "a.wav");
+    let b = metrics.track("one", "b.wav");
+    let get = || {
+        providers
+            .http
+            .get(fixture.at("slow?token=private"), 16, Service::Lrclib)
+    };
+    let (first, second) = timeout(REQUEST_TIMEOUT + Duration::from_secs(5), async {
+        tokio::join!(
+            a.scope(providers.tag_lookup_scope(false, get())),
+            b.scope(providers.tag_lookup_scope(false, get())),
+        )
+    })
+    .await
+    .unwrap();
+    for (result, _) in [first, second] {
+        let error = result.unwrap_err().context("getting the selected lyrics");
+        assert_eq!(
+            error.downcast_ref::<ProviderRequestError>(),
+            Some(&ProviderRequestError::Network),
+        );
+        assert!(!format!("{error:?}").contains("private"));
+    }
+    assert_eq!(fixture.attempts.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn simultaneous_errors_and_misses_share_only_one_attempt_and_never_persist() {
     let fixture = Fixture::start(|index| match index {
         0 => StatusCode::BAD_GATEWAY.into_response(),
@@ -307,6 +458,10 @@ async fn simultaneous_errors_and_misses_share_only_one_attempt_and_never_persist
                 0 => {
                     let error = result.unwrap_err();
                     assert!(error.to_string().contains("502"));
+                    assert_eq!(
+                        error.downcast_ref::<ProviderRequestError>(),
+                        Some(&ProviderRequestError::Upstream(StatusCode::BAD_GATEWAY)),
+                    );
                     assert!(!format!("{error:?}").contains("private"));
                 }
                 1 => assert!(matches!(

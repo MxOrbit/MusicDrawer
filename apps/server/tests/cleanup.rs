@@ -1401,6 +1401,306 @@ async fn cleanup_scan_reports_the_lock_while_returning_independent_candidates() 
 }
 
 #[tokio::test]
+async fn cleanup_discovery_unlock_completes_automatic_directory_dependencies() -> Result<()> {
+    let f = Fixture::with_timeouts(Duration::from_secs(20), 0).await?;
+    let deferred = "Inbox/A/Nested/.DS_Store";
+    let free = "Inbox/Z/.DS_Store";
+    f.write(deferred, b"locked clutter")?;
+    f.write(free, b"independent clutter")?;
+    let locked = fs::File::open(f.root.join(deferred))?;
+    rustix::fs::flock(
+        &locked,
+        rustix::fs::FlockOperation::NonBlockingLockExclusive,
+    )?;
+    let job = submit_clutter_cleanup(&f).await?;
+
+    wait_for_cleanup_read(&f, &job, free).await?;
+    let during = f.page(&job.id, "").await?;
+    assert!(during.summary.automatic.is_none());
+    assert!(!during.items.iter().any(|item| item.entry.path == "Inbox/A"));
+    assert!(f.root.join(free).exists());
+    drop(locked);
+
+    f.finish(&job.id).await?;
+    let after = f.page(&job.id, "").await?;
+    let automatic = after.summary.automatic.context("automatic cleanup")?;
+    assert_eq!(automatic.total, 5);
+    assert_eq!(automatic.cleaned, automatic.total);
+    assert!(!f.root.join("Inbox/A").exists());
+    assert!(!f.root.join("Inbox/Z").exists());
+    assert!(f.root.join("Inbox").is_dir());
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_discovery_cancellation_preserves_results_and_stops_automatic_cleanup() -> Result<()>
+{
+    let f = Fixture::with_timeouts(Duration::from_secs(30), 0).await?;
+    let deferred = "Inbox/A/.DS_Store";
+    let free = "Inbox/Z/.DS_Store";
+    f.write(deferred, b"locked clutter")?;
+    f.write(free, b"independent clutter")?;
+    let locked = fs::File::open(f.root.join(deferred))?;
+    rustix::fs::flock(
+        &locked,
+        rustix::fs::FlockOperation::NonBlockingLockExclusive,
+    )?;
+    let job = submit_clutter_cleanup(&f).await?;
+    wait_for_cleanup_read(&f, &job, "Inbox/Z").await?;
+
+    let (status, preview) = f
+        .get(&format!("/api/jobs/{}/cancel-preview", job.id))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let (status, body) = f
+        .request(
+            Method::POST,
+            &format!("/api/jobs/{}/cancel", job.id),
+            Some(json!({"scope": "run", "confirmation": preview})),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let (status, body) = f.get(&format!("/api/jobs/{}", job.id)).await?;
+            assert_eq!(status, StatusCode::OK);
+            if serde_json::from_value::<Job>(body)?.status == JobStatus::Cancelled {
+                return anyhow::Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .context("cleanup cancellation while lock is still held")??;
+
+    let after = f.page(&job.id, "").await?;
+    assert_eq!(candidate(&after, free).status, CleanupStatus::Pending);
+    assert!(after.summary.automatic.is_none());
+    assert!(f.root.join(free).exists());
+    assert!(f.root.join(deferred).exists());
+    drop(locked);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_discovery_wait_revalidates_file_and_preserves_affected_directory() -> Result<()> {
+    let f = Fixture::with_timeouts(Duration::from_secs(20), 0).await?;
+    let changed = "Inbox/A/.DS_Store";
+    let free = "Inbox/Z/.DS_Store";
+    f.write(changed, b"locked clutter")?;
+    f.write(free, b"independent clutter")?;
+    let locked = fs::File::open(f.root.join(changed))?;
+    rustix::fs::flock(
+        &locked,
+        rustix::fs::FlockOperation::NonBlockingLockExclusive,
+    )?;
+    let job = submit_clutter_cleanup(&f).await?;
+    wait_for_cleanup_read(&f, &job, free).await?;
+
+    let updated = b"the content was modified while cleanup was waiting";
+    f.write(changed, updated)?;
+    drop(locked);
+    f.finish(&job.id).await?;
+
+    let after = f.page(&job.id, "").await?;
+    let issue = candidate(&after, changed);
+    assert_eq!(issue.status, CleanupStatus::ScanIssue);
+    assert!(!issue.entry.selectable);
+    assert!(has_finding(issue, CleanupFindingKind::ReadError));
+    assert!(!after.items.iter().any(|item| item.entry.path == "Inbox/A"));
+    assert_eq!(fs::read(f.root.join(changed))?, updated);
+    assert!(!f.root.join("Inbox/Z").exists());
+    Ok(())
+}
+
+#[test]
+fn cleanup_discovery_reopen_rechecks_lyric_ownership_with_a_saved_wait() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().canonicalize()?;
+    let root = base.join("Music");
+    let database = base.join("jobs.db");
+    let busy_timeout = Duration::from_secs(30);
+    let pending = "Inbox/A/Owned.lrc";
+    let free = "Inbox/Z/Free.lrc";
+
+    let first = Builder::new_multi_thread().enable_all().build()?;
+    let (id, locked) = first.block_on(async {
+        let f = Fixture::open(root.clone(), database.clone(), busy_timeout, 0).await?;
+        f.write(pending, ACTUAL_LYRIC.as_bytes())?;
+        f.write(free, ACTUAL_LYRIC.as_bytes())?;
+        f.wav("Incoming.wav")?;
+        let locked = fs::File::open(f.root.join(pending))?;
+        rustix::fs::flock(
+            &locked,
+            rustix::fs::FlockOperation::NonBlockingLockExclusive,
+        )?;
+        let (status, body) = f
+            .request(
+                Method::POST,
+                "/api/jobs",
+                Some(json!({
+                    "kind": "cleanup_scan",
+                    "directory": "Inbox",
+                    "cleanup_scan": {
+                        "categories": ["orphan_lyrics"],
+                        "auto_clean": ["orphan_lyrics"]
+                    }
+                })),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let job: Job = serde_json::from_value(body)?;
+        wait_for_cleanup_read(&f, &job, free).await?;
+        wait_for_saved_cleanup_read(&database, &job, pending).await?;
+        Ok::<_, anyhow::Error>((job.id, locked))
+    })?;
+    drop(first);
+
+    fs::rename(root.join("Incoming.wav"), root.join("Inbox/A/Owned.wav"))?;
+    let reopened = Builder::new_multi_thread().enable_all().build()?;
+    reopened.block_on(async {
+        let f = Fixture::open(root.clone(), database, busy_timeout, 0).await?;
+        tokio::time::timeout(Duration::from_secs(5), f.finish(&id)).await??;
+        let page = f.page(&id, "").await?;
+        let issue = candidate(&page, pending);
+        assert_eq!(issue.status, CleanupStatus::ScanIssue);
+        assert!(!issue.entry.selectable);
+        let automatic = page.summary.automatic.context("automatic cleanup")?;
+        assert_eq!((automatic.total, automatic.cleaned), (1, 1));
+        assert!(!root.join(free).exists());
+        assert_eq!(fs::read(root.join(pending))?, ACTUAL_LYRIC.as_bytes());
+        assert!(root.join("Inbox/A/Owned.wav").is_file());
+        Ok::<_, anyhow::Error>(())
+    })?;
+    drop(locked);
+    Ok(())
+}
+
+#[test]
+fn cleanup_discovery_reopen_preserves_replaced_clutter_and_its_parent() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().canonicalize()?;
+    let root = base.join("Music");
+    let database = base.join("jobs.db");
+    let busy_timeout = Duration::from_secs(30);
+    let deferred = "Inbox/A/.DS_Store";
+    let bytes = b"same contents, different file";
+
+    let first = Builder::new_multi_thread().enable_all().build()?;
+    let (id, locked) = first.block_on(async {
+        let f = Fixture::open(root.clone(), database.clone(), busy_timeout, 0).await?;
+        f.write(deferred, bytes)?;
+        f.write("Inbox/Z/.DS_Store", b"independent clutter")?;
+        let locked = fs::File::open(root.join(deferred))?;
+        rustix::fs::flock(
+            &locked,
+            rustix::fs::FlockOperation::NonBlockingLockExclusive,
+        )?;
+        let job = submit_clutter_cleanup(&f).await?;
+        wait_for_saved_cleanup_read(&database, &job, deferred).await?;
+        Ok::<_, anyhow::Error>((job.id, locked))
+    })?;
+    drop(first);
+
+    let original = root.join("displaced-clutter");
+    fs::rename(root.join(deferred), &original)?;
+    fs::write(root.join(deferred), bytes)?;
+
+    let reopened = Builder::new_multi_thread().enable_all().build()?;
+    reopened.block_on(async {
+        let f = Fixture::open(root.clone(), database.clone(), busy_timeout, 0).await?;
+        tokio::time::timeout(Duration::from_secs(5), f.finish(&id)).await??;
+        let page = f.page(&id, "").await?;
+        let issue = candidate(&page, deferred);
+        assert_eq!(issue.status, CleanupStatus::ScanIssue);
+        assert!(!issue.entry.selectable);
+        assert!(has_finding(issue, CleanupFindingKind::ReadError));
+        assert!(!page.items.iter().any(|item| item.entry.path == "Inbox/A"));
+        let automatic = page.summary.automatic.context("automatic cleanup")?;
+        assert_eq!((automatic.total, automatic.cleaned), (2, 2));
+        assert_eq!(fs::read(root.join(deferred))?, bytes);
+        assert_eq!(fs::read(original)?, bytes);
+        assert!(!root.join("Inbox/Z").exists());
+        let sql = sqlx::SqlitePool::connect(&format!("sqlite://{}", database.display())).await?;
+        let waits: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM task_file_work WHERE job_id = $1 AND stage = 'cleanup_discovery'",
+        )
+        .bind(&id)
+        .fetch_one(&sql)
+        .await?;
+        assert_eq!(waits, 0);
+        Ok::<_, anyhow::Error>(())
+    })?;
+    drop(locked);
+    Ok(())
+}
+
+async fn wait_for_saved_cleanup_read(database: &Path, job: &Job, path: &str) -> Result<()> {
+    let sql = sqlx::SqlitePool::connect(&format!("sqlite://{}", database.display())).await?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let saved: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM task_file_work
+                    WHERE job_id = $1 AND stage = 'cleanup_discovery'
+                    AND path = $2 AND wait_started_at IS NOT NULL)",
+            )
+            .bind(&job.id)
+            .bind(path)
+            .fetch_one(&sql)
+            .await?;
+            if saved {
+                return anyhow::Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .context("persisted cleanup lock wait")?
+}
+
+async fn submit_clutter_cleanup(f: &Fixture) -> Result<Job> {
+    let (status, body) = f
+        .request(
+            Method::POST,
+            "/api/jobs",
+            Some(json!({
+                "kind": "cleanup_scan",
+                "directory": "Inbox",
+                "cleanup_scan": {
+                    "categories": ["system_clutter", "empty_directory"],
+                    "auto_clean": ["system_clutter", "empty_directory"]
+                }
+            })),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    serde_json::from_value(body).context("submitted cleanup scan")
+}
+
+async fn wait_for_cleanup_read(f: &Fixture, job: &Job, independent: &str) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let (_, queue) = f.get("/api/queue").await?;
+            let waiting = queue
+                .as_array()
+                .context("queue list")?
+                .iter()
+                .any(|item| item["job_id"] == job.id && item["file_waiting"] == 1);
+            if waiting
+                && f.page(&job.id, "").await?.items.iter().any(|item| {
+                    item.entry.path == independent && item.status == CleanupStatus::Pending
+                })
+            {
+                return anyhow::Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .context("independent cleanup candidate during a file wait")?
+}
+
+#[tokio::test]
 async fn cleanup_preview_rejects_changed_data_and_symlinked_parent() -> Result<()> {
     let f = Fixture::new().await?;
     f.write("Inbox/Data/Change.lrc", b"[00:01.00]before\n")?;

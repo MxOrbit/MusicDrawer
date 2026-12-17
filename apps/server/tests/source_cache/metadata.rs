@@ -83,7 +83,7 @@ async fn netease_association_and_metadata_survive_restart_and_obey_all_four_cach
     assert_ne!(refreshed[0].2, old[0].2);
     assert_ne!(refreshed[0].1, old[0].1);
 
-    catalog.detail_error(Some(StatusCode::BAD_GATEWAY));
+    catalog.detail_error(Some(StatusCode::FORBIDDEN));
     let saved = fs::read(library.root.join(path))?;
     let (job, rows) = library
         .run_with_status(

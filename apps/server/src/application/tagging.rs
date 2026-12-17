@@ -2,7 +2,7 @@ use super::{
     Application, Operation,
     diagnostics::error_message,
     library_scan::{LYRICS_UNVERIFIED, add_lyrics_diagnostics, lyrics_file_errors},
-    queue::{Deferred, check_cancelled, interruptible},
+    queue::{Deferred, check_cancelled, interruptible, is_retryable_file_read},
     root_key,
     tagging_match::MatchInput,
     telemetry::Stage,
@@ -27,7 +27,7 @@ use crate::{
         },
         discovery,
         filesystem::{self, FileIdentity, activity::WriteEvidence},
-        providers::TagLookup,
+        providers::{ProviderRequestError, TagLookup},
     },
 };
 use anyhow::{Context, Result};
@@ -392,6 +392,9 @@ impl Application {
         let (inspected, observed) = match inspected {
             Ok(file) => file,
             Err(error) if error.is::<TagBusy>() => return Err(error),
+            Err(error) if is_retryable_file_read(&error) => {
+                return Err(error.context(format!("inspect audio tags for {path:?}")));
+            }
             Err(error) => {
                 let message =
                     error_message(&error.context(format!("inspect audio tags for {path:?}")));
@@ -467,7 +470,7 @@ impl Application {
         let mut matches = Vec::new();
         let mut assets = AssetKeys::default();
         let mut accepted = false;
-        let mut error_reason = None;
+        let mut source_errors = Vec::new();
         let mut asset_errors = Vec::new();
         let mut reason = INSUFFICIENT_EVIDENCE;
         for diagnostic in &mut details.sources {
@@ -507,7 +510,7 @@ impl Application {
             let (result, usage) = interruptible(
                 track.scope(Box::pin(
                     self.providers
-                        .lookup_scope(options.prefer_cache, Box::pin(lookup)),
+                        .tag_lookup_scope(options.prefer_cache, Box::pin(lookup)),
                 )),
             )
             .await?;
@@ -549,7 +552,7 @@ impl Application {
                         let (detail, reason) =
                             lookup_failure(job, &path, source, Some(field), &error);
                         diagnostic.errors.push(detail);
-                        asset_errors.push((field, reason));
+                        asset_errors.push((field, reason, error));
                         asset_failure.get_or_insert(reason);
                     }
                     if !diagnostic.fields.is_empty() {
@@ -579,12 +582,34 @@ impl Application {
                     diagnostic.outcome = LookupOutcome::Failed;
                     diagnostic.reason = Some(reason.into());
                     diagnostic.errors.push(detail);
-                    error_reason.get_or_insert(reason);
+                    source_errors.push((source, reason, error));
                 }
             }
         }
         self.activity
             .exclude_lookup(&job.id, &original, lookup_start.elapsed());
+        check_cancelled()?;
+        let unresolved = source_errors
+            .into_iter()
+            .filter(|(catalog, _, _)| pending.iter().any(|&field| supports_field(*catalog, field)))
+            .map(|(catalog, reason, error)| (reason, error.context(format!("{catalog:?} lookup"))))
+            .chain(
+                asset_errors
+                    .into_iter()
+                    .filter(|(field, _, _)| pending.contains(field))
+                    .map(|(_, reason, error)| (reason, error)),
+            );
+        let mut error_reason = None;
+        for (reason, error) in unresolved {
+            error_reason.get_or_insert(reason);
+            if error.is::<ProviderRequestError>()
+                && self
+                    .file_retry_available(job, "execute", &original, &error)
+                    .await?
+            {
+                return Err(error);
+            }
+        }
         if !accepted {
             let (status, reason) = error_reason.map_or((ItemStatus::Skipped, reason), |reason| {
                 (ItemStatus::Failed, reason)
@@ -625,13 +650,7 @@ impl Application {
                 }
                 item.details = Some(details);
                 if item.status == ItemStatus::Unchanged {
-                    let unresolved_error =
-                        error_reason.filter(|_| !pending.is_empty()).or_else(|| {
-                            asset_errors.iter().find_map(|(field, reason)| {
-                                pending.contains(field).then_some(*reason)
-                            })
-                        });
-                    if let Some(reason) = unresolved_error {
+                    if let Some(reason) = error_reason {
                         item.status = ItemStatus::Failed;
                         item.reason = Some(reason.into());
                     } else if !item.missing.is_empty() {
@@ -664,6 +683,9 @@ impl Application {
                     .await
             }
             Err(error) if error.is::<TagBusy>() => Err(error),
+            Err(error) if is_retryable_file_read(&error) => {
+                Err(error.context(format!("plan tag write for {path:?}")))
+            }
             Err(error) => {
                 let reason = "tag_failed";
                 let message = error_message(&error.context(format!("plan tag write for {path:?}")));
@@ -882,6 +904,14 @@ impl Application {
             |_| {},
         ))
         .await)
+    }
+}
+
+fn supports_field(catalog: Catalog, field: TagField) -> bool {
+    match field {
+        TagField::RecordingId | TagField::ReleaseId => catalog == Catalog::Musicbrainz,
+        TagField::Artwork => catalog != Catalog::Discogs,
+        _ => true,
     }
 }
 

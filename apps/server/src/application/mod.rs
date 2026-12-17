@@ -272,6 +272,11 @@ impl Application {
         let mut after = None;
         while let Some((path, payload)) = self.store.next_intent(&job.id, after.as_deref()).await? {
             queue::check_cancelled()?;
+            after = Some(path.clone());
+            if job.kind != JobKind::ArchiveMusic && self.store.deferred_file(&job.id, &path).await?
+            {
+                continue;
+            }
             let operation = Operation::restore(job.kind, &payload);
             let operation = match operation {
                 Ok(operation) => operation,
@@ -291,18 +296,13 @@ impl Application {
                         .await;
                 }
             };
-            after = Some(path.clone());
             let replay = match self.replan_music_input(job, &path, &operation).await {
                 Ok(true) => continue,
                 Ok(false) => self.apply(job, path.clone(), operation).await,
                 Err(error) => Err(error),
             };
             if let Err(error) = replay {
-                if error.is::<tagging::TagBusy>() || error.is::<queue::Deferred>() {
-                    self.defer_error(job, &path, &error).await?;
-                } else {
-                    return Err(error);
-                }
+                self.handle_file_error(job, &path, error).await?;
             }
         }
         Ok(())

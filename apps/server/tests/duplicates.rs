@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File, FileTimes},
-    os::unix::fs::{MetadataExt, symlink},
+    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     time::{Duration, UNIX_EPOCH},
 };
@@ -90,13 +90,21 @@ impl Fixture {
     }
 
     async fn submit(&self, input: Value) -> Result<Job> {
-        let (status, body) = self.request("POST", "/api/jobs", Some(input)).await?;
-        ensure!(status == StatusCode::ACCEPTED, "submit: {status} {body}");
-        let queued: Job = serde_json::from_value(body)?;
+        let queued = self.start(input).await?;
         self.finish(&queued.id).await
     }
 
+    async fn start(&self, input: Value) -> Result<Job> {
+        let (status, body) = self.request("POST", "/api/jobs", Some(input)).await?;
+        ensure!(status == StatusCode::ACCEPTED, "submit: {status} {body}");
+        Ok(serde_json::from_value(body)?)
+    }
+
     async fn finish(&self, id: &str) -> Result<Job> {
+        self.finish_with_status(id, JobStatus::Completed).await
+    }
+
+    async fn finish_with_status(&self, id: &str, expected: JobStatus) -> Result<Job> {
         let url = format!("/api/jobs/{id}");
         tokio::time::timeout(Duration::from_secs(15), async {
             loop {
@@ -104,7 +112,7 @@ impl Fixture {
                 ensure!(status == StatusCode::OK, "get job: {status} {body}");
                 let job: Job = serde_json::from_value(body)?;
                 if job.status.is_terminal() {
-                    ensure!(job.status == JobStatus::Completed, "job failed: {job:?}");
+                    ensure!(job.status == expected, "unexpected job status: {job:?}");
                     return Ok(job);
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -320,6 +328,83 @@ async fn compares_real_wav_files_and_pages_filtered_groups() -> Result<()> {
 }
 
 #[tokio::test]
+async fn directory_scan_groups_matches_across_pages_after_a_discovery_error() -> Result<()> {
+    const FIRST: &str = "Inbox/A-first.wav";
+    const LAST: &str = "Inbox/Z-match.wav";
+    const BLOCKED: &str = "Inbox/Blocked";
+    const OTHER: u16 = 137;
+    let f = Fixture::new().await?;
+    f.wav(FIRST, 211)?;
+    f.copy(FIRST, LAST)?;
+    for index in 0..OTHER {
+        f.wav(&format!("Inbox/Solo-{index:03}.wav"), index + 10)?;
+    }
+    let blocked = f.root.join(BLOCKED);
+    fs::create_dir(&blocked)?;
+    f.wav("Inbox/Blocked/hidden.wav", 197)?;
+    let original_permissions = fs::metadata(&blocked)?.permissions();
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000))?;
+    let unreadable = fs::read_dir(&blocked).is_err();
+    let result = async {
+        let queued = f
+            .start(json!({"kind":"find_duplicates", "directory":"Inbox"}))
+            .await?;
+        let expected = if unreadable {
+            JobStatus::PartiallyFailed
+        } else {
+            JobStatus::Completed
+        };
+        f.finish_with_status(&queued.id, expected).await
+    }
+    .await;
+    fs::set_permissions(&blocked, original_permissions)?;
+
+    let job = result?;
+    assert_eq!(job.failed, if unreadable { 1 } else { 0 });
+    assert_eq!(
+        job.unchanged,
+        i64::from(OTHER) + if unreadable { 2 } else { 3 }
+    );
+    let group = f.only_group(&job).await?;
+    assert_eq!(
+        evidence(&group, FIRST, LAST),
+        Some(DuplicateEvidence::IdenticalFile)
+    );
+    assert_eq!(
+        f.preview(&group_url(&job, &group), &[LAST]).await?.audio,
+        [LAST]
+    );
+
+    let items = format!(
+        "/api/jobs/{}/items?include_unchanged=true&offset=128",
+        job.id
+    );
+    let (status, rows) = f.request("GET", &items, None).await?;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    let rows: Vec<JobFile> = serde_json::from_value(rows)?;
+    assert!(rows.iter().any(|row| row.result.path == LAST));
+    if unreadable {
+        let (status, rows) = f
+            .request(
+                "GET",
+                &format!("/api/jobs/{}/items?reason=discovery_failed", job.id),
+                None,
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{rows}");
+        let rows: Vec<JobFile> = serde_json::from_value(rows)?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].result.path, BLOCKED);
+        let url = format!("/api/jobs/{}/items/{}/details", job.id, rows[0].id);
+        let (status, body) = f.request("GET", &url, None).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let details: JobFileDetails = serde_json::from_value(body)?;
+        assert_eq!(details.file_errors[0].stage, FileErrorStage::Discover);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn selected_ids_compare_edited_audio_and_exclude_same_path_replacements() -> Result<()> {
     const EDITED: &str = "Inbox/Edited.wav";
     const COPY: &str = "Inbox/Copy.wav";
@@ -433,6 +518,63 @@ async fn manual_selected_comparison_waits_for_an_in_place_edit_and_refuses_a_rep
     assert!(rows.iter().any(|row| row.result.path == REPLACED
         && row.result.reason.as_deref() == Some("source_file_changed")));
     assert_eq!(fs::read(f.root.join(REPLACED))?, before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn directory_scan_rejects_a_replacement_while_a_candidate_is_waiting() -> Result<()> {
+    use rustix::fs::{FlockOperation, flock};
+
+    const LOCKED: &str = "Inbox/A-locked.wav";
+    const FIRST: &str = "Inbox/First.wav";
+    const COPY: &str = "Inbox/Second.wav";
+    let f = Fixture::new().await?;
+    f.wav(LOCKED, 17)?;
+    f.wav(FIRST, 29)?;
+    f.copy(FIRST, COPY)?;
+    let lock = File::open(f.root.join(LOCKED))?;
+    flock(&lock, FlockOperation::LockExclusive)?;
+    let queued = f
+        .start(json!({"kind":"find_duplicates", "directory":"Inbox"}))
+        .await?;
+    let stats_url = format!("/api/jobs/{}/stats", queued.id);
+    let items_url = format!("/api/jobs/{}/items?include_unchanged=true", queued.id);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let (status, stats) = f.request("GET", &stats_url, None).await?;
+            ensure!(status == StatusCode::OK, "{stats}");
+            let (status, items) = f.request("GET", &items_url, None).await?;
+            ensure!(status == StatusCode::OK, "{items}");
+            let rows: Vec<JobFile> = serde_json::from_value(items)?;
+            if stats["file_waiting"]["paths"] == json!([LOCKED])
+                && rows.iter().any(|row| row.result.path == COPY)
+            {
+                assert!(rows.iter().all(|row| row.result.path != LOCKED));
+                return anyhow::Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .context("locked candidate did not wait while its siblings were compared")??;
+
+    f.copy(FIRST, "Outside/replacement.wav")?;
+    fs::rename(f.root.join("Outside/replacement.wav"), f.root.join(LOCKED))?;
+    flock(lock, FlockOperation::Unlock)?;
+    let job = f.finish(&queued.id).await?;
+    assert_eq!((job.unchanged, job.skipped, job.failed), (2, 1, 0));
+    let group = f.only_group(&job).await?;
+    assert_eq!(group.files.len(), 2);
+    assert_eq!(
+        evidence(&group, FIRST, COPY),
+        Some(DuplicateEvidence::IdenticalFile)
+    );
+    let (status, items) = f.request("GET", &items_url, None).await?;
+    assert_eq!(status, StatusCode::OK, "{items}");
+    let rows: Vec<JobFile> = serde_json::from_value(items)?;
+    assert!(rows.iter().any(|row| {
+        row.result.path == LOCKED && row.result.reason.as_deref() == Some("source_file_changed")
+    }));
     Ok(())
 }
 

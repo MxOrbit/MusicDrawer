@@ -28,6 +28,7 @@ use crate::domain::tagging::{
     Artwork, MatchCriteria, MatchMode, TagField, TagValues, lyrics_have_body,
 };
 
+pub(crate) use self::http::ProviderRequestError;
 use self::http::{Http, Service, endpoint};
 pub use self::kugou::DEFAULT_KUGOU;
 pub use self::kuwo::DEFAULT_KUWO;

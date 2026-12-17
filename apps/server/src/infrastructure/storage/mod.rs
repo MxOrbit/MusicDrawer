@@ -58,11 +58,13 @@ macro_rules! with_pool {
 
 macro_rules! delete_deferred {
     ($conn:expr, $job:expr, $path:expr) => {{
-        sqlx::query("DELETE FROM job_deferred_files WHERE job_id = $1 AND path = $2")
-            .bind($job)
-            .bind($path)
-            .execute($conn)
-            .await?;
+        sqlx::query(
+            "DELETE FROM task_file_work WHERE job_id = $1 AND path = $2 AND stage = 'execute'",
+        )
+        .bind($job)
+        .bind($path)
+        .execute($conn)
+        .await?;
     }};
 }
 
@@ -74,7 +76,7 @@ macro_rules! delete_job_deferrals {
             .bind($job)
             .execute($conn)
             .await?;
-        sqlx::query("DELETE FROM job_deferred_files WHERE job_id = $1")
+        sqlx::query("DELETE FROM task_file_work WHERE job_id = $1")
             .bind($job)
             .execute($conn)
             .await?;
@@ -306,6 +308,12 @@ macro_rules! transition_job {
                 if status == $crate::domain::jobs::JobStatus::Completed
                     && matches!(effective, "completed" | "partially_failed" | "failed")
                 {
+                    if kind == "scan" {
+                        sqlx::query("DELETE FROM task_file_work WHERE job_id = $1 AND stage = 'cleanup_discovery'")
+                            .bind(id)
+                            .execute($conn)
+                            .await?;
+                    }
                     // Only discard an edit once its original path has a durable result
                     // and no checkpoint still needs reconciliation.
                     sqlx::query(
@@ -468,6 +476,7 @@ mod archive_scope;
 mod cleanup;
 mod dispatch;
 mod duplicates;
+mod file_work;
 pub(crate) mod inventory;
 pub(crate) mod listeners;
 mod managed_links;

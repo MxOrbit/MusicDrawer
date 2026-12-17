@@ -744,7 +744,7 @@ async fn plan_scans_after_tag_failure_and_makes_the_same_id_available_for_import
             let failing = failing.load(Ordering::Relaxed);
             async move {
                 if failing {
-                    StatusCode::BAD_GATEWAY.into_response()
+                    StatusCode::FORBIDDEN.into_response()
                 } else {
                     tag_metadata(uri).await.into_response()
                 }

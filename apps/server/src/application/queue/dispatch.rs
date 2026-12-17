@@ -28,6 +28,7 @@ use crate::{
     infrastructure::{
         discovery::ReadChanged,
         filesystem::{activity::MoveBusy, lyrics},
+        providers::ProviderRequestError,
     },
 };
 
@@ -459,9 +460,15 @@ fn resource_wait(reason: ResourceReason, delay: Duration) -> ResourceWait {
     }
 }
 
-fn failure_kind(error: &anyhow::Error) -> FailureKind {
+pub(in crate::application) fn failure_kind(error: &anyhow::Error) -> FailureKind {
     use FailureKind::{Internal, Permanent, Retry};
 
+    if let Some(request) = error.downcast_ref::<ProviderRequestError>() {
+        return Retry(match request {
+            ProviderRequestError::Network => RetryClass::Network,
+            ProviderRequestError::Upstream(_) => RetryClass::Upstream,
+        });
+    }
     for cause in error.chain() {
         if let Some(error) = cause.downcast_ref::<sqlx::Error>() {
             return match error {

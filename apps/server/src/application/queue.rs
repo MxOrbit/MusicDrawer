@@ -1,6 +1,9 @@
 mod admission;
 mod dispatch;
+mod file_work;
 mod timeouts;
+
+pub(super) use file_work::is_retryable_file_read;
 
 use super::albums::music::MusicRun;
 use super::{
@@ -605,6 +608,11 @@ impl Application {
                 if self.store.has_input_item(&job.id, &path).await? {
                     return Ok(());
                 }
+                if retry
+                    && let Some(failure) = self.file_retry_failure(job, "execute", &path).await?
+                {
+                    return self.record_file_failure(job, &path, failure).await;
+                }
                 if job.origin.is_some() && !self.source_path_owned(job, &path).await? {
                     let issue = FileError {
                         stage: FileErrorStage::Verify,
@@ -644,15 +652,14 @@ impl Application {
                     self.store.clear_deferred(&job.id, &path).await?;
                 }
             }
-            Err(e) if e.is::<TagBusy>() || e.is::<Deferred>() => {
-                self.defer_error(job, &path, &e).await?;
+            Err(error) => {
+                self.handle_file_error(job, &path, error).await?;
                 if let Some(run) = archive
                     && self.store.has_input_item(&job.id, &path).await?
                 {
                     Box::pin(self.complete_archive_path(job, run, &path)).await?;
                 }
             }
-            Err(e) => return Err(e),
         }
         Ok(())
     }
@@ -769,7 +776,6 @@ impl Application {
         let mut next = None;
         let mut input_open = true;
         let mut retries = VecDeque::new();
-        let mut retry_cursor = None;
         let mut retry_poll = Instant::now();
         let mut retry_on_progress = false;
         let mut deferred_wait = false;
@@ -858,7 +864,9 @@ impl Application {
                         incoming.close();
                         abort.send_replace(true);
                     }
-                    if !input_open && (retry_on_progress || running.is_empty()) {
+                    // Any completed worker can have persisted a deadline
+                    // earlier than the one we were waiting for.
+                    if !input_open {
                         retry_poll = Instant::now();
                         retry_on_progress = false;
                         deferred_wait = false;
@@ -868,35 +876,28 @@ impl Application {
                     deferred_wait = false;
                 }
                 due = async {
-                    let now = now_millis()?;
-                    let ready = self.store.next_deferred(
-                        &job.id, retry_cursor.as_deref(), now, RETRY_PAGE,
-                    ).await?;
-                    let earliest = if ready.is_empty() {
-                        self.store.earliest_deferred(&job.id).await?
-                    } else {
-                        None
-                    };
-                    anyhow::Ok((ready, earliest, now))
+                    let active: Vec<_> = dispatched.keys().map(String::as_str).collect();
+                    let scheduled = self.store.scheduled_file_work(&job.id, &active, RETRY_PAGE).await?;
+                    anyhow::Ok((scheduled, now_millis()?))
                 }, if check_retries && !retry_delayed =>
                 {
                     match due {
-                        Ok((ready, earliest, now)) if ready.is_empty() => {
-                            retry_cursor = None;
-                            if let Some(at) = earliest {
+                        Ok((scheduled, now)) => {
+                            if let Some((_, at)) = scheduled.first().filter(|(_, at)| *at > now) {
                                 let delay = at.saturating_sub(now).max(1);
                                 retry_poll = Instant::now() + Duration::from_millis(delay as u64);
-                                deferred_wait = at > now;
-                            } else if running.is_empty() {
-                                break;
-                            } else {
-                                // Only a running file can create another retry.
+                                deferred_wait = true;
+                            } else if scheduled.is_empty() {
+                                if running.is_empty() {
+                                    break;
+                                }
                                 retry_on_progress = true;
+                            } else {
+                                retries = scheduled.into_iter()
+                                    .take_while(|(_, at)| *at <= now)
+                                    .map(|(path, _)| path)
+                                    .collect();
                             }
-                        }
-                        Ok((ready, _, _)) => {
-                            retry_cursor = ready.last().cloned();
-                            retries = ready.into();
                         }
                         Err(failure) => {
                             error = Some(failure);

@@ -2657,16 +2657,21 @@ async fn queue_contract(url: &str, store: &Store) -> Result<()> {
     assert!(reopened.cancel_requested(running).await?);
     assert!(reopened.deferred_file(running, "a.flac").await?);
     assert!(!reopened.deferred_file(running, "A.flac").await?);
+    let first = reopened.scheduled_file_work(running, &[], 1).await?;
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].0, "a.flac");
+    assert!(first[0].1 <= now);
+    let without_active = reopened
+        .scheduled_file_work(running, &["a.flac"], 2)
+        .await?;
     assert_eq!(
-        reopened.next_deferred(running, None, now, 1).await?,
-        ["a.flac"]
+        without_active
+            .iter()
+            .map(|(path, _)| path.as_str())
+            .collect::<Vec<_>>(),
+        ["b.flac", "z.flac"],
     );
-    assert_eq!(
-        reopened
-            .next_deferred(running, Some("a.flac"), now, 2)
-            .await?,
-        ["b.flac", "z.flac"]
-    );
+    assert!(without_active.iter().all(|(_, at)| *at <= now));
     reopened
         .save_intent(running, "a.flac", "acknowledge this write")
         .await?;
@@ -2677,7 +2682,13 @@ async fn queue_contract(url: &str, store: &Store) -> Result<()> {
     assert!(!reopened.deferred_file(running, "a.flac").await?);
     reopened.clear_deferred(running, "b.flac").await?;
     assert_eq!(
-        reopened.next_deferred(running, None, now, 3).await?,
+        reopened
+            .scheduled_file_work(running, &[], 3)
+            .await?
+            .into_iter()
+            .filter(|(_, at)| *at <= now)
+            .map(|(path, _)| path)
+            .collect::<Vec<_>>(),
         ["z.flac"]
     );
     reopened
@@ -2819,6 +2830,48 @@ impl Fixture {
             .await?)
         })
     }
+}
+
+async fn file_retry_contract(url: &str, store: &Store) -> Result<()> {
+    use task_engine::{Failure, FailureKind, RetryClass};
+
+    let root = "file-retry-root";
+    let mut scan = job("file-retry-scan", 1);
+    scan.kind = JobKind::Scan;
+    store.create_scoped(&scan, root).await?;
+    store.set_status(&scan.id, JobStatus::Running, None).await?;
+    let failure = Failure {
+        kind: FailureKind::Retry(RetryClass::FileChanged),
+        detail: "file changed while reading".into(),
+    };
+    let stage = "library_scan";
+    let path = "changing.flac";
+    let before = jiff::Timestamp::now().as_millisecond();
+    let at = store
+        .retry_file(&scan.id, stage, path, &failure)
+        .await?
+        .expect("first read change schedules a retry");
+    assert!((before + 1_000..=jiff::Timestamp::now().as_millisecond() + 1_100).contains(&at));
+
+    let reopened = Store::connect(url).await?;
+    reopened.recover_queue(root, before).await?;
+    assert_eq!(
+        reopened.file_retry_at(&scan.id, stage, path).await?,
+        Some(at)
+    );
+    assert_eq!(
+        reopened.file_retry_at(&scan.id, "execute", path).await?,
+        None
+    );
+    assert_eq!(
+        reopened.snapshot(&scan.id).await?.unwrap().status,
+        JobStatus::Queued
+    );
+    reopened
+        .cancel_confirmed(&scan.id, &Default::default())
+        .await?;
+    assert_eq!(reopened.file_retry_at(&scan.id, stage, path).await?, None);
+    Ok(())
 }
 
 async fn move_receipt_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result<()> {
@@ -3982,6 +4035,7 @@ async fn storage_contract() -> Result<()> {
     concurrency_contract(&store).await?;
     link_repair_contract(url, &store).await?;
     queue_contract(url, &store).await?;
+    Box::pin(file_retry_contract(url, &store)).await?;
     move_receipt_contract(url, &store, &mut fixture).await?;
     statistics_rollback_contract(&store, &mut fixture).await?;
     statistics::contract(url, &store).await?;
