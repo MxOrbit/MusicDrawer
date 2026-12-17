@@ -95,44 +95,48 @@ macro_rules! settle_duplicate_receipt {
     ($conn:expr, $work:expr, $postgres:expr, $receipt:expr) => {{
         let work = $work;
         macro_rules! group_query {
-                () => {
-                    "SELECT j.root_key, g.completed_operation, g.group_json FROM duplicate_queue q
+                    () => {
+                        "SELECT j.root_key, g.completed_operation, g.action IS NULL, g.group_json
+                 FROM duplicate_queue q
                  JOIN duplicate_groups g ON g.job_id = q.job_id AND g.group_id = q.group_id
                  JOIN jobs j ON j.id = g.job_id WHERE q.id = $1"
-                };
-            }
+                    };
+                }
         // A connection can disappear while its COMMIT is still in flight.
-        // SQLite starts the report with an immediate transaction. Lock the
-        // group on PostgreSQL so the read sees the settled business commit.
+        // Match by operation ID so PostgreSQL locks the group even if its
+        // visible version still has a pending action. Check the receipt after
+        // the row lock returns. SQLite already has an immediate transaction.
         let select = if $postgres {
             concat!(group_query!(), " FOR UPDATE OF g")
         } else {
             group_query!()
         };
         let id = &work.spec().id.step;
-        let outcome: Option<(String, Option<String>, String)> = sqlx::query_as(select)
+        let outcome: Option<(String, Option<String>, bool, String)> = sqlx::query_as(select)
             .bind(id)
             .fetch_optional($conn)
             .await?;
-        if let Some((root, Some(operation), payload)) = outcome
+        if let Some((root, Some(operation), true, payload)) = outcome
             && &operation == id
         {
             if let Some(receipt) = $receipt {
                 // This result was committed by the business transaction.
                 // Capture it while admission still pins its history.
-                receipt.lock().unwrap().replace(DuplicateReceipt {
-                    root,
-                    group: serde_json::from_str(&payload)?,
-                });
+                receipt.lock().unwrap().replace(
+                    $crate::infrastructure::storage::DuplicateReceipt {
+                        root,
+                        group: serde_json::from_str(&payload)?,
+                    },
+                );
             }
-            work.settle(Some(Terminal::Succeeded));
+            work.settle(Some(task_engine::Terminal::Succeeded));
             true
         } else {
             false
         }
     }};
 }
-pub(super) use settle_duplicate_receipt;
+pub(in crate::infrastructure::storage) use settle_duplicate_receipt;
 
 // A cleanup operation's business status remains running while it has a
 // reservation. Only the durable claim consumes a task slot.
@@ -300,8 +304,10 @@ macro_rules! projection_for_operation {
 pub(in crate::infrastructure::storage) use projection_for_operation;
 
 macro_rules! recover_operation_claims {
-    ($conn:expr, $root:expr) => {{
-        use $crate::infrastructure::storage::dispatch::{cleanup_receipt, save_work};
+    ($conn:expr, $root:expr, $postgres:expr) => {{
+        use $crate::infrastructure::storage::dispatch::{
+            cleanup_receipt, save_work, settle_duplicate_receipt,
+        };
         let payloads: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
             "SELECT w.payload, c.status, c.error FROM task_work w JOIN jobs j ON j.id = w.job_id
              LEFT JOIN cleanup_operations c ON c.id = w.cleanup_id
@@ -316,6 +322,28 @@ macro_rules! recover_operation_claims {
                 .as_deref()
                 .map($crate::infrastructure::storage::enum_value::<$crate::domain::jobs::JobStatus>)
                 .transpose()?;
+            if status.is_none()
+                && settle_duplicate_receipt!(
+                    $conn,
+                    &mut work,
+                    $postgres,
+                    None::<
+                        &std::sync::Mutex<
+                            Option<$crate::infrastructure::storage::DuplicateReceipt>,
+                        >,
+                    >
+                )
+            {
+                // The business commit is authoritative even if the last worker
+                // received a connection error before it could report completion.
+                $crate::infrastructure::storage::admission_deletions::finish_duplicate_work!(
+                    $conn,
+                    &work.spec().id.step,
+                    $crate::domain::jobs::JobStatus::Completed,
+                    None
+                );
+                continue;
+            }
             if let Some(status) = status.filter(|status| status.is_terminal()) {
                 work.settle(cleanup_receipt(status, error)?);
             } else {

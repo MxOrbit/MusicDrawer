@@ -78,6 +78,9 @@ pub enum Attempt {
     Reconcile(ResourceWait),
     /// Confirm that the worker has reached a safe point after cancellation.
     Cancelled,
+    /// Stop at a durable checkpoint so the service can release the claim
+    /// through the same recovery path it uses after an unplanned exit.
+    Suspended,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -109,6 +112,10 @@ impl Report {
         &self.claim
     }
 
+    pub fn is_suspended(&self) -> bool {
+        matches!(self.resolution, Resolution::Suspended)
+    }
+
     /// Record a failure after the adapter verified that no effects need
     /// reconciliation. Read-only operations can report this directly.
     pub fn verified_failure(claim: Claim, failure: Failure) -> Self {
@@ -134,6 +141,7 @@ pub(crate) enum Resolution {
     Wait(ResourceWait),
     Reconcile(ResourceWait),
     Cancelled,
+    Suspended,
 }
 
 pub struct Engine<S, C> {
@@ -166,6 +174,7 @@ impl<S: Storage, C: Clock> Engine<S, C> {
             Ok(Attempt::Wait(wait)) => Resolution::Wait(wait),
             Ok(Attempt::Reconcile(wait)) => Resolution::Reconcile(wait),
             Ok(Attempt::Cancelled) => Resolution::Cancelled,
+            Ok(Attempt::Suspended) => Resolution::Suspended,
             Ok(Attempt::Failed { failure, effects }) => {
                 resolve_failure(executor, &claim, failure, effects).await
             }
@@ -178,6 +187,9 @@ impl<S: Storage, C: Clock> Engine<S, C> {
     }
 
     pub async fn complete(&self, report: &Report) -> Result<bool, S::Error> {
+        if report.is_suspended() {
+            return Ok(false);
+        }
         self.store
             .complete(report, self.clock.now(), rand::random())
             .await

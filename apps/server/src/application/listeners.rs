@@ -138,37 +138,45 @@ impl Application {
         // Use the configured root's startup identity so an unavailable root
         // can still be reported for its existing subscriptions.
         let inventory_root = self.inventory_root_key()?;
-        let mut sources = self.store.listener_health_sources(inventory_root).await?;
-        sources.retain(|(source, incident)| listener_enabled(&source.config) || incident.is_some());
-        if sources.is_empty() {
+        let inspect = async {
+            let mut sources = self.store.listener_health_sources(inventory_root).await?;
+            sources.retain(|(source, incident)| {
+                listener_enabled(&source.config) || incident.is_some()
+            });
+            if sources.is_empty() {
+                return Ok(Vec::new());
+            }
+            let root = self.root.clone();
+            let outcomes = spawn_blocking(move || {
+                let current_root = root_key(&root).ok();
+                sources
+                    .into_iter()
+                    .map(|(source, previous)| {
+                        let failure = if listener_enabled(&source.config) {
+                            filesystem::open_directory(&root, &source.config.directory)
+                                .and_then(|_| {
+                                    ensure!(
+                                        current_root.as_deref() == Some(source.root_key.as_str()),
+                                        "the configured music root points to a different directory"
+                                    );
+                                    Ok(())
+                                })
+                                .err()
+                                .map(|error| error_message(&error))
+                        } else {
+                            None
+                        };
+                        (source, previous, failure)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await?;
+            anyhow::Ok(outcomes)
+        };
+        let Some(outcomes) = self.while_automation_running(inspect).await else {
             return Ok(());
-        }
-        let root = self.root.clone();
-        let outcomes = spawn_blocking(move || {
-            let current_root = root_key(&root).ok();
-            sources
-                .into_iter()
-                .map(|(source, previous)| {
-                    let failure = if listener_enabled(&source.config) {
-                        filesystem::open_directory(&root, &source.config.directory)
-                            .and_then(|_| {
-                                ensure!(
-                                    current_root.as_deref() == Some(source.root_key.as_str()),
-                                    "the configured music root points to a different directory"
-                                );
-                                Ok(())
-                            })
-                            .err()
-                            .map(|error| error_message(&error))
-                    } else {
-                        None
-                    };
-                    (source, previous, failure)
-                })
-                .collect::<Vec<_>>()
-        })
-        .await?;
-        for (source, previous, failure) in outcomes {
+        };
+        for (source, previous, failure) in outcomes? {
             let failure = failure.or_else(|| {
                 source
                     .config
@@ -176,6 +184,9 @@ impl Application {
                     .then(|| native_error(&source.id))
                     .flatten()
             });
+            if self.shutdown.requested() {
+                return Ok(());
+            }
             self.store
                 .sync_listener_incident(&source, previous.as_ref(), failure.as_deref())
                 .await?;

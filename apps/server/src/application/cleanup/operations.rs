@@ -292,6 +292,7 @@ impl Application {
         let worker_operation: Arc<str> = operation.into();
         let cancel = queue::CANCEL.try_with(Clone::clone).ok();
         let abort = queue::DISPATCH_ABORT.try_with(Clone::clone).ok();
+        let shutdown = queue::SHUTDOWN.try_with(Clone::clone).ok();
         let mut after = None;
         let mut exhausted = false;
         let library_delete = job.kind == JobKind::LibraryDelete;
@@ -330,6 +331,10 @@ impl Application {
                     }
                 });
                 while !exhausted && pending.len() < buffer_limit {
+                    if let Err(error) = queue::check_cancelled() {
+                        run_error = Some(error);
+                        break;
+                    }
                     match self
                         .store
                         .next_cleanup_target(operation, after, cancel_only)
@@ -341,7 +346,7 @@ impl Application {
                             let wake = waits
                                 .get(&target.ordinal)
                                 .copied()
-                                .filter(|at| !cancel_only && *at > SystemClock.now());
+                                .filter(|at| *at > SystemClock.now());
                             if let Some(at) = wake {
                                 earliest = Some(earliest.map_or(at, |other| other.min(at)));
                             }
@@ -363,6 +368,10 @@ impl Application {
                     }
                 }
                 while run_error.is_none() && active.len() < active_limit {
+                    if let Err(error) = queue::check_cancelled() {
+                        run_error = Some(error);
+                        break;
+                    }
                     // Serialize writers in a parent while a target is active.
                     // Parked targets were checked above for operand conflicts.
                     let Some(index) = pending.iter().enumerate().position(|(index, (scope, _))| {
@@ -387,8 +396,10 @@ impl Application {
                     let operation = worker_operation.clone();
                     let cancel = cancel.clone();
                     let abort = abort.clone();
+                    let shutdown = shutdown.clone();
                     workers.spawn(async move {
                         let run = async move {
+                            queue::check_cancelled()?;
                             // Other confirmed members of this directory can
                             // have been removed since the target was queued.
                             let target = if refresh_members {
@@ -436,8 +447,14 @@ impl Application {
                                 None => run.await,
                             }
                         };
-                        let result = match abort {
-                            Some(signal) => queue::DISPATCH_ABORT.scope(signal, run).await,
+                        let run = async {
+                            match abort {
+                                Some(signal) => queue::DISPATCH_ABORT.scope(signal, run).await,
+                                None => run.await,
+                            }
+                        };
+                        let result = match shutdown {
+                            Some(signal) => queue::SHUTDOWN.scope(signal, run).await,
                             None => run.await,
                         };
                         (ordinal, result)

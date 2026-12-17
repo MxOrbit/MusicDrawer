@@ -1,6 +1,7 @@
 use std::{collections::HashMap, time::Duration};
 
 use anyhow::{Context, Result, ensure};
+use futures_util::{FutureExt, future::BoxFuture};
 use tokio::{
     sync::{mpsc, oneshot},
     task::spawn_blocking,
@@ -14,39 +15,90 @@ use super::{
 };
 use crate::domain::sources::EventIdentity;
 use crate::{
-    application::{SourceChanged, diagnostics::error_message},
+    application::{SourceChanged, diagnostics::error_message, queue::Stopping},
     domain::{
         jobs::{Job, JobKind, TagSelection},
         sources::{FileScope, Source, StepMode},
     },
-    infrastructure::monitor::{self, Monitor, MonitorEvents},
+    infrastructure::monitor::{self, Monitor, MonitorEvents, WatchEvent},
 };
+
+type WatchBatch = (MonitorEvents, Option<Vec<WatchEvent>>);
+
+struct NativeWatch {
+    monitor: Monitor,
+    receive: BoxFuture<'static, WatchBatch>,
+}
+
+impl NativeWatch {
+    fn new() -> Result<Self> {
+        let (monitor, events) = Monitor::new()?;
+        Ok(Self {
+            monitor,
+            receive: Self::next_batch(events),
+        })
+    }
+
+    fn next_batch(mut events: MonitorEvents) -> BoxFuture<'static, WatchBatch> {
+        async move {
+            let batch = events.recv().await;
+            (events, batch)
+        }
+        .boxed()
+    }
+
+    async fn recv(&mut self) -> Option<Vec<WatchEvent>> {
+        let (events, batch) = self.receive.as_mut().await;
+        self.receive = Self::next_batch(events);
+        batch
+    }
+
+    async fn close(watch: Option<Self>) {
+        if let Some(Self { monitor, receive }) = watch {
+            // Keep the same receive future across select branches. Closing the
+            // monitor wakes idle receives and lets an active native poll finish.
+            drop(monitor);
+            let _ = receive.await;
+        }
+    }
+}
 
 #[derive(Default)]
 struct FileListeners {
     sources: Vec<Source>,
     configured_directories: HashMap<String, String>,
-    native: Option<(Monitor, MonitorEvents)>,
     windows: Windows,
     errors: HashMap<String, String>,
 }
 
 impl FileListeners {
-    async fn refresh(&mut self, app: &Application) -> Result<()> {
-        let mut sources = app
-            .store
-            .sources_for_root(app.inventory_root_key()?)
-            .await?;
-        let configured_directories = sources
-            .iter()
-            .map(|source| (source.id.clone(), source.config.directory.clone()))
-            .collect();
-        app.normalize_directory_paths(
-            sources
-                .iter_mut()
-                .map(|source| &mut source.config.directory),
-        )
-        .await?;
+    async fn refresh(&mut self, app: &Application, native: &mut Option<NativeWatch>) -> Result<()> {
+        let Some(sources) = app
+            .while_automation_running(async {
+                let mut sources = app
+                    .store
+                    .sources_for_root(app.inventory_root_key()?)
+                    .await?;
+                let configured_directories = sources
+                    .iter()
+                    .map(|source| (source.id.clone(), source.config.directory.clone()))
+                    .collect();
+                app.normalize_directory_paths(
+                    sources
+                        .iter_mut()
+                        .map(|source| &mut source.config.directory),
+                )
+                .await?;
+                anyhow::Ok((sources, configured_directories))
+            })
+            .await
+        else {
+            return Ok(());
+        };
+        let (sources, configured_directories) = sources?;
+        if app.shutdown.requested() {
+            return Ok(());
+        }
         self.windows.reconcile(&self.sources, &sources);
         self.errors.retain(|id, _| {
             sources
@@ -54,10 +106,10 @@ impl FileListeners {
                 .any(|source| source.id == *id && source.config.files_enabled())
         });
         if sources.iter().any(|source| source.config.files_enabled()) {
-            if self.native.is_none() {
-                self.native = Some(Monitor::new()?);
+            if native.is_none() {
+                *native = Some(NativeWatch::new()?);
             }
-            let (monitor, _) = self.native.as_mut().unwrap();
+            let monitor = &mut native.as_mut().unwrap().monitor;
             for old in &self.sources {
                 if !sources
                     .iter()
@@ -70,18 +122,22 @@ impl FileListeners {
                 .iter()
                 .filter(|source| source.config.files_enabled())
             {
+                if app.shutdown.requested() {
+                    return Ok(());
+                }
                 monitor.register(&source.id, &app.root, &source.config.directory)?;
             }
         } else {
-            self.native = None;
+            NativeWatch::close(native.take()).await;
         }
         self.sources = sources;
         self.configured_directories = configured_directories;
-        app.check_listener_health(|id| {
-            self.native
-                .as_ref()
-                .and_then(|(monitor, _)| monitor.failure(id))
-                .or_else(|| self.errors.get(id).cloned())
+        let monitor = native.as_ref().map(|watch| &watch.monitor);
+        let errors = &self.errors;
+        app.check_listener_health(move |id| {
+            monitor
+                .and_then(|monitor| monitor.failure(id))
+                .or_else(|| errors.get(id).cloned())
         })
         .await
     }
@@ -90,6 +146,22 @@ impl FileListeners {
         tracing::warn!(%source, %error, "could not process file notification");
         self.errors.insert(source, error_message(&error));
     }
+
+    async fn dispatch_ready(&mut self, app: &Application) {
+        // Native events carry the original notification time. Allow the
+        // coalescer to deliver a last write just before the deadline.
+        let now = Instant::now() - monitor::COALESCE;
+        for batch in self.windows.ready(&self.sources, now) {
+            match app.enqueue_file_batch(self, &batch).await {
+                Ok(()) => {
+                    self.errors.remove(&batch.source_id);
+                }
+                Err(error) if error.is::<Stopping>() => return,
+                Err(error) if error.is::<SourceChanged>() => (),
+                Err(error) => self.failure(batch.source_id, error),
+            }
+        }
+    }
 }
 
 impl Application {
@@ -97,53 +169,68 @@ impl Application {
         self,
         mut reload: mpsc::Receiver<oneshot::Sender<()>>,
     ) {
-        self.queue.wait_ready().await;
+        if self
+            .while_automation_running(self.queue.wait_ready())
+            .await
+            .is_none()
+        {
+            return;
+        }
         let mut state = FileListeners::default();
+        let mut native: Option<NativeWatch> = None;
         let mut health = interval(Duration::from_secs(5));
         let mut deadlines = interval(Duration::from_millis(100));
         health.set_missed_tick_behavior(MissedTickBehavior::Skip);
         deadlines.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        loop {
+        'listening: while !self.shutdown.requested() {
             let ack = tokio::select! {
+                _ = self.shutdown.wait() => break,
                 request = reload.recv() => {
-                    let Some(sender) = request else { return };
+                    let Some(sender) = request else { break };
                     Some(sender)
                 }
                 _ = health.tick() => None,
-                Some(events) = async { state.native.as_mut().unwrap().1.recv().await }, if state.native.is_some() => {
+                Some(events) = async { native.as_mut().unwrap().recv().await }, if native.is_some() => {
                     for event in events {
-                        match self.own_event(&event).await {
-                            Ok(false) => state.windows.observe(&state.sources, event),
-                            Ok(true) => (),
-                            Err(error) => state.failure(event.source_id, error),
+                        match self.while_automation_running(self.own_event(&event)).await {
+                            None => break 'listening,
+                            Some(Ok(false)) => state.windows.observe(&state.sources, event),
+                            Some(Ok(true)) => (),
+                            Some(Err(error)) => state.failure(event.source_id, error),
                         }
                     }
                     continue;
                 }
                 _ = deadlines.tick(), if !state.windows.is_empty() => {
-                    // Native events carry the original notification time. Allow the
-                    // coalescer to deliver a last write just before the deadline.
-                    let now = Instant::now() - monitor::COALESCE;
-                    for batch in state.windows.ready(&state.sources, now) {
-                        match self.enqueue_file_batch(&state, &batch).await {
-                            Ok(()) => { state.errors.remove(&batch.source_id); }
-                            Err(error) if error.is::<SourceChanged>() => (),
-                            Err(error) => state.failure(batch.source_id, error),
+                    let dispatch = state.dispatch_ready(&self);
+                    tokio::pin!(dispatch);
+                    tokio::select! {
+                        biased;
+                        _ = self.shutdown.wait() => {
+                            drop(reload);
+                            // Preparation stops on shutdown. A submission
+                            // underway is still awaited through commit.
+                            tokio::join!(NativeWatch::close(native.take()), dispatch);
+                            return;
                         }
+                        () = &mut dispatch => {}
                     }
                     continue;
                 }
             };
-            if let Err(error) = state.refresh(&self).await {
+            if let Err(error) = state.refresh(&self, &mut native).await {
                 tracing::warn!(%error, "could not refresh directory listeners");
             }
             if let Some(ack) = ack {
                 let _ = ack.send(());
             }
         }
+        drop(reload);
+        NativeWatch::close(native).await;
     }
 
     async fn enqueue_file_batch(&self, state: &FileListeners, batch: &ReadyBatch) -> Result<()> {
+        ensure!(!self.shutdown.requested(), Stopping);
         let source = state
             .sources
             .iter()
@@ -168,14 +255,20 @@ impl Application {
             trigger.files.as_ref() == Some(&batch.event.filter),
             SourceChanged
         );
-        let (mut run, mut steps) = self
-            .resolve_plan(&state.sources, source, plan, trigger, None)
-            .await?;
-        let versions = if batch.event.scope == FileScope::Unit {
-            self.event_versions(batch.paths.clone()).await?
-        } else {
-            Vec::new()
-        };
+        let (mut run, mut steps, versions) = self
+            .while_automation_running(async {
+                let (run, steps) = self
+                    .resolve_plan(&state.sources, source, plan, trigger, None)
+                    .await?;
+                let versions = if batch.event.scope == FileScope::Unit {
+                    self.event_versions(batch.paths.clone()).await?
+                } else {
+                    Vec::new()
+                };
+                anyhow::Ok((run, steps, versions))
+            })
+            .await
+            .ok_or(Stopping)??;
         let freeze = |job: &mut Job| {
             let origin = job.origin.as_mut().expect("resolved plan origin");
             origin.file_event = Some(batch.event.clone());
@@ -200,6 +293,7 @@ impl Application {
             }
             scanned |= step.job.kind == JobKind::Scan;
         }
+        ensure!(!self.shutdown.requested(), Stopping);
         ensure!(
             self.store
                 .enqueue_plan_at(source, configured, &run, &steps, None)

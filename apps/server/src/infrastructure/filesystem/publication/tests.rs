@@ -347,7 +347,7 @@ fn a_lost_exchange_without_birth_evidence_keeps_both_files_pending() -> Result<(
         || Ok(()),
         None,
     )?;
-    assert!(matches!(result, Outcome::Pending(reason) if reason.contains("birth")));
+    assert!(matches!(result, Outcome::Unverified(_)));
     assert_eq!(fs::read(path)?, b"old lyric");
     assert_eq!(fs::read(fixture.root.join(LYRIC))?, b"new lyric");
     Ok(())

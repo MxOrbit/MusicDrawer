@@ -3,6 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::application::queue::{check_shutdown, spawn_publication};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use tokio::task::spawn_blocking;
@@ -151,14 +152,15 @@ impl Application {
         removal: &mut Removal,
     ) -> Result<()> {
         while let Some(work) = removal.aliases.last_mut() {
+            check_shutdown()?;
             let root = self.root.clone();
             let path = work.path().to_owned();
             let end = if let Some(checkpoint) = &work.checkpoint {
                 let checkpoint = checkpoint.clone();
-                match spawn_blocking(
-                    self.activity
-                        .recording(move || links::advance_remove(&root, &checkpoint)),
-                )
+                match spawn_publication(self.activity.recording(move || {
+                    check_shutdown()?;
+                    links::advance_remove(&root, &checkpoint)
+                }))
                 .await?
                 .map_err(|error| deletion_error(Some(&path), error))?
                 {

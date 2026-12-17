@@ -291,6 +291,7 @@ impl Application {
                     || error.is::<tokio::task::JoinError>()
                     || error.is::<CleanupEvidenceConflict>()
                     || queue::is_cancellation(&error)
+                    || error.is::<queue::Stopping>()
                 {
                     return Err(error);
                 }
@@ -582,7 +583,9 @@ impl Application {
                         .await?;
                 }
                 Err(error)
-                    if queue::is_cancellation(&error) || error.is::<CleanupEvidenceConflict>() =>
+                    if queue::is_cancellation(&error)
+                        || error.is::<queue::Stopping>()
+                        || error.is::<CleanupEvidenceConflict>() =>
                 {
                     return Err(error);
                 }

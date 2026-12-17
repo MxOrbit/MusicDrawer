@@ -21,7 +21,8 @@ macro_rules! history_fenced {
             SELECT 1 FROM jobs m
             WHERE (m.id = j.id OR m.id IN (SELECT step_id FROM workflow_steps WHERE run_id = j.id))
             AND (m.status = 'running'
-                OR EXISTS (SELECT 1 FROM task_work w WHERE w.job_id = m.id AND w.state = 'running')
+                OR EXISTS (SELECT 1 FROM task_work w WHERE w.job_id = m.id
+                           AND (w.state = 'running' OR (w.queue_id IS NOT NULL AND w.state = 'waiting')))
                 OR EXISTS (SELECT 1 FROM file_intents f WHERE f.job_id = m.id)
                 OR EXISTS (SELECT 1 FROM archive_disposition_work d WHERE d.job_id = m.id AND d.recovering)
                 OR EXISTS (SELECT 1 FROM duplicate_groups d WHERE d.job_id = m.id AND d.action IS NOT NULL)
@@ -312,10 +313,12 @@ impl Store {
             let repair = sqlx::query_as(
                 "SELECT f.job_id, f.path, f.payload FROM file_intents f
                  JOIN jobs j ON j.id = f.job_id
-                 WHERE j.root_key = $1 AND j.status IN (
-                      'cancelled', 'failed', 'interrupted', 'partially_completed', 'partially_failed'
-                 )
-                   AND (f.inventory_source IS NOT NULL OR f.inventory_target IS NOT NULL)
+                 WHERE j.root_key = $1 AND j.status NOT IN ('queued', 'running')
+                   AND NOT EXISTS (SELECT 1 FROM job_items i WHERE i.job_id = f.job_id
+                                   AND i.path = f.path AND i.reason = 'recovery_unavailable')
+                   AND (f.inventory_source IS NOT NULL OR f.inventory_target IS NOT NULL
+                        OR EXISTS (SELECT 1 FROM job_items i WHERE i.job_id = f.job_id
+                                   AND i.path = f.path AND i.reason = 'album_link_pending'))
                    AND (CAST($2 AS TEXT) IS NULL OR f.job_id > $2 OR (f.job_id = $2 AND f.path > $3))
                  ORDER BY f.job_id, f.path LIMIT 1",
             )
@@ -326,6 +329,84 @@ impl Store {
             .await?;
             tx.commit().await?;
             Ok(repair)
+        })
+    }
+
+    /// Keep the journal and its reservation. A repair diagnostic must never
+    /// replace a receipt already committed by the original writer.
+    pub(crate) async fn record_terminal_file_repair_issue(
+        &self,
+        id: &str,
+        payload: &str,
+        item: &crate::domain::jobs::JobItem,
+    ) -> Result<()> {
+        begin_write!(&self.pool, pool, tx, {
+            let locked: bool = sqlx::query_scalar(
+                "UPDATE jobs SET revision = revision WHERE id = $1
+                 AND status NOT IN ('queued', 'running') RETURNING TRUE",
+            )
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .unwrap_or(false);
+            if locked {
+                let needs_item: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM file_intents WHERE job_id = $1
+                                        AND path = $2 AND payload = $3)
+                       AND NOT EXISTS (SELECT 1 FROM job_items WHERE job_id = $1 AND path = $2)",
+                )
+                .bind(id)
+                .bind(&item.path)
+                .bind(payload)
+                .fetch_one(&mut *tx)
+                .await?;
+                if needs_item {
+                    super::write_file_result(&mut *tx, id, item, None, None, None).await?;
+                }
+            }
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    pub(crate) async fn has_link_repair_outcome(&self, id: &str, path: &str) -> Result<bool> {
+        with_pool!(&self.pool, pool, {
+            Ok(sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM job_items WHERE job_id = $1 AND path = $2
+                 AND reason IS DISTINCT FROM 'recovery_unavailable')",
+            )
+            .bind(id)
+            .bind(path)
+            .fetch_one(pool)
+            .await?)
+        })
+    }
+
+    pub(crate) async fn file_repair_needs_review(&self, id: &str, path: &str) -> Result<bool> {
+        with_pool!(&self.pool, pool, {
+            Ok(sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM job_items WHERE job_id = $1 AND path = $2
+                 AND reason = 'recovery_unavailable')",
+            )
+            .bind(id)
+            .bind(path)
+            .fetch_one(pool)
+            .await?)
+        })
+    }
+
+    pub(crate) async fn terminal_cleanup_repairs(&self, root: &str) -> Result<Vec<String>> {
+        with_pool!(&self.pool, pool, {
+            Ok(sqlx::query_scalar(
+                "SELECT o.id FROM cleanup_operations o JOIN jobs j ON j.id = o.job_id
+                 WHERE j.root_key = $1 AND j.status NOT IN ('queued', 'running')
+                   AND o.position IS NULL AND o.status = 'running'
+                   AND (j.kind = 'library_delete' OR (j.kind = 'scan' AND j.cleanup_scan IS NOT NULL))
+                 ORDER BY o.id",
+            )
+            .bind(root)
+            .fetch_all(pool)
+            .await?)
         })
     }
 

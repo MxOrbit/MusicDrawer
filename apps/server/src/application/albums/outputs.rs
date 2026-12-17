@@ -144,7 +144,7 @@ impl Application {
     ) -> Result<()> {
         let key = self.inventory_root_key()?;
         let mut cursor: Option<(String, String, String)> = None;
-        loop {
+        while !self.shutdown.requested() {
             let after = cursor
                 .as_ref()
                 .map(|(scope, id, slot)| (scope.as_str(), id.as_str(), slot.as_str()));

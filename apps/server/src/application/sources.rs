@@ -4,7 +4,7 @@ mod plans;
 mod scheduler;
 mod windows;
 
-use std::path::Path;
+use std::{future::Future, path::Path};
 
 use anyhow::{Context, Result, ensure};
 use rustix::{
@@ -118,6 +118,19 @@ enum DiscoveredInput {
 }
 
 impl Application {
+    /// Race cancel-safe preparation and waits against shutdown. Once admitted,
+    /// submissions are awaited through the storage transaction.
+    pub(super) async fn while_automation_running<T>(
+        &self,
+        future: impl Future<Output = T>,
+    ) -> Option<T> {
+        tokio::select! {
+            biased;
+            _ = self.shutdown.wait() => None,
+            output = future => Some(output),
+        }
+    }
+
     pub(crate) async fn normalize_directory_paths<'a>(
         &self,
         paths: impl IntoIterator<Item = &'a mut String>,
@@ -189,12 +202,16 @@ impl Application {
     }
 
     pub(crate) async fn sources_changed(&self) {
-        for reload in [&self.reload_listeners, &self.reload_sources] {
-            let (send, ack) = oneshot::channel();
-            if reload.send(send).await.is_ok() {
-                let _ = ack.await;
-            }
-        }
+        let _ = self
+            .while_automation_running(async {
+                for reload in [&self.reload_listeners, &self.reload_sources] {
+                    let (send, ack) = oneshot::channel();
+                    if reload.send(send).await.is_ok() {
+                        let _ = ack.await;
+                    }
+                }
+            })
+            .await;
     }
 
     pub(super) async fn source_grace_seconds(&self, job: &Job, path: &str) -> Result<Option<u64>> {
@@ -607,6 +624,53 @@ fn discover_versions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn shutdown_releases_unready_monitors_and_a_pending_reload() -> Result<()> {
+        use std::time::Duration;
+
+        use futures_util::FutureExt;
+
+        use crate::{
+            application::queue::Queue,
+            infrastructure::{providers::Providers, storage::Store},
+        };
+
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let mut app = Application::start(
+            root,
+            Store::connect("sqlite::memory:").await?,
+            Providers::new()?,
+        );
+        app.queue = Queue::new(Duration::from_secs(1));
+        let (send_timers, timer_requests) = mpsc::channel(1);
+        let (_send_files, file_requests) = mpsc::channel(1);
+        let (request, queued_ack) = oneshot::channel();
+        send_timers.send(request).await?;
+        let timers = app.clone().monitor_sources(timer_requests);
+        let files = app.clone().monitor_file_events(file_requests);
+
+        let (reload_listeners, mut requests) = mpsc::channel(1);
+        let caller = Application {
+            reload_listeners,
+            ..app.clone()
+        };
+        let reload = caller.sources_changed();
+        tokio::pin!(timers, files, reload);
+        assert!(timers.as_mut().now_or_never().is_none());
+        assert!(files.as_mut().now_or_never().is_none());
+        assert!(reload.as_mut().now_or_never().is_none());
+        let held_ack = requests.try_recv()?;
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(app.shutdown(), timers, files, reload);
+            assert!(queued_ack.await.is_err());
+            assert!(held_ack.is_closed());
+        })
+        .await?;
+        Ok(())
+    }
 
     #[test]
     fn event_scope_tag_discovery_uses_only_frozen_inputs() -> Result<()> {

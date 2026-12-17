@@ -73,6 +73,25 @@ impl Store {
         .await
     }
 
+    pub(crate) async fn link_repair_scope(
+        &self,
+        job: &str,
+        path: &str,
+    ) -> Result<Option<(String, String)>> {
+        with_pool!(&self.pool, pool, {
+            Ok(sqlx::query_as(
+                "SELECT COALESCE(f.inventory_source, f.path),
+                        COALESCE(f.inventory_target, NULLIF(i.actual_path, ''), f.path)
+                 FROM file_intents f JOIN job_items i ON i.job_id = f.job_id AND i.path = f.path
+                 WHERE f.job_id = $1 AND f.path = $2 AND i.reason = 'album_link_pending'",
+            )
+            .bind(job)
+            .bind(path)
+            .fetch_optional(pool)
+            .await?)
+        })
+    }
+
     pub(crate) async fn managed_links_at_spelling(
         &self,
         root_key: &str,

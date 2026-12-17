@@ -219,6 +219,9 @@ pub(super) fn mapping_error(
     path: &str,
     error: anyhow::Error,
 ) -> anyhow::Error {
+    if error.is::<filesystem::PublicationUnverified>() {
+        return error;
+    }
     let detail = error_message(&error.context(format!("Record archive mapping at {path:?}")));
     Deferred::reconciliation(stage, detail).into()
 }
@@ -802,6 +805,7 @@ impl Application {
         };
         let ignored = job.output_ignore();
         let observed = super::queue::spawn_publication(self.activity.recording(move || {
+            super::queue::check_shutdown()?;
             let primary = &group.primary;
             let mut moved = if let Some(assembly) = &group.assembly {
                 MovedFile {
@@ -1024,6 +1028,8 @@ impl Application {
         }
         let (mut moved, version, mut group, new_receipt) = match observed {
             Ok(result) => result,
+            Err(error) if error.is::<super::queue::Stopping>() => return Err(error),
+            Err(error) if error.is::<filesystem::PublicationUnverified>() => return Err(error),
             Err(error) if error.is::<Deferred>() => return Err(error),
             Err(error) if error.is::<filesystem::UnpublishedMove>() => {
                 return self.store.clear_file_inventory_scope(&job.id, &path).await;

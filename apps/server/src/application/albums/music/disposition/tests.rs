@@ -56,6 +56,7 @@ fn application(root: PathBuf, store: Store) -> Result<Application> {
         reload_sources: mpsc::channel(1).0,
         reload_listeners: mpsc::channel(1).0,
         mutation: Default::default(),
+        shutdown: Default::default(),
     })
 }
 

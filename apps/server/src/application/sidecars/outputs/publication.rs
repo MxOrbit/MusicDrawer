@@ -66,7 +66,8 @@ impl Application {
         let ignored = job.output_ignore();
         let (mut work, result) = spawn_publication(self.activity.recording(move || {
             let mut work = work;
-            let step = work.advance_protected(&root, &activity, guard, prior, ignored);
+            let step = crate::application::queue::check_shutdown()
+                .and_then(|()| work.advance_protected(&root, &activity, guard, prior, ignored));
             (work, step)
         }))
         .await?;

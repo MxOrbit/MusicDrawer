@@ -396,6 +396,17 @@ impl std::fmt::Display for UnpublishedMove {
 
 impl std::error::Error for UnpublishedMove {}
 
+#[derive(Debug)]
+pub(crate) struct PublicationUnverified(pub(crate) &'static str);
+
+impl std::fmt::Display for PublicationUnverified {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for PublicationUnverified {}
+
 fn validate_move(intent: &Intent, same_directory: bool) -> Result<()> {
     let (_, source) = split_path(&intent.path).context("invalid source path")?;
     ensure!(
@@ -667,6 +678,18 @@ fn apply_move(
                         parent,
                     )),
                 );
+            }
+            if reason == reasons.incomplete
+                && std::iter::once(&audio).chain(&lyrics).any(|entry| {
+                    entry.position == Position::Conflict
+                        && !entry.source_matches
+                        && !entry.destination_matches
+                })
+            {
+                return Err(anyhow::Error::new(PublicationUnverified(
+                    "An input of the partially published move no longer matches its recorded identities",
+                ))
+                .context(merge_audio::Incomplete { item }));
             }
             return Ok(with_rename_errno(item, operation_error.as_ref()));
         }

@@ -1547,7 +1547,8 @@ impl Application {
         let root = self.root.clone();
         let job = job.clone();
         Ok(spawn_publication(self.activity.recording(move || {
-            let step = work.advance(&job, &root, &activity, guard);
+            let step = super::queue::check_shutdown()
+                .and_then(|()| work.advance(&job, &root, &activity, guard));
             (work, step)
         }))
         .await?)

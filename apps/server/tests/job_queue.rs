@@ -259,6 +259,38 @@ async fn in_place_archive_waits_for_tag_lookup_then_rereads_the_new_value() -> R
 }
 
 #[tokio::test]
+async fn shutdown_releases_a_running_job_for_recovery_without_starting_its_follower() -> Result<()>
+{
+    let f = Fixture::new(Search::Pause).await?;
+    f.wav(LOCKED, TITLE, Some("Artist"), None)?;
+    f.wav(SIBLING, TITLE, Some("Artist"), Some(DATE))?;
+    let before = f.bytes(LOCKED)?;
+    let active = f.submit(tag_request("Inbox", &["date"])).await?;
+    wait_for_lookup(&f).await?;
+    eventually("independent file result", || async {
+        Ok((f.items(&active).await?.len() == 1).then_some(()))
+    })
+    .await?;
+    let follower = f.submit(json!({"kind":"scan","directory":"Inbox"})).await?;
+    f.wait_blockers(&follower, &[&active]).await?;
+
+    tokio::time::timeout(Duration::from_secs(5), f.app.shutdown()).await?;
+    assert_eq!(f.bytes(LOCKED)?, before);
+    assert_eq!(f.status(&active).await?.status, JobStatus::Queued);
+    assert_eq!(f.items(&active).await?.len(), 1);
+    assert!(f.store.job_attempts(&follower.id).await?.is_empty());
+
+    let reopened = Fixture::open(f._temp.clone(), Search::Reply).await?;
+    let finished = reopened.finished(&active, JobStatus::Completed).await?;
+    assert_eq!((finished.updated, finished.unchanged), (1, 1));
+    assert_eq!(reopened.items(&active).await?.len(), 2);
+    assert_ne!(reopened.bytes(LOCKED)?, before);
+    reopened.finished(&follower, JobStatus::Completed).await?;
+    assert_eq!(reopened.store.job_attempts(&follower.id).await?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn whole_album_archive_waits_for_contained_tag_write_then_moves_fresh_album() -> Result<()> {
     let f = Fixture::new(Search::Pause).await?;
     let album = "Inbox/Release folder";

@@ -92,10 +92,11 @@ macro_rules! save_work {
 }
 
 pub(super) use operations::cleanup_receipt;
+use operations::projection_for_operation;
 pub(super) use operations::{
     cancel_operation_work, insert_operation_work, new_operation_work, recover_operation_claims,
+    settle_duplicate_receipt,
 };
-use operations::{projection_for_operation, settle_duplicate_receipt};
 pub(super) use {insert_work, read_work, save_work};
 
 pub(super) fn projection(work: &Work) -> Result<(&'static str, Option<Timestamp>)> {
@@ -143,6 +144,7 @@ macro_rules! end_attempt {
             .await?;
     };
 }
+pub(super) use end_attempt;
 
 macro_rules! settle_receipt {
     ($conn:expr, $job:expr, $work:expr, $status:expr) => {{
@@ -162,14 +164,14 @@ macro_rules! settle_receipt {
 pub(super) use settle_receipt;
 
 macro_rules! compact_task_receipts {
-    ($conn:expr, $root:expr, $run:expr, $now:expr) => {{
+    ($conn:expr, $root:expr, $run:expr, $now:expr, $finish_run:expr) => {{
         use $crate::infrastructure::storage::dispatch::{read_work, save_work, settle_receipt};
         let run: Option<&str> = $run;
         let terminal: Vec<(String, String, String)> = sqlx::query_as(
             "SELECT w.job_id, w.run_id, j.status FROM task_work w JOIN jobs j ON j.id = w.job_id
              WHERE j.root_key = $1 AND w.queue_id IS NOT NULL
                AND (CAST($2 AS TEXT) IS NULL OR w.run_id = $2)
-               AND w.state = 'running' AND j.status NOT IN ('queued', 'running')",
+               AND w.state IN ('running', 'waiting') AND j.status NOT IN ('queued', 'running')",
         )
         .bind($root)
         .bind(run)
@@ -183,7 +185,8 @@ macro_rules! compact_task_receipts {
                 read_work!($conn, &job).expect("the queue lock protects the selected work");
             settle_receipt!($conn, &job, &mut work, status);
             save_work!($conn, &work, None);
-            if run != job {
+            $crate::infrastructure::storage::dispatch::end_attempt!($conn, &job, $now);
+            if $finish_run && run != job {
                 $crate::infrastructure::storage::workflows::finish_task_run!($conn, &run, $now);
             }
         }
@@ -611,18 +614,20 @@ impl Store {
     async fn claim_committed(&self, claim: &Claim, token: &str) -> Result<bool> {
         begin_write!(&self.pool, pool, tx, {
             lock_queue!(&mut *tx);
-            let payload: Option<String> = sqlx::query_scalar(
-                "SELECT payload FROM task_work WHERE step_id = $1 AND claim_token = $2",
+            // A token identifies one invocation and is written atomically with
+            // its claim. The queue lock orders this read after the uncertain COMMIT.
+            let committed: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM task_work WHERE step_id = $1 AND claim_token = $2
+                                AND run_id = $3 AND state = 'running')",
             )
             .bind(&claim.id().step)
             .bind(token)
-            .fetch_optional(&mut *tx)
+            .bind(&claim.id().run)
+            .fetch_one(&mut *tx)
             .await?;
-            let committed = payload
-                .map(|payload| serde_json::from_str::<Work>(&payload))
-                .transpose()?
-                .is_some_and(|work| work.owns_claim(claim));
-            tx.commit().await?;
+            // The read already resolved ownership. This transaction only took
+            // the queue lock and its release cannot change the claim's outcome.
+            let _ = tx.rollback().await;
             Ok(committed)
         })
     }

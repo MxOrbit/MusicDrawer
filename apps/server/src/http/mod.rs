@@ -43,6 +43,7 @@ use axum::{
     },
     routing::get,
 };
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -606,6 +607,7 @@ async fn events(
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     let first = lookup(&app, &id).await?;
+    let stop = app.clone();
     let stream = async_stream::stream! {
         let mut current = first;
         let mut last = None;
@@ -622,7 +624,8 @@ async fn events(
                 Err(_) => break,
             }
         }
-    };
+    }
+    .take_until(async move { stop.stopping().await });
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 

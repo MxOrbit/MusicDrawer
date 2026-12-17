@@ -42,6 +42,7 @@ async fn restart_naming_requires_the_original_members_and_current_publication() 
         reload_sources: tokio::sync::mpsc::channel(1).0,
         reload_listeners: tokio::sync::mpsc::channel(1).0,
         mutation: Default::default(),
+        shutdown: Default::default(),
     };
     let mut job = queued(JobKind::ArchiveMusic, String::new())?;
     job.archive_music = Some(serde_json::from_value(serde_json::json!({

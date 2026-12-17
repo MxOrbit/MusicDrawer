@@ -28,7 +28,7 @@ use crate::domain::media::Media;
 use crate::domain::organization::AlbumTags;
 use crate::domain::tagging::{SearchHints, TagField, TagValues, TaggingOptions, lyrics_have_body};
 use crate::infrastructure::filesystem::{
-    DirectoryId, FileIdentity, PinnedDirectory,
+    DirectoryId, FileIdentity, PinnedDirectory, PublicationUnverified,
     activity::{self, GuardResult},
     open_parent,
     publication::{FileProof, Outcome, Placement, Target, open_exact},
@@ -1107,8 +1107,19 @@ fn advance_checked(
     published_only: bool,
     before_publish: &impl Fn() -> Result<()>,
 ) -> Result<Step> {
-    let (dir, name) =
-        open_parent(root, &intent.path).context("open tag file's parent directory")?;
+    let parent_changed = || PublicationUnverified("The tag output's parent directory changed");
+    let parent = || {
+        open_parent(root, &intent.path).map_err(|error| {
+            if intent.output_identity().is_some()
+                && crate::infrastructure::filesystem::denied_path(&error)
+            {
+                error.context(parent_changed())
+            } else {
+                error
+            }
+        })
+    };
+    let (dir, name) = parent().context("open tag file's parent directory")?;
     if let Err(error) = activity::lock_move_directory(&dir) {
         if error.is::<activity::MoveBusy>() {
             return Err(TagBusy::Locked.into());
@@ -1124,9 +1135,8 @@ fn advance_checked(
     }
     let current_parent = || -> Result<()> {
         ensure!(
-            dir.ancestors == intent.ancestors
-                && open_parent(root, &intent.path)?.0.ancestors == intent.ancestors,
-            "tag directory changed"
+            dir.ancestors == intent.ancestors && parent()?.0.ancestors == intent.ancestors,
+            parent_changed()
         );
         Ok(())
     };
@@ -1199,7 +1209,9 @@ fn advance_checked(
                 current_parent()?;
                 ensure!(
                     open_exact(&dir, name, original, false)?.is_some(),
-                    "cannot prove tag write has not published: source and staged replacement changed"
+                    PublicationUnverified(
+                        "The original and staged tag output no longer match the publication evidence"
+                    )
                 );
                 Ok(())
             };
@@ -1232,7 +1244,9 @@ fn advance_checked(
                     current_parent()?;
                     ensure!(
                         output.still_named(&dir, name)?,
-                        "published tag replacement changed"
+                        PublicationUnverified(
+                            "The published tag output changed before verification"
+                        )
                     );
                     Ok(Step::Done(intent.report(item)))
                 }
@@ -1254,6 +1268,7 @@ fn advance_checked(
                     &file.proof,
                     "Tag exchange displaced unexpected audio; restored that file",
                 ),
+                Ok(Outcome::Unverified(reason)) => Err(PublicationUnverified(reason).into()),
                 Ok(Outcome::Pending(reason)) => {
                     preserve_intent = true;
                     anyhow::bail!("cannot acknowledge published tags: {reason}")
@@ -1434,6 +1449,7 @@ fn advance_checked(
             Err(TagBusy::Locked.into())
         }
         Err(error) if published_only => Err(error),
+        Err(error) if error.is::<PublicationUnverified>() => Err(error),
         Err(error) if error.downcast_ref::<TagBusy>() == Some(&TagBusy::Changed) => {
             retry_from_source(&dir, &temp_name, intent)
         }

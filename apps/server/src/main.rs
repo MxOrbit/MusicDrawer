@@ -10,21 +10,83 @@ use musicdrawer::{
         storage::Store,
     },
 };
-use std::{env, path::PathBuf, time::Duration};
-use tokio::net::TcpListener;
+use std::{env, future::IntoFuture, path::PathBuf, time::Duration};
+use tokio::{
+    net::TcpListener,
+    signal::unix::{SignalKind, signal},
+    time::timeout,
+};
 use tracing_subscriber::EnvFilter;
 
 #[cfg(all(target_os = "linux", target_env = "gnu", target_has_atomic = "64"))]
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
-#[tokio::main]
-async fn main() -> Result<()> {
+// Leave time for process exit within Kubernetes' 30-second default grace period.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(25);
+
+fn main() -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let result = runtime.block_on(run());
+    // The process deadline also covers blocking filesystem calls that have
+    // not returned. Their saved publication intents are verified at startup.
+    runtime.shutdown_background();
+    result
+}
+
+async fn run() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| "musicdrawer=info".into()),
         )
         .init();
+    let mut term = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let stop = async {
+        tokio::select! {
+            _ = term.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    };
+    tokio::pin!(stop);
+    let (app, listener, assets) = tokio::select! {
+        biased;
+        _ = &mut stop => return Ok(()),
+        initialized = initialize() => initialized?,
+    };
+
+    let stop_http = app.clone();
+    let server = axum::serve(listener, http::router(app.clone(), assets))
+        .with_graceful_shutdown(async move { stop_http.stopping().await })
+        .into_future();
+    tokio::pin!(server);
+    let result = tokio::select! {
+        biased;
+        _ = &mut stop => None,
+        result = &mut server => Some(result),
+    };
+    tracing::info!("stopping MusicDrawer");
+    let finish_http = async {
+        match result {
+            Some(result) => result,
+            None => server.await,
+        }
+    };
+    match timeout(SHUTDOWN_GRACE, async {
+        let ((), result) = tokio::join!(app.shutdown(), finish_http);
+        result
+    })
+    .await
+    {
+        Ok(result) => result?,
+        Err(_) => tracing::warn!("shutdown deadline reached with work awaiting recovery"),
+    }
+    Ok(())
+}
+
+async fn initialize() -> Result<(Application, TcpListener, PathBuf)> {
     let root = PathBuf::from(
         env::var_os("MUSIC_ROOT").context("Set MUSIC_ROOT to the mounted music directory")?,
     )
@@ -102,8 +164,7 @@ async fn main() -> Result<()> {
         "system"
     };
     tracing::info!(address = %listener.local_addr()?, allocator, "serving MusicDrawer");
-    axum::serve(listener, http::router(app, assets)).await?;
-    Ok(())
+    Ok((app, listener, assets))
 }
 
 fn history_retention_days(value: &str) -> Result<u64> {

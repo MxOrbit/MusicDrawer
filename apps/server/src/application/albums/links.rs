@@ -388,7 +388,22 @@ impl Application {
             struct Saved {
                 album_links: LinkWork,
             }
-            let saved: Saved = serde_json::from_str(&payload)?;
+            let saved: Saved = match serde_json::from_str(&payload) {
+                Ok(saved) => saved,
+                Err(error) => {
+                    // Preserve the registered aliases for the known source
+                    // while leaving unrelated paths available to other jobs.
+                    tracing::warn!(job=%id, %path, %error, "could not decode pending link repair");
+                    if let Some((source, target)) = self.store.link_repair_scope(&id, &path).await?
+                    {
+                        for row in self.store.managed_links(root, &source).await? {
+                            pending.insert(row.link_path.clone(), (row, target.clone()));
+                        }
+                    }
+                    after = Some((id, path));
+                    continue;
+                }
+            };
             for task in saved.album_links.remaining {
                 if let Some(row) = task.previous {
                     let destination = task.lyric.map_or_else(
@@ -403,14 +418,8 @@ impl Application {
         Ok(pending)
     }
 
-    // A filesystem can report an error after publishing a symlink but before
-    // we can record its receipt. Retry those files on startup and when work
-    // wakes the executor. Each checkpoint gets one turn per pass.
+    // Also reconcile links before an admitted writer takes leases on aliases.
     pub(in crate::application) async fn repair_album_links(&self) -> Result<()> {
-        #[derive(Deserialize)]
-        struct Saved {
-            album_links: LinkWork,
-        }
         let key = root_key(&self.root)?;
         let mut after: Option<(String, String)> = None;
         while let Some((id, path, payload)) = self
@@ -423,31 +432,39 @@ impl Application {
             )
             .await?
         {
-            let result: Result<()> = async {
-                let saved: Saved = serde_json::from_str(&payload)?;
-                anyhow::ensure!(
-                    saved.album_links.item.path == path,
-                    "link checkpoint path changed"
-                );
-                let _guard = self.mutation.lock().await;
-                if self.store.file_intent(&id, &path).await?.as_deref() != Some(&payload) {
-                    // Another admitted writer already advanced this repair.
-                    return Ok(());
+            if let Err(error) = self
+                .reconcile_terminal_file_intent(&id, path.clone(), &payload)
+                .await
+            {
+                if error.is::<queue::Stopping>() {
+                    return Err(error);
                 }
-                let Some(job) = self.store.snapshot(&id).await? else {
-                    return Ok(());
-                };
-                if job.status.is_terminal() {
-                    self.apply_links(&job, saved.album_links).await?;
-                }
-                Ok(())
-            }
-            .await;
-            if let Err(error) = result {
                 let detail = error_message(&error);
                 tracing::debug!(job=%id,%path,stage="link",%detail,"could not resume pending album link");
             }
             after = Some((id, path));
+        }
+        Ok(())
+    }
+
+    pub(in crate::application) async fn repair_link_intent(
+        &self,
+        job: &Job,
+        path: &str,
+        payload: &str,
+        work: LinkWork,
+    ) -> Result<()> {
+        anyhow::ensure!(work.item.path == path, "link checkpoint path changed");
+        let _guard = self.mutation.lock().await;
+        queue::check_shutdown()?;
+        if self.store.file_intent(&job.id, path).await?.as_deref() == Some(payload)
+            && self
+                .store
+                .snapshot(&job.id)
+                .await?
+                .is_some_and(|job| job.status.is_terminal())
+        {
+            self.apply_links(job, work).await?;
         }
         Ok(())
     }
@@ -653,6 +670,9 @@ impl Application {
         let scope: Vec<_> = paths.iter().map(String::as_str).collect();
         let _lease = self.queue.reserve(&job.id, &path, &scope)?;
         self.continue_links(job, work).await.or_else(|error| {
+            if error.is::<queue::Stopping>() {
+                return Err(error);
+            }
             if !job.status.is_terminal() {
                 queue::check_cancelled()?;
             }
@@ -674,6 +694,7 @@ impl Application {
         let published_only = job.status.is_terminal();
         let ignored = job.output_ignore();
         while let Some(task) = work.remaining.last().cloned() {
+            queue::check_shutdown()?;
             if !published_only {
                 queue::check_cancelled()?;
             }
@@ -770,6 +791,7 @@ impl Application {
                 }
             };
             let next = match next {
+                Err(error) if error.is::<queue::Stopping>() => return Err(error),
                 Err(error) if task.anchor.is_none() && !error.is::<MoveBusy>() => {
                     // The physical move already committed. Reporting this
                     // failure must retain the exact alias and its old target.
@@ -964,7 +986,12 @@ impl Application {
         if work.item.details.is_none() {
             work.item.details = Some(Box::default());
         }
-        if published_only && self.store.has_input_item(&job.id, &work.item.path).await? {
+        if published_only
+            && self
+                .store
+                .has_link_repair_outcome(&job.id, &work.item.path)
+                .await?
+        {
             // The pending result already committed the physical move. Its
             // old identity must not overwrite a more recent observation.
             return self.store.complete_intent(&job.id, &work.item).await;
@@ -992,6 +1019,7 @@ impl Application {
         let path = path.to_owned();
         let activity = self.activity.clone();
         queue::spawn_publication(self.activity.recording(move || {
+            queue::check_shutdown()?;
             if !terminal {
                 queue::check_cancelled()?;
             }
@@ -1033,7 +1061,12 @@ impl Application {
     }
 
     async fn pending_link(&self, job: &Job, work: &LinkWork, detail: String) -> Result<()> {
-        if job.status.is_terminal() && self.store.has_input_item(&job.id, &work.item.path).await? {
+        if job.status.is_terminal()
+            && self
+                .store
+                .has_link_repair_outcome(&job.id, &work.item.path)
+                .await?
+        {
             return Ok(());
         }
         let mut item = work

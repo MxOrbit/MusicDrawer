@@ -361,7 +361,7 @@ fn publish(
         Outcome::Restored(_) => {
             intent.pending("Original CUE changed during exchange and was restored")
         }
-        Outcome::Pending(reason) => intent.pending(format!(
+        Outcome::Pending(reason) | Outcome::Unverified(reason) => intent.pending(format!(
             "{reason}; retained CUE stage {:?}",
             proof.stage.name
         )),

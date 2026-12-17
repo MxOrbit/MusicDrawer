@@ -15,6 +15,7 @@ pub(crate) use refinement::RefinementError;
 pub(crate) mod listeners;
 pub(crate) mod queue;
 mod relocation;
+mod shutdown;
 mod sidecars;
 mod source_links;
 mod sources;
@@ -38,6 +39,7 @@ use crate::{
 use anyhow::{Context, Result};
 use futures_util::FutureExt;
 use std::{
+    future::Future,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::Arc,
@@ -75,6 +77,7 @@ pub struct Application {
     reload_sources: mpsc::Sender<oneshot::Sender<()>>,
     reload_listeners: mpsc::Sender<oneshot::Sender<()>>,
     mutation: Arc<Mutex<()>>,
+    shutdown: Arc<shutdown::Shutdown>,
 }
 
 impl Application {
@@ -117,11 +120,25 @@ impl Application {
             reload_sources,
             reload_listeners,
             mutation: Arc::new(Mutex::new(())),
+            shutdown: Default::default(),
         };
-        tokio::spawn(app.clone().work().boxed());
-        tokio::spawn(app.clone().monitor_sources(reload));
-        tokio::spawn(app.clone().monitor_file_events(listeners).boxed());
+        app.spawn_background(app.clone().work().boxed());
+        app.spawn_background(app.clone().monitor_sources(reload));
+        app.spawn_background(app.clone().monitor_file_events(listeners).boxed());
         app
+    }
+
+    pub async fn shutdown(&self) {
+        self.shutdown.drain().await;
+        self.queue.delete_replies.lock().unwrap().clear();
+    }
+
+    pub async fn stopping(&self) {
+        self.shutdown.wait().await;
+    }
+
+    fn spawn_background(&self, task: impl Future<Output = ()> + Send + 'static) {
+        self.shutdown.spawn(task);
     }
 
     pub(crate) fn inventory_root_key(&self) -> Result<&str> {
@@ -273,6 +290,9 @@ impl Application {
         while let Some((path, payload)) = self.store.next_intent(&job.id, after.as_deref()).await? {
             queue::check_cancelled()?;
             after = Some(path.clone());
+            if self.store.file_repair_needs_review(&job.id, &path).await? {
+                continue;
+            }
             if job.kind != JobKind::ArchiveMusic && self.store.deferred_file(&job.id, &path).await?
             {
                 continue;
@@ -441,6 +461,7 @@ impl Application {
     }
 
     async fn apply(&self, job: &Job, path: String, operation: Operation) -> Result<()> {
+        queue::check_shutdown()?;
         let paths = match &operation {
             Operation::Group(plan) => plan.affected_paths(),
             Operation::Links { album_links } => album_links.affected_paths(),
@@ -448,7 +469,11 @@ impl Application {
         };
         let scope: Vec<_> = paths.iter().map(String::as_str).collect();
         let _lease = self.queue.reserve(&job.id, &path, &scope)?;
-        let _guard = self.mutation.lock().await;
+        let _guard = if job.status.is_terminal() {
+            self.mutation.lock().await
+        } else {
+            queue::interruptible(self.mutation.lock()).await?
+        };
         if !job.status.is_terminal() {
             queue::check_cancelled()?;
             if !matches!(&operation, Operation::Links { .. }) {

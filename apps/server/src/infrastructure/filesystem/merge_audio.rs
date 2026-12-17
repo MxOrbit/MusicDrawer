@@ -920,6 +920,7 @@ pub(crate) fn apply(
         intent
     };
     let result = match archive::apply_observed(root, &intent.0, false, evidence) {
+        Err(error) if error.is::<super::PublicationUnverified>() => return Err(error),
         Err(error) if intent.0.audio_published(root).unwrap_or(false) => {
             crate::application::queue::check_cancelled()?;
             return Err(incomplete_error(intent, FileErrorStage::Move, &error));
@@ -945,7 +946,9 @@ pub(crate) fn reconcile(
     evidence: Option<&mut activity::WriteEvidence>,
 ) -> Result<JobItem> {
     let observed = archive::apply_observed(root, &intent.0, true, evidence).map_err(|error| {
-        if !error.is::<super::UnpublishedMove>() && intent.0.audio_published(root).unwrap_or(false)
+        if !error.is::<super::UnpublishedMove>()
+            && !error.is::<super::PublicationUnverified>()
+            && intent.0.audio_published(root).unwrap_or(false)
         {
             incomplete_error(intent, FileErrorStage::Verify, &error)
         } else {

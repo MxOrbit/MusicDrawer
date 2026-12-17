@@ -2,7 +2,10 @@ use super::{
     Application, Operation,
     diagnostics::error_message,
     library_scan::{LYRICS_UNVERIFIED, add_lyrics_diagnostics, lyrics_file_errors},
-    queue::{Deferred, check_cancelled, interruptible, is_retryable_file_read},
+    queue::{
+        Deferred, Stopping, check_cancelled, check_shutdown, interruptible, is_retryable_file_read,
+        spawn_publication,
+    },
     root_key,
     tagging_match::MatchInput,
     telemetry::Stage,
@@ -43,6 +46,7 @@ impl Application {
         path: String,
         mut intent: tagging::TagIntent,
     ) -> Result<()> {
+        check_shutdown()?;
         let track = self.telemetry.track(&job.id, &path);
         let root = self.root.clone();
         let source = intent.source_path().to_owned();
@@ -122,6 +126,7 @@ impl Application {
             })
             .await?;
         loop {
+            check_shutdown()?;
             let ready = intent.output_identity().is_some();
             if ready {
                 self.store
@@ -132,7 +137,8 @@ impl Application {
             let activity = self.activity.clone();
             let outcome = track
                 .stage(Stage::Write, async {
-                    spawn_blocking(self.activity.recording(move || {
+                    spawn_publication(self.activity.recording(move || {
+                        check_shutdown()?;
                         let step = if published_only {
                             tagging::reconcile(&root, &intent)?
                         } else {
@@ -916,6 +922,9 @@ fn supports_field(catalog: Catalog, field: TagField) -> bool {
 }
 
 fn tag_reconciliation(stage: FileErrorStage, path: &str, error: anyhow::Error) -> anyhow::Error {
+    if error.is::<Stopping>() || error.is::<filesystem::PublicationUnverified>() {
+        return error;
+    }
     let detail = error_message(&error.context(format!("reconcile tag write for {path:?}")));
     Deferred::reconciliation(stage, detail).into()
 }

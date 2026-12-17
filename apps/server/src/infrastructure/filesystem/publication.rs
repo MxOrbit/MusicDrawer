@@ -238,6 +238,7 @@ pub(crate) enum Outcome {
     SourceChanged,
     StageChanged,
     Restored(Opened),
+    Unverified(&'static str),
     Pending(&'static str),
 }
 
@@ -316,7 +317,7 @@ impl Placement<'_> {
             // An inode can be recycled across a crash. The rename invalidated
             // the old ctime, so require birth evidence on both sides instead.
             if !staged.has_birth_time() || prior.is_some_and(|old| !old.has_birth_time()) {
-                return Ok(Outcome::Pending(
+                return Ok(Outcome::Unverified(
                     "Unconfirmed publication lacks file birth times",
                 ));
             }

@@ -14,10 +14,11 @@ use crate::{
     domain::admission::normalized_path,
     domain::diagnostics::{FileError, FileErrorStage},
     domain::duplicates::DuplicateGroup,
+    domain::jobs::JobItem,
     domain::stats::{
         JobStatistics, PATH_SAMPLE_LIMIT, WorkWaitReason, WorkWaiting, WorkWaitingPath,
     },
-    infrastructure::filesystem::activity::Gate,
+    infrastructure::filesystem::{PublicationUnverified, activity::Gate},
 };
 use anyhow::Result;
 use futures_util::{FutureExt, StreamExt, stream::FuturesUnordered};
@@ -224,19 +225,40 @@ impl fmt::Display for Cancelled {
 }
 impl std::error::Error for Cancelled {}
 
+#[derive(Debug)]
+pub(super) struct Stopping;
+
+impl fmt::Display for Stopping {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("service stopping")
+    }
+}
+
+impl std::error::Error for Stopping {}
+
 tokio::task_local! {
     pub(super) static CANCEL: watch::Receiver<bool>;
     pub(super) static DISPATCH_ABORT: watch::Receiver<bool>;
+    pub(super) static SHUTDOWN: watch::Receiver<bool>;
 }
 
 pub(super) fn is_cancellation(error: &anyhow::Error) -> bool {
     error.is::<Cancelled>()
 }
 
+pub(super) fn check_shutdown() -> Result<()> {
+    if SHUTDOWN.try_with(|c| *c.borrow()).unwrap_or(false) {
+        return Err(Stopping.into());
+    }
+    Ok(())
+}
+
 pub(crate) fn check_cancelled() -> Result<()> {
-    if CANCEL.try_with(|c| *c.borrow()).unwrap_or(false)
-        || DISPATCH_ABORT.try_with(|c| *c.borrow()).unwrap_or(false)
-    {
+    if CANCEL.try_with(|c| *c.borrow()).unwrap_or(false) {
+        return Err(Cancelled.into());
+    }
+    check_shutdown()?;
+    if DISPATCH_ABORT.try_with(|c| *c.borrow()).unwrap_or(false) {
         return Err(Cancelled.into());
     }
     Ok(())
@@ -252,13 +274,18 @@ where
 {
     let cancel = CANCEL.try_with(Clone::clone).ok();
     let abort = DISPATCH_ABORT.try_with(Clone::clone).ok();
+    let shutdown = SHUTDOWN.try_with(Clone::clone).ok();
     tokio::task::spawn_blocking(move || {
         let run = || match abort {
             Some(signal) => DISPATCH_ABORT.sync_scope(signal, operation),
             None => operation(),
         };
-        match cancel {
+        let run = || match cancel {
             Some(signal) => CANCEL.sync_scope(signal, run),
+            None => run(),
+        };
+        match shutdown {
+            Some(signal) => SHUTDOWN.sync_scope(signal, run),
             None => run(),
         }
     })
@@ -271,6 +298,7 @@ pub(super) async fn interruptible<T>(future: impl Future<Output = T>) -> Result<
     tokio::select! {
         biased;
         _ = stopped(CANCEL.try_with(Clone::clone).ok()) => Err(Cancelled.into()),
+        _ = stopped(SHUTDOWN.try_with(Clone::clone).ok()) => Err(Stopping.into()),
         _ = stopped(DISPATCH_ABORT.try_with(Clone::clone).ok()) => Err(Cancelled.into()),
         output = future => Ok(output),
     }
@@ -320,6 +348,13 @@ impl fmt::Display for Deferred {
 }
 impl std::error::Error for Deferred {}
 
+fn file_recovery_issue(path: String, detail: String) -> JobItem {
+    let mut item = JobItem::failed(path, "recovery_unavailable")
+        .with_file_error(FileErrorStage::Verify, detail);
+    item.actual_path.clear();
+    item
+}
+
 impl Application {
     pub(crate) async fn job_statistics(&self, id: &str) -> Result<Option<JobStatistics>> {
         let Some(mut stats) = self.telemetry.snapshot(id).await? else {
@@ -362,16 +397,27 @@ impl Application {
         const DAY_MS: u64 = 86_400_000;
         const PAGE: u32 = 128;
         let app = self.clone();
-        tokio::spawn(async move {
-            app.queue.wait_ready().await;
+        self.spawn_background(async move {
+            tokio::select! {
+                biased;
+                _ = app.shutdown.wait() => return,
+                _ = app.queue.wait_ready() => {}
+            }
             let period = Duration::from_secs(3600);
             let mut interval = tokio::time::interval(period);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let keep = i64::try_from(retention_days.saturating_mul(DAY_MS)).unwrap_or(i64::MAX);
             loop {
-                interval.tick().await;
+                tokio::select! {
+                    biased;
+                    _ = app.shutdown.wait() => return,
+                    _ = interval.tick() => {}
+                }
                 let cutoff = jiff::Timestamp::now().as_millisecond().saturating_sub(keep);
                 loop {
+                    if app.shutdown.requested() {
+                        return;
+                    }
                     match app.prune_history(cutoff, PAGE).await {
                         Ok(true) => tokio::task::yield_now().await,
                         Ok(false) => break,
@@ -380,6 +426,9 @@ impl Application {
                             break;
                         }
                     }
+                }
+                if app.shutdown.requested() {
+                    return;
                 }
                 if let Err(error) = app.prune_archive_outputs(cutoff.div_euclid(1000)).await {
                     tracing::warn!(%error, "could not retire obsolete archive output receipts");
@@ -440,31 +489,61 @@ impl Application {
         // The workers above have drained. Disposition recovery can now
         // acknowledge completed effects or restore their private staging.
         let (_, recover) = watch::channel(false);
-        let invalid_intent = CANCEL.scope(recover, async {
-            for path in self.store.marked_inputs(&job.id).await? {
-                let Some(payload) = self.store.file_intent(&job.id, &path).await? else { continue; };
-                let operation = match Operation::restore(job.kind, &payload) {
-                    Ok(operation) => operation,
-                    Err(error) if workflow => return Ok(Some(FileError {
-                        stage: FileErrorStage::Verify,
-                        message: format!("The published operation at {path:?} could not be read: {error}"),
-                    })),
-                    Err(error) => {
-                        tracing::warn!(job=%job.id, %path, %error, "cancelled operation awaits reconciliation");
+        let review = CANCEL
+            .scope(recover, async {
+                let mut review = None;
+                for path in self.store.marked_inputs(&job.id).await? {
+                    check_shutdown()?;
+                    if self.store.file_repair_needs_review(&job.id, &path).await? {
+                        review.get_or_insert((
+                            "recovery_unavailable",
+                            format!("The saved publication at {path:?} needs review"),
+                        ));
                         continue;
                     }
-                };
-                if let Err(error) = self.apply(&repair, path.clone(), operation).boxed().await {
-                    tracing::warn!(job=%job.id, %path, %error, "cancelled operation awaits reconciliation");
+                    let Some(payload) = self.store.file_intent(&job.id, &path).await? else {
+                        continue;
+                    };
+                    let result = match Operation::restore(job.kind, &payload) {
+                        Ok(operation) => self.apply(&repair, path.clone(), operation).boxed().await,
+                        Err(error) => Err(anyhow::Error::from(error)),
+                    };
+                    if let Err(error) = result {
+                        if error.is::<Stopping>() {
+                            return Err(error);
+                        }
+                        let detail = super::diagnostics::error_message(&error);
+                        let reason = if error.is::<serde_json::Error>() {
+                            Some("invalid_intent")
+                        } else if error.is::<PublicationUnverified>() {
+                            Some("recovery_unavailable")
+                        } else {
+                            None
+                        };
+                        if let Some(reason) = reason {
+                            let detail = format!("The saved publication at {path:?}: {detail}");
+                            let item = file_recovery_issue(path.clone(), detail.clone());
+                            self.put_input_item(&job.id, &path, item).await?;
+                            review.get_or_insert((reason, detail));
+                        }
+                        tracing::warn!(job=%job.id, %path, %detail, "could not reconcile cancelled file operation");
+                    }
                 }
-            }
-            self.repair_archive_dispositions(Some(&repair)).boxed().await?;
-            anyhow::Ok(None)
-        }).await?;
-        if let Some(failure) = invalid_intent {
+                self.repair_archive_dispositions(Some(&repair)).boxed().await?;
+                Ok(review)
+            })
+            .await?;
+        if workflow && let Some((reason, message)) = review {
             return self
                 .store
-                .interrupt_job(&job.id, "invalid_intent", &failure)
+                .interrupt_job(
+                    &job.id,
+                    reason,
+                    &FileError {
+                        stage: FileErrorStage::Verify,
+                        message,
+                    },
+                )
                 .await;
         }
         if workflow && self.store.has_pending_publication(&job.id).await? {
@@ -480,6 +559,7 @@ impl Application {
     }
 
     async fn recover_startup(&self) -> Result<()> {
+        check_shutdown()?;
         let root = super::root_key(&self.root)?;
         // Classify cancelled and unsafe-to-resume work before replaying any
         // plans. Their repair pass only reconciles already-started publication.
@@ -490,41 +570,78 @@ impl Application {
     }
 
     async fn repair_pending(&self) -> Result<()> {
+        check_shutdown()?;
         self.repair_terminal_files().await?;
         self.repair_archive_dispositions(None).await?;
-        self.repair_album_links().await?;
+        check_shutdown()?;
+        let root = super::root_key(&self.root)?;
+        for id in self.store.terminal_cleanup_repairs(&root).await? {
+            check_shutdown()?;
+            let result = async {
+                let Some(job) = self
+                    .store
+                    .snapshot(&id)
+                    .await?
+                    .filter(|job| job.status.is_terminal())
+                else {
+                    return Ok(());
+                };
+                match job.kind {
+                    JobKind::LibraryDelete => self.cancel_library_delete(&job).boxed().await,
+                    JobKind::CleanupScan => self.cancel_automatic_cleanup(&job).boxed().await,
+                    _ => Ok(()),
+                }
+            }
+            .await;
+            if let Err(error) = result {
+                if error.is::<Stopping>() {
+                    return Err(error);
+                }
+                let detail = super::diagnostics::error_message(&error);
+                tracing::warn!(job=%id, %detail, "terminal cleanup awaits reconciliation");
+            }
+        }
         Ok(())
     }
 
     async fn repair_terminal_files(&self) -> Result<()> {
         let root = super::root_key(&self.root)?;
         let mut after = None::<(String, String)>;
-        while let Some((id, path, payload)) = self
-            .store
-            .next_terminal_file_repair(
-                &root,
-                after
-                    .as_ref()
-                    .map(|(id, path)| (id.as_str(), path.as_str())),
-            )
-            .await?
-        {
-            after = Some((id.clone(), path.clone()));
-            let Some(job) = self
+        loop {
+            check_shutdown()?;
+            let Some((id, path, payload)) = self
                 .store
-                .snapshot(&id)
+                .next_terminal_file_repair(
+                    &root,
+                    after
+                        .as_ref()
+                        .map(|(id, path)| (id.as_str(), path.as_str())),
+                )
                 .await?
-                .filter(|job| job.status.is_terminal())
             else {
-                continue;
+                break;
             };
+            after = Some((id.clone(), path.clone()));
             if let Err(error) = self
-                .reconcile_terminal_file_intent(&job, path.clone(), &payload)
+                .reconcile_terminal_file_intent(&id, path.clone(), &payload)
                 .boxed()
                 .await
             {
+                if error.is::<Stopping>() {
+                    return Err(error);
+                }
                 let detail = super::diagnostics::error_message(&error);
                 tracing::warn!(job=%id, %path, %detail, "terminal file operation awaiting reconciliation");
+                if error.is::<serde_json::Error>() || error.is::<PublicationUnverified>() {
+                    let item = file_recovery_issue(path, detail);
+                    if let Err(error) = self
+                        .store
+                        .record_terminal_file_repair_issue(&id, &payload, &item)
+                        .await
+                    {
+                        tracing::warn!(job=%id, %error, "could not save file repair diagnostic");
+                    }
+                }
             }
         }
         Ok(())
@@ -585,7 +702,11 @@ impl Application {
             )
         );
         match (produced, processed) {
-            (Err(cancelled), Err(error)) if cancelled.is::<Cancelled>() => Err(error),
+            (Err(cancelled), Err(error))
+                if cancelled.is::<Cancelled>() || cancelled.is::<Stopping>() =>
+            {
+                Err(error)
+            }
             (produced, processed) => produced.and(processed),
         }
     }
@@ -611,6 +732,9 @@ impl Application {
                 // A verified primary can already have a result while some
                 // secondary lyric copies still need their saved checkpoint.
                 if let Some(payload) = self.store.file_intent(&job.id, &path).await? {
+                    if self.store.file_repair_needs_review(&job.id, &path).await? {
+                        return Ok(());
+                    }
                     let op = Operation::restore(job.kind, &payload)?;
                     if !self.replan_music_input(job, &path, &op).await? {
                         return self.apply(job, path.clone(), op).await;
@@ -794,6 +918,13 @@ impl Application {
         let mut error = None;
 
         loop {
+            if error.is_none()
+                && let Err(stopped) = check_cancelled()
+            {
+                error = Some(stopped);
+                incoming.close();
+                abort.send_replace(true);
+            }
             if error.is_some() && running.is_empty() {
                 break;
             }

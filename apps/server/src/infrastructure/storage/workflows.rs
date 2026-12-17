@@ -465,7 +465,7 @@ impl Store {
         let now = Timestamp::now().as_millisecond();
         let active: Option<String> = begin_write!(&self.pool, pool, tx, {
             lock_queue!(&mut *tx);
-            super::dispatch::compact_task_receipts!(&mut *tx, &root, Some(run), now);
+            super::dispatch::compact_task_receipts!(&mut *tx, &root, Some(run), now, true);
             let active = sqlx::query_scalar(
                 "SELECT job_id FROM task_work WHERE run_id = $1 AND state = 'running'",
             )

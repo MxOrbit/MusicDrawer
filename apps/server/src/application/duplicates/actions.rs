@@ -11,7 +11,13 @@ use tokio::{sync::oneshot, task::spawn_blocking};
 
 use super::DuplicateError;
 use crate::{
-    application::{Application, diagnostics::error_message, now_millis, queue::Deferred, root_key},
+    application::{
+        Application,
+        diagnostics::error_message,
+        now_millis,
+        queue::{Deferred, check_shutdown, spawn_publication},
+        root_key,
+    },
     domain::{
         diagnostics::{FileError, FileErrorStage},
         duplicates::{DuplicateGroup, DuplicatePreview, DuplicateState},
@@ -237,7 +243,7 @@ impl Application {
         let job = job.id.clone();
         let group = id.to_owned();
         // The dispatcher owns the confirmation even if the client disconnects.
-        tokio::spawn(async move {
+        self.spawn_background(async move {
             app.queue
                 .delete_replies
                 .lock()
@@ -332,6 +338,7 @@ impl Application {
         &self,
         operation: &str,
     ) -> Result<DuplicateGroup> {
+        check_shutdown()?;
         let (names, started) = self
             .store
             .deletion_paths(operation)
@@ -569,7 +576,8 @@ impl Application {
         );
         let root = self.root.clone();
         let proofs = removal_proofs(&aliases)?;
-        let intent = spawn_blocking(move || {
+        let intent = spawn_publication(move || {
+            check_shutdown()?;
             let intent = disk::prepare(&root, &selection.selected, &selection.kept, &disk_token)
                 .context("recheck confirmed duplicate deletion")?
                 .ok_or(DuplicateError::Conflict)?;
@@ -621,12 +629,14 @@ impl Application {
         let mut restoring_locked_keeper = false;
         let proofs = std::sync::Arc::new(removal_proofs(&removal.aliases)?);
         while removal.completion.is_none() {
+            check_shutdown()?;
             ensure!(root_key(&self.root)? == key, "duplicate scan root changed");
             let root = self.root.clone();
             let intent = removal.intent;
             let proofs = proofs.clone();
-            let (old, step) = spawn_blocking(self.activity.recording(move || {
+            let (old, step) = spawn_publication(self.activity.recording(move || {
                 let step = (|| {
+                    check_shutdown()?;
                     if !proofs.is_empty() && intent.unpublished(&root)? {
                         aliases::preflight(&root, &proofs)?;
                     }
@@ -659,6 +669,9 @@ impl Application {
                         continue;
                     }
                     return self.wait_for_duplicate_lock(operation, delay, &error).await;
+                }
+                Err(error) if error.is::<crate::application::queue::Stopping>() => {
+                    return Err(error);
                 }
                 Err(error) => return Err(deletion_error(removal.intent.current_path(), error)),
             };

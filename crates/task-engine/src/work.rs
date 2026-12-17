@@ -416,6 +416,7 @@ impl Work {
             // cancellation races with the worker crossing its safe checkpoint.
             Resolution::Finish(result) => Status::Finished(result.clone()),
             Resolution::Cancelled => Status::Cancelled,
+            Resolution::Suspended => return false,
             Resolution::Retry(..) | Resolution::Wait(_) if cancel_requested => Status::Cancelled,
             Resolution::Retry(failure, class) => self.retry(failure, *class, now, jitter_sample),
             Resolution::Wait(wait) | Resolution::Reconcile(wait) => self.wait(wait, started_at),

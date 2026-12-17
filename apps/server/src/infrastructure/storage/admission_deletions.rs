@@ -13,34 +13,52 @@ macro_rules! finish_duplicate_work {
         let operation: &str = $op;
         let status: $crate::domain::jobs::JobStatus = $status;
         let detail: Option<&str> = $detail;
-        let pending: Option<(String, String, String)> = sqlx::query_as(
-            "SELECT g.job_id, g.group_id, g.group_json FROM duplicate_groups g
+        let pending: Option<(String, String, String, String)> = sqlx::query_as(
+            "SELECT g.job_id, g.group_id, g.action, g.group_json FROM duplicate_groups g
              JOIN duplicate_queue q ON q.job_id = g.job_id AND q.group_id = g.group_id
-             WHERE q.id = $1 AND g.action IS NOT NULL",
+             WHERE q.id = $1 AND g.action IS NOT NULL AND g.completed_operation IS NULL",
         )
         .bind(operation)
         .fetch_optional(&mut *conn)
         .await?;
-        if let Some((job, group, json)) = pending {
-            // Keep the journal, the scope, and all committed deletions in history.
-            // Terminal work will no longer participate in admission.
+        let retained = if let Some((job, group, action, previous)) = pending {
             let json = $crate::infrastructure::storage::admission_deletions::review_diagnostic(
-                &json, status, detail,
+                &previous, status, detail,
             )?;
+            // The publication transaction can advance the journal or commit
+            // its final result after the read above. Update only that snapshot.
             sqlx::query(
-                "UPDATE duplicate_groups SET group_json = $3 WHERE job_id = $1 AND group_id = $2",
+                "UPDATE duplicate_groups AS g SET group_json = $5
+                 WHERE g.job_id = $1 AND g.group_id = $2 AND g.action = $3 AND g.group_json = $4
+                   AND g.completed_operation IS NULL AND EXISTS (
+                       SELECT 1 FROM duplicate_queue q WHERE q.id = $6
+                           AND q.job_id = g.job_id AND q.group_id = g.group_id
+                   )",
             )
             .bind(job)
             .bind(group)
+            .bind(action)
+            .bind(previous)
             .bind(json)
+            .bind(operation)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected()
+                == 1
+        } else {
+            false
+        };
+        if !retained {
+            // Keep the reservation and work row if a newer journal is pending.
+            sqlx::query(
+                "DELETE FROM duplicate_queue AS q WHERE q.id = $1 AND NOT EXISTS (
+                    SELECT 1 FROM duplicate_groups g WHERE g.job_id = q.job_id
+                        AND g.group_id = q.group_id AND g.action IS NOT NULL
+                )",
+            )
+            .bind(operation)
             .execute(&mut *conn)
             .await?;
-        } else {
-            // The admission row owns the work row through a cascading foreign key.
-            sqlx::query("DELETE FROM duplicate_queue WHERE id = $1")
-                .bind(operation)
-                .execute(&mut *conn)
-                .await?;
         }
     }};
 }

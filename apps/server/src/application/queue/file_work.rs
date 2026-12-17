@@ -5,12 +5,12 @@ use task_engine::{Failure, FailureKind, RetryClass};
 
 use super::{
     Application, Deferred, Job, JobKind, Operation, TagBusy, check_cancelled,
-    dispatch::failure_kind,
+    dispatch::failure_kind, file_recovery_issue,
 };
 use crate::{
     application::diagnostics::error_message,
     domain::{diagnostics::FileErrorStage, jobs::JobItem},
-    infrastructure::discovery::ScanReadBusy,
+    infrastructure::{discovery::ScanReadBusy, filesystem::PublicationUnverified},
 };
 
 impl Application {
@@ -137,6 +137,11 @@ impl Application {
         error: anyhow::Error,
     ) -> Result<()> {
         check_cancelled()?;
+        if error.is::<PublicationUnverified>() {
+            let item = file_recovery_issue(path.to_owned(), error_message(&error));
+            self.put_input_item(&job.id, path, item).await?;
+            return self.telemetry.track(&job.id, path).finish().await;
+        }
         if error.is::<Deferred>()
             || error.downcast_ref::<TagBusy>() == Some(&TagBusy::Locked)
             || (job.kind == JobKind::ArchiveMusic && error.is::<TagBusy>())

@@ -17,7 +17,8 @@ use crate::{
 };
 
 use super::{
-    Application, Operation, albums::AssemblyReplacement, diagnostics::error_message, root_key,
+    Application, Operation, albums::AssemblyReplacement, diagnostics::error_message, queue,
+    root_key,
 };
 
 #[derive(Debug)]
@@ -65,13 +66,30 @@ pub(super) fn verified_read<T>(
 impl Application {
     pub(super) async fn reconcile_terminal_file_intent(
         &self,
-        job: &Job,
+        id: &str,
         path: String,
         payload: &str,
     ) -> Result<()> {
-        anyhow::ensure!(job.status.is_terminal(), "expected a terminal file repair");
+        queue::check_shutdown()?;
+        let Some(job) = self
+            .store
+            .snapshot(id)
+            .await?
+            .filter(|job| job.status.is_terminal())
+        else {
+            return Ok(());
+        };
+        if self.store.file_intent(id, &path).await?.as_deref() != Some(payload) {
+            return Ok(());
+        }
         let operation = Operation::restore(job.kind, payload)?;
-        self.apply(job, path, operation).await
+        if let Operation::Links { album_links } = operation {
+            return self
+                .repair_link_intent(&job, &path, payload, *album_links)
+                .await;
+        }
+        queue::check_shutdown()?;
+        self.apply(&job, path, operation).await
     }
     pub(super) async fn register_file_read(
         &self,

@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::infrastructure::filesystem::{
-    DirectoryId, FileIdentity,
+    DirectoryId, FileIdentity, PublicationUnverified,
     album_copy::CopyProof,
     open_parent,
     publication::{
@@ -342,6 +342,7 @@ impl WriteLyric {
                         Ok(false)
                     }
                     Outcome::Unpublished => anyhow::bail!("archive lyric has not been published"),
+                    Outcome::Unverified(reason) => Err(PublicationUnverified(reason).into()),
                     Outcome::Pending(reason) => {
                         Err(anyhow::Error::new(ReadChanged).context(reason))
                     }

@@ -14,7 +14,7 @@ use crate::{
         jobs::{ItemStatus, JobItem},
         media::Media,
     },
-    infrastructure::filesystem::activity::MoveBusy,
+    infrastructure::filesystem::{PublicationUnverified, activity::MoveBusy},
 };
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -300,6 +300,7 @@ async fn apply_move(
             }
             match merge_audio::reconcile(&root, &intent, evidence.as_mut()) {
                 Ok(item) => return Ok((Some(item), latest, previous)),
+                Err(error) if error.is::<PublicationUnverified>() => return Err(error),
                 Err(error) if error.is::<merge_audio::Incomplete>() => {}
                 Err(error) => return Err(error),
             }

@@ -4,7 +4,7 @@ use anyhow::Result;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    application::{Application, SourceChanged, now_millis, root_key},
+    application::{Application, SourceChanged, now_millis, queue::Stopping, root_key},
     domain::sources::{Schedule, Source},
 };
 
@@ -24,8 +24,16 @@ type Timers = HashMap<TimerKey, Timer>;
 
 impl Application {
     async fn dispatch_schedules(&self, timers: &mut Timers) -> Result<Option<i64>> {
-        let root = root_key(&self.root)?;
-        let sources = self.store.sources_for_root(&root).await?;
+        let Some(sources) = self
+            .while_automation_running(async {
+                let root = root_key(&self.root)?;
+                self.store.sources_for_root(&root).await
+            })
+            .await
+        else {
+            return Ok(None);
+        };
+        let sources = sources?;
         let now = now_millis()?;
         let mut active = HashMap::new();
         for source in sources.iter().filter(|source| source.config.enabled) {
@@ -45,6 +53,9 @@ impl Application {
     ) -> Result<()> {
         for plan in source.config.plans.iter().filter(|plan| plan.enabled) {
             for trigger in plan.triggers.iter().filter(|trigger| trigger.enabled) {
+                if self.shutdown.requested() {
+                    return Ok(());
+                }
                 let Some(schedule) = &trigger.schedule else {
                     continue;
                 };
@@ -59,6 +70,7 @@ impl Application {
                 };
                 if due <= now {
                     match self.submit_plan(source, plan, trigger, Some(due)).await {
+                        Err(error) if error.is::<Stopping>() => return Ok(()),
                         Ok(_) => due = schedule.next_after(now)?,
                         Err(error) if error.is::<SourceChanged>() => {
                             due = schedule.next_after(now)?;
@@ -84,10 +96,16 @@ impl Application {
         self,
         mut reload: mpsc::Receiver<oneshot::Sender<()>>,
     ) {
-        self.queue.wait_ready().await;
+        if self
+            .while_automation_running(self.queue.wait_ready())
+            .await
+            .is_none()
+        {
+            return;
+        }
         let mut timers = Timers::new();
         let mut ack: Option<oneshot::Sender<()>> = None;
-        loop {
+        while !self.shutdown.requested() {
             let delay = match self.dispatch_schedules(&mut timers).await {
                 Ok(Some(due)) => Duration::from_millis(
                     due.saturating_sub(now_millis().unwrap_or_default())
@@ -103,6 +121,8 @@ impl Application {
                 let _ = sender.send(());
             }
             tokio::select! {
+                biased;
+                _ = self.shutdown.wait() => return,
                 request = reload.recv() => {
                     let Some(sender) = request else { return };
                     ack = Some(sender);
@@ -185,6 +205,14 @@ mod tests {
         app.dispatch_source(&source, resumed, &paused, &mut next)
             .await?;
         assert!(next.values().all(|timer| timer.due > resumed));
+        assert_eq!(store.list_job_page(0, 10).await?.len(), 3);
+
+        app.shutdown().await;
+        let next_due = next.values().map(|timer| timer.due).max().unwrap();
+        let mut stopped = Timers::new();
+        app.dispatch_source(&source, next_due, &next, &mut stopped)
+            .await?;
+        assert!(stopped.is_empty());
         assert_eq!(store.list_job_page(0, 10).await?.len(), 3);
         Ok(())
     }

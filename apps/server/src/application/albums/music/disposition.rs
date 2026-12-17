@@ -617,7 +617,9 @@ fn retry(error: anyhow::Error) -> anyhow::Error {
     if let Err(cancelled) = check_cancelled() {
         return cancelled;
     }
-    if error.is::<Deferred>() {
+    if error.is::<Deferred>()
+        || error.is::<crate::infrastructure::filesystem::PublicationUnverified>()
+    {
         return error;
     }
     let path = crate::infrastructure::filesystem::activity::busy_path(&error);

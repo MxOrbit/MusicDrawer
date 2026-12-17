@@ -101,6 +101,29 @@ fn resumes_either_partial_pair() -> Result<()> {
 }
 
 #[test]
+fn a_replaced_lyric_after_publication_preserves_the_pair_for_review() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    fs::write(root.join("old.mp3"), b"audio")?;
+    fs::write(root.join("old.lrc"), b"lyrics")?;
+    let plan = intent(&root, "old.mp3")?;
+    fs::rename(root.join("old.mp3"), root.join("Artist - Title.mp3"))?;
+    fs::rename(root.join("old.lrc"), root.join("Artist - Title.lrc"))?;
+    fs::rename(root.join("Artist - Title.lrc"), root.join("saved.lrc"))?;
+    fs::write(root.join("Artist - Title.lrc"), b"external lyrics")?;
+
+    let error = apply_exclusive(&root, &plan).unwrap_err();
+    assert!(error.is::<super::PublicationUnverified>(), "{error:#}");
+    assert_eq!(fs::read(root.join("Artist - Title.mp3"))?, b"audio");
+    assert_eq!(
+        fs::read(root.join("Artist - Title.lrc"))?,
+        b"external lyrics"
+    );
+    assert_eq!(fs::read(root.join("saved.lrc"))?, b"lyrics");
+    Ok(())
+}
+
+#[test]
 fn reports_partial_collision_and_can_finish_after_it_clears() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;

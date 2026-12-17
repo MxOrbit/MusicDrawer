@@ -3769,8 +3769,116 @@ async fn mutation_dispatch_contract(url: &str, store: &Store, fixture: &mut Fixt
     );
     assert_eq!(
         store.duplicate_group(&scan.id, &group.id).await?,
-        Some((group, evidence))
+        Some((group.clone(), evidence.clone()))
     );
+
+    // Lose the worker after its business commit and before the engine report.
+    let committed = "mutation-committed-before-recovery";
+    assert!(
+        store
+            .enqueue_deletion(committed, root, &scan.id, &group.id, &paths, "{}")
+            .await?
+    );
+    let position = store
+        .admission_queue()
+        .await?
+        .into_iter()
+        .find(|entry| entry.deletion.as_deref() == Some(committed))
+        .context("missing confirmed deletion")?
+        .position;
+    let Dispatch::Claimed(claim) = store
+        .claim_task(committed, position, root, 403, slots)
+        .await?
+    else {
+        anyhow::bail!("confirmed deletion could not claim its slot");
+    };
+    let mut removed = group;
+    removed.state = DuplicateState::Deleting;
+    assert!(
+        store
+            .begin_duplicate_deletion(committed, &scan.id, &removed, "synthetic checkpoint")
+            .await?
+    );
+    removed.state = DuplicateState::Resolved;
+    removed.deleted.push(paths[1].clone());
+    if let Fixture::Postgres(conn) = fixture {
+        use std::time::Duration;
+
+        // Hold the synthetic final write open. Recovery must lock the group
+        // while its visible version still has a pending action.
+        let mut publication = conn.begin().await?;
+        let staged = sqlx::query(
+            "UPDATE duplicate_groups SET action = NULL, state = 'resolved',
+                    completed_operation = $3, group_json = $4
+             WHERE job_id = $1 AND group_id = $2 AND action IS NOT NULL",
+        )
+        .bind(&scan.id)
+        .bind(&removed.id)
+        .bind(committed)
+        .bind(serde_json::to_string(&removed)?)
+        .execute(&mut *publication)
+        .await?;
+        assert_eq!(staged.rows_affected(), 1);
+
+        let take_over = reopened.recover_queue(root, 404);
+        tokio::pin!(take_over);
+        let row_lock_wait = async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (
+                        SELECT 1 FROM pg_locks holder JOIN pg_locks waiter
+                          ON waiter.transactionid = holder.transactionid
+                        WHERE holder.locktype = 'transactionid' AND holder.granted
+                          AND holder.pid = pg_backend_pid() AND NOT waiter.granted
+                    )",
+                )
+                .fetch_one(&mut *publication)
+                .await?;
+                if waiting {
+                    return anyhow::Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            result = &mut take_over => {
+                result?;
+                anyhow::bail!("takeover returned while the duplicate result was uncommitted");
+            }
+            result = tokio::time::timeout(Duration::from_secs(5), row_lock_wait) => {
+                result.context("takeover did not wait for the duplicate publication")??;
+            }
+        }
+        publication.commit().await?;
+        take_over.await?;
+    } else {
+        store
+            .finish_duplicate_action(committed, &scan.id, &removed, &[])
+            .await?;
+    }
+    let receipt = store.items(&scan.id, 0, 10, None).await?;
+    let report = Report::verified_failure(
+        claim,
+        Failure {
+            kind: FailureKind::Retry(task_engine::RetryClass::DatabaseConnection),
+            detail: "commit acknowledgement lost".into(),
+        },
+    );
+    for now in [404, 405] {
+        reopened.recover_queue(root, now).await?;
+        assert!(!reopened.complete_task(&report, now, 0).await?);
+        assert!(matches!(
+            reopened
+                .claim_task(committed, position, root, now, slots)
+                .await?,
+            Dispatch::Idle { next_wake_at: None }
+        ));
+        assert_eq!(
+            reopened.duplicate_group(&scan.id, &removed.id).await?,
+            Some((removed.clone(), evidence.clone()))
+        );
+        assert_eq!(reopened.items(&scan.id, 0, 10, None).await?, receipt);
+    }
     fixture
         .execute("DELETE FROM jobs WHERE root_key = 'mutation-dispatch-contract'")
         .await?;
@@ -3840,6 +3948,20 @@ async fn dispatch_exhaustion_contract(store: &Store, fixture: &mut Fixture) -> R
         Status::Finished(Terminal::NeedsReview { failure: saved, .. }) if saved == &failure
     ));
     assert_eq!(work.retry_budget().total(), 3);
+    store.recover_queue(root, now + 100_000).await?;
+    let recovered: String = with_fixture!(fixture, conn, {
+        sqlx::query_scalar("SELECT payload FROM task_work WHERE job_id = $1")
+            .bind(id)
+            .fetch_one(conn)
+            .await?
+    });
+    assert_eq!(recovered, payload);
+    assert!(matches!(
+        store
+            .claim_task(id, position, root, now + 100_000, slots)
+            .await?,
+        Dispatch::Idle { next_wake_at: None }
+    ));
     fixture
         .execute("DELETE FROM jobs WHERE root_key = 'dispatch-contract'")
         .await?;

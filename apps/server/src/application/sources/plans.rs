@@ -2,7 +2,11 @@ use anyhow::{Result, ensure};
 
 use super::{Application, root_key};
 use crate::{
-    application::{SourceChanged, queued},
+    application::{
+        SourceChanged,
+        queue::{Stopping, check_cancelled},
+        queued,
+    },
     domain::{
         jobs::{Job, JobKind, JobTrigger, WorkflowStep},
         organization::{ArchiveMode, MusicArchiveOptions, valid_music_archive_options},
@@ -26,10 +30,23 @@ impl Application {
             trigger.schedule.is_some() && !trigger.is_listener(),
             SourceChanged
         );
-        let sources = self.store.sources_for_root(&source.root_key).await?;
-        let (run, steps) = self
-            .resolve_plan(&sources, source, plan, trigger, tick)
-            .await?;
+        let prepare = async {
+            let sources = self.store.sources_for_root(&source.root_key).await?;
+            self.resolve_plan(&sources, source, plan, trigger, tick)
+                .await
+        };
+        let (run, steps) = if tick.is_some() {
+            let prepared = self
+                .while_automation_running(prepare)
+                .await
+                .ok_or(Stopping)??;
+            ensure!(!self.shutdown.requested(), Stopping);
+            prepared
+        } else {
+            prepare.await?
+        };
+        // Keep polling the submission once admitted. Its tick and queue rows
+        // are written in the same transaction.
         ensure!(
             self.store.enqueue_plan(source, &run, &steps, tick).await?,
             SourceChanged
@@ -43,12 +60,18 @@ impl Application {
             .origin
             .as_ref()
             .is_some_and(|origin| origin.trigger.is_listener());
-        crate::application::queue::check_cancelled()?;
+        check_cancelled()?;
         let publication = if internal {
             ScanPublication::default()
         } else {
-            self.prepare_scan_publication().await?
+            self.while_automation_running(self.prepare_scan_publication())
+                .await
+                .ok_or(Stopping)??
         };
+        // Completing a scan also publishes its first imports and listener
+        // work. Stop before the transaction or let it settle as a unit.
+        check_cancelled()?;
+        ensure!(!self.shutdown.requested(), Stopping);
         ensure!(
             self.store.finish_scan(job, &publication).await?,
             SourceChanged

@@ -11,7 +11,7 @@ use axum::{
     response::sse::{Event, KeepAlive},
     routing::{get, post},
 };
-use futures_util::FutureExt;
+use futures_util::{FutureExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
@@ -295,6 +295,7 @@ pub(super) async fn events(
 ) -> Result<impl axum::response::IntoResponse, ApiError> {
     let key = app.inventory_root_key().map_err(internal)?.to_owned();
     let mut revision = app.store.inventory_revision(&key).await.map_err(internal)?;
+    let stop = app.clone();
     let stream = async_stream::stream! {
         loop {
             let Ok(event) = Event::default().event("library").json_data(LibraryRevision { revision }) else { break };
@@ -308,6 +309,7 @@ pub(super) async fn events(
                 }
             }
         }
-    };
+    }
+    .take_until(async move { stop.stopping().await });
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }

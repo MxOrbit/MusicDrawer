@@ -19,7 +19,7 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
-use super::{Application, CANCEL, Deferred, TagBusy};
+use super::{Application, CANCEL, Deferred, SHUTDOWN, Stopping, TagBusy, check_shutdown};
 use crate::{
     application::{
         FileScanError, SourceChanged, diagnostics, duplicates::DuplicateError, root_key,
@@ -70,6 +70,9 @@ impl Storage for DispatchStore<'_> {
         let root = root_key(&self.app.root)?;
         let mut next_wake_at = None;
         for &(id, position) in self.admitted {
+            if self.app.shutdown.requested() {
+                break;
+            }
             let prior = self
                 .app
                 .queue
@@ -136,8 +139,31 @@ struct Worker {
 
 impl Application {
     pub(in crate::application) async fn work(self) {
-        self.persist_dispatch("startup recovery", || self.recover_startup().boxed())
+        SHUTDOWN
+            .scope(self.shutdown.subscribe(), self.dispatch())
             .await;
+    }
+
+    async fn dispatch(&self) {
+        let mut delay = Duration::from_secs(1);
+        while !self.shutdown.requested() {
+            match self.recover_startup().boxed().await {
+                Ok(()) => break,
+                Err(error) if error.is::<Stopping>() => return,
+                Err(error) => {
+                    let detail = diagnostics::error_message(&error);
+                    tracing::warn!(%detail, "could not recover task state at startup");
+                }
+            }
+            tokio::select! {
+                _ = self.shutdown.wait() => return,
+                _ = tokio::time::sleep(delay) => {}
+            }
+            delay = (delay * 2).min(REPAIR_INTERVAL);
+        }
+        if self.shutdown.requested() {
+            return;
+        }
         self.queue.ready.send_replace(true);
         let mut active = HashSet::new();
         let mut tasks = HashMap::<_, Worker>::new();
@@ -146,19 +172,29 @@ impl Application {
         let mut db_due = Instant::now();
         let mut db_delay = Duration::from_secs(1);
         loop {
-            if Instant::now() >= repair_due {
-                if let Err(error) = self.repair_pending().boxed().await {
+            if !self.shutdown.requested() && Instant::now() >= repair_due {
+                if let Err(error) = self.repair_pending().boxed().await
+                    && !error.is::<Stopping>()
+                {
                     tracing::warn!(%error, "could not reconcile pending filesystem operations");
                 }
                 repair_due = Instant::now() + REPAIR_INTERVAL;
             }
 
             let mut wake_at = repair_due;
-            if Instant::now() < db_due {
+            if self.shutdown.requested() {
+                if workers.is_empty() {
+                    break;
+                }
+            } else if Instant::now() < db_due {
                 wake_at = wake_at.min(db_due);
             } else {
                 let dispatch = async {
-                    let plan = self.admission_plan().boxed().await?;
+                    let plan = tokio::select! {
+                        biased;
+                        _ = self.shutdown.wait() => return Ok(Dispatch::Idle { next_wake_at: None }),
+                        plan = self.admission_plan().boxed() => plan?,
+                    };
                     let mut admitted = Vec::new();
                     for node in &plan {
                         if active.contains(&node.id)
@@ -173,6 +209,9 @@ impl Application {
                 }
                 .await;
                 match dispatch {
+                    // A transaction already entering COMMIT may have won the
+                    // race with SIGTERM. Leave that claim for the release pass.
+                    Ok(Dispatch::Claimed(_)) if self.shutdown.requested() => {}
                     Ok(Dispatch::Claimed(claim)) => {
                         db_delay = Duration::from_secs(1);
                         let worker = Worker {
@@ -180,8 +219,11 @@ impl Application {
                             claim: Some((claim.id().clone(), claim.generation())),
                         };
                         let app = self.clone();
-                        let handle =
-                            workers.spawn(async move { app.run_task(claim).boxed().await });
+                        let handle = workers.spawn(async move {
+                            SHUTDOWN
+                                .scope(app.shutdown.subscribe(), app.run_task(claim).boxed())
+                                .await
+                        });
                         active.insert(worker.run.clone());
                         tasks.insert(handle.id(), worker);
                         self.wake.notify_one();
@@ -205,6 +247,10 @@ impl Application {
                 }
             }
 
+            let accepting = !self.shutdown.requested();
+            if !accepting && workers.is_empty() {
+                break;
+            }
             tokio::select! {
                 biased;
                 Some(result) = workers.join_next_with_id(), if !workers.is_empty() => {
@@ -248,10 +294,18 @@ impl Application {
                         }
                     }
                 }
-                _ = self.wake.notified() => {}
-                _ = sleep_until(wake_at) => {}
+                _ = self.shutdown.wait(), if accepting => {}
+                _ = self.wake.notified(), if accepting => {}
+                _ = sleep_until(wake_at), if accepting => {}
             }
         }
+        // No workers can still publish under these claims. Reuse startup's
+        // transaction to release them with their journals and budgets intact.
+        self.persist_dispatch("shutdown recovery", || async {
+            let root = root_key(&self.root)?;
+            self.store.recover_queue(&root, SystemClock.now()).await
+        })
+        .await;
     }
 
     fn task_engine<'a>(
@@ -279,6 +333,11 @@ impl Application {
         };
         let report = engine.execute(claim, &executor).await;
         let id = report.claim().id();
+        if report.is_suspended() {
+            self.telemetry.flush_usage(&id.step).await;
+            self.clear_task_runtime(&id.step);
+            return;
+        }
         if id.stage == "run" {
             self.clear_task_runtime(&id.step);
         } else {
@@ -436,6 +495,7 @@ impl JobExecutor<'_> {
         if job.status.is_terminal() {
             return Ok(());
         }
+        check_shutdown()?;
         if claim.is_retry()
             && !app.store.cancel_requested(&id.step).await?
             && app.store.recovery_capability(&id.step).await? == JobRecovery::Unavailable
@@ -520,6 +580,9 @@ impl JobExecutor<'_> {
 }
 
 fn classify(id: &str, error: &anyhow::Error) -> Attempt {
+    if error.is::<Stopping>() {
+        return Attempt::Suspended;
+    }
     if matches!(
         error.downcast_ref::<DuplicateError>(),
         Some(DuplicateError::Cancelled)
