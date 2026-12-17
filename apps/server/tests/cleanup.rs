@@ -3105,6 +3105,171 @@ async fn cleanup_manual_operation_waits_for_a_busy_file_then_succeeds_after_unlo
 }
 
 #[tokio::test]
+async fn cleanup_parks_one_target_while_siblings_and_an_unselected_scan_finish() -> Result<()> {
+    let f = Fixture::with_timeouts(Duration::from_secs(15), 0).await?;
+    let paths = ["in/a/A.lrc", "in/a/B.lrc", "in/b/C.lrc"];
+    for path in paths {
+        f.write(path, ACTUAL_LYRIC.as_bytes())?;
+    }
+    f.wav("in/c/D.wav")?;
+    let scan = f
+        .cleanup("in", Some(json!({"categories": ["orphan_lyrics"]})))
+        .await?;
+    let page = f.page(&scan.id, "").await?;
+    let locked = fs::File::open(f.root.join(paths[0]))?;
+    rustix::fs::flock(
+        &locked,
+        rustix::fs::FlockOperation::NonBlockingLockExclusive,
+    )?;
+    let items = paths.map(|path| (candidate(&page, path).entry.id.as_str(), None));
+    let operation = f
+        .begin_operation(&scan.id, &Uuid::new_v4().to_string(), &items)
+        .await?;
+    f.wait_operation_waiting(&scan.id, &operation.id).await?;
+
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        f.submit(json!({"kind": "scan", "directory": "in/c"})),
+    )
+    .await
+    .context("unselected scan was blocked by cleanup")??;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let parked = f
+                .operation(&scan.id, &operation.id)
+                .await?
+                .context("parked operation")?;
+            assert_eq!(parked.status, JobStatus::Running);
+            if (parked.cleaned, parked.processed) == (2, 2) {
+                return anyhow::Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .context("confirmed siblings did not settle while A.lrc was locked")??;
+    assert!(f.root.join(paths[0]).is_file());
+    assert!(!f.root.join(paths[1]).exists());
+    assert!(!f.root.join(paths[2]).exists());
+    assert!(f.root.join("in/c/D.wav").is_file());
+
+    let (status, value) = f
+        .request(
+            Method::POST,
+            "/api/jobs",
+            Some(json!({"kind": "scan", "directory": "in/a"})),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let overlapping: Job = serde_json::from_value(value)?;
+    let (status, queue) = f.get("/api/queue").await?;
+    assert_eq!(status, StatusCode::OK);
+    let overlapping_node = queue
+        .as_array()
+        .context("queue list")?
+        .iter()
+        .find(|node| node["id"] == overlapping.id)
+        .context("overlapping scan left the queue while the target was locked")?;
+    assert_eq!(overlapping_node["status"], "queued");
+    assert_eq!(
+        overlapping_node["blockers"],
+        json!([{"id": operation.id, "path": "in/a", "blocking_path": paths[0]}])
+    );
+
+    drop(locked);
+    let completed = f.wait_operation(&scan.id, &operation.id).await?;
+    assert_eq!(completed.id, operation.id);
+    assert_eq!(completed.status, JobStatus::Completed);
+    assert_eq!((completed.cleaned, completed.processed), (3, 3));
+    f.finish(&overlapping.id).await?;
+    let page = f.page(&scan.id, "").await?;
+    for path in paths {
+        assert!(!f.root.join(path).exists());
+        let result = candidate(&page, path).entry.result.as_ref().context(path)?;
+        assert_eq!(result.operation_id, operation.id);
+        assert_eq!(result.outcome, CleanupOutcome::Cleaned);
+        assert_eq!(result.reason, None);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cleanup_mutation_yields_the_claim_and_rejects_a_replacement() -> Result<()> {
+    let f = Fixture::with_timeouts(Duration::from_secs(15), 0).await?;
+    let blocked = "Inbox/A/Locked.lrc";
+    let independent = "Inbox/Z/Disjoint.lrc";
+    for path in [blocked, independent] {
+        f.write(path, ACTUAL_LYRIC.as_bytes())?;
+    }
+    let scan = f
+        .cleanup("Inbox", Some(json!({"categories": ["orphan_lyrics"]})))
+        .await?;
+    let page = f.page(&scan.id, "").await?;
+    let locked = fs::File::open(f.root.join(blocked))?;
+    rustix::fs::flock(
+        &locked,
+        rustix::fs::FlockOperation::NonBlockingLockExclusive,
+    )?;
+    let operation = f
+        .begin_operation(
+            &scan.id,
+            &Uuid::new_v4().to_string(),
+            &[
+                (candidate(&page, blocked).entry.id.as_str(), None),
+                (candidate(&page, independent).entry.id.as_str(), None),
+            ],
+        )
+        .await?;
+    let database = f
+        .root
+        .parent()
+        .context("test database directory")?
+        .join("jobs.db");
+    let sql = sqlx::SqlitePool::connect(&format!("sqlite://{}", database.display())).await?;
+    let stage = format!("cleanup_execute:{}", operation.id);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let (released, parked): (bool, bool) = sqlx::query_as(
+                "SELECT EXISTS (SELECT 1 FROM task_work WHERE step_id = $1 AND state = 'waiting'),
+                        EXISTS (SELECT 1 FROM task_file_work WHERE job_id = $2 AND stage = $3 AND wait_started_at IS NOT NULL)",
+            )
+            .bind(&operation.id)
+            .bind(&scan.id)
+            .bind(&stage)
+            .fetch_one(&sql)
+            .await?;
+            if released && parked && !f.root.join(independent).exists() {
+                return anyhow::Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.context("disjoint cleanup and durable claim release")??;
+
+    let moved = f.root.join("Moved.lrc");
+    fs::rename(f.root.join(blocked), &moved)?;
+    f.write(blocked, b"replacement")?;
+    let completed = f.wait_operation(&scan.id, &operation.id).await?;
+    assert_eq!(
+        (
+            completed.cleaned,
+            completed.invalidated,
+            completed.processed
+        ),
+        (1, 1, 2)
+    );
+    assert_eq!(fs::read(f.root.join(blocked))?, b"replacement");
+    assert_eq!(fs::read(moved)?, ACTUAL_LYRIC.as_bytes());
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM task_file_work WHERE job_id = $1 AND stage = $2")
+            .bind(&scan.id)
+            .bind(&stage)
+            .fetch_one(&sql)
+            .await?;
+    assert_eq!(remaining, 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn cleanup_manual_operation_cancels_while_waiting_for_a_busy_file() -> Result<()> {
     let f = Fixture::with_timeouts(Duration::from_secs(30), 0).await?;
     f.write("Inbox/Cancel.lrc", ACTUAL_LYRIC.as_bytes())?;
@@ -3237,5 +3402,105 @@ fn cleanup_manual_operation_resumes_after_restart_without_a_second_effect() -> R
         assert_eq!(history[0].id, job_id);
         Ok::<_, anyhow::Error>(())
     })?;
+    Ok(())
+}
+
+#[test]
+fn cleanup_reopens_a_published_target_when_its_result_transaction_failed() -> Result<()> {
+    let path = "Inbox/Restart.lrc";
+    let replacement = b"[00:01.00]Replacement";
+    for automatic in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let base = temp.path().canonicalize()?;
+        let root = base.join("Music");
+        let database = base.join("jobs.db");
+        let url = format!("sqlite://{}", database.display());
+        let first = Builder::new_multi_thread().enable_all().build()?;
+        let (job, operation) = first.block_on(async {
+            let f = Fixture::open(root.clone(), database.clone(), Duration::from_secs(2), 0)
+                .await?;
+            f.write(path, ACTUAL_LYRIC.as_bytes())?;
+            let db = sqlx::SqlitePool::connect(&url).await?;
+            sqlx::query(
+                "CREATE TRIGGER block_cleanup_result BEFORE UPDATE OF result ON cleanup_targets
+                 WHEN NEW.result IS NOT NULL
+                 BEGIN SELECT RAISE(ABORT, 'injected receipt rollback'); END",
+            )
+            .execute(&db)
+            .await?;
+            let options = if automatic {
+                json!({"categories": ["orphan_lyrics"], "auto_clean": ["orphan_lyrics"]})
+            } else {
+                json!({"categories": ["orphan_lyrics"]})
+            };
+            let (status, body) = f.request(
+                Method::POST,
+                "/api/jobs",
+                Some(json!({"kind": "cleanup_scan", "directory": "Inbox", "cleanup_scan": options})),
+            ).await?;
+            assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+            let job: Job = serde_json::from_value(body)?;
+            let operation = if automatic {
+                job.id.clone()
+            } else {
+                f.finish(&job.id).await?;
+                let page = f.page(&job.id, "").await?;
+                let id = &candidate(&page, path).entry.id;
+                f.begin_operation(&job.id, &Uuid::new_v4().to_string(), &[(id, None)])
+                    .await?
+                    .id
+            };
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let waiting: bool = sqlx::query_scalar(
+                        "SELECT EXISTS (SELECT 1 FROM task_work w JOIN cleanup_targets t
+                             ON w.step_id = t.operation_id
+                         WHERE w.step_id = $1 AND w.state = 'waiting'
+                           AND t.checkpoint IS NOT NULL AND t.result IS NULL)",
+                    )
+                    .bind(&operation)
+                    .fetch_one(&db)
+                    .await?;
+                    if waiting {
+                        return anyhow::Ok(());
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .context("published cleanup did not enter the engine retry wait")??;
+            assert!(!root.join(path).exists());
+            Ok::<_, anyhow::Error>((job.id, operation))
+        })?;
+        drop(first);
+
+        fs::write(root.join(path), replacement)?;
+        let reloaded = Builder::new_multi_thread().enable_all().build()?;
+        reloaded.block_on(async {
+            let db = sqlx::SqlitePool::connect(&url).await?;
+            sqlx::query("DROP TRIGGER block_cleanup_result")
+                .execute(&db)
+                .await?;
+            let f =
+                Fixture::open(root.clone(), database.clone(), Duration::from_secs(2), 0).await?;
+            let receipt = if automatic {
+                f.finish(&job).await?;
+                f.page(&job, "")
+                    .await?
+                    .summary
+                    .automatic
+                    .context("automatic result")?
+            } else {
+                f.wait_operation(&job, &operation).await?
+            };
+            assert_eq!(receipt.status, JobStatus::Completed);
+            assert_eq!(
+                (receipt.total, receipt.processed, receipt.cleaned),
+                (1, 1, 1)
+            );
+            assert_eq!(fs::read(root.join(path))?, replacement);
+            Ok::<_, anyhow::Error>(())
+        })?;
+    }
     Ok(())
 }

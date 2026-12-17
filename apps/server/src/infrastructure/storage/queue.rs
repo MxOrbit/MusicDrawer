@@ -834,8 +834,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn queued_deletion_uses_the_same_clock_and_protects_its_scan_until_release() -> Result<()>
+    async fn queued_deletion_keeps_its_position_and_protects_its_scan_while_waiting() -> Result<()>
     {
+        use std::num::NonZeroUsize;
+        use task_engine::{
+            Dispatch, Failure, FailureKind, Report, ResourceReason, ResourceWait, Wake,
+        };
+
         let store = Store::connect("sqlite::memory:").await?;
         let root = "music";
         let scan = queued(JobKind::FindDuplicates, String::new())?;
@@ -872,24 +877,69 @@ mod tests {
         assert_eq!(queue[1].paths.as_ref(), Some(&paths));
         assert_eq!(queue[2].job.id, later.id);
         assert_eq!(store.prune_job_history(i64::MAX, 10).await?, 0);
-        assert!(store.claim_deletion("delete").await?.is_some());
+        let position = queue[1].position;
+        let Dispatch::Claimed(claim) = store
+            .claim_task("delete", position, root, 100, NonZeroUsize::MIN)
+            .await?
+        else {
+            anyhow::bail!("expected a deletion claim");
+        };
         assert_eq!(
             store.admission_queue().await?[1].job.status,
-            JobStatus::Running
+            JobStatus::Queued
         );
         assert_eq!(
             store.snapshot(&scan.id).await?.unwrap().status,
             JobStatus::Completed
         );
-        assert!(!store.requeue_deletion("delete", Some("stale")).await?);
-        assert!(!store.cancel_deletion("delete").await?);
-        assert!(store.requeue_deletion("delete", None).await?);
+        let report = Report::resource_wait(
+            claim,
+            ResourceWait {
+                reason: ResourceReason::Contention("fixture lock".into()),
+                wake: Wake::At(500),
+            },
+        );
+        assert!(store.complete_task(&report, 101, 0).await?);
         let waiting = store.admission_queue().await?;
         assert_eq!(waiting[1].position, queue[1].position);
         assert_eq!(waiting[1].job.status, JobStatus::Queued);
-        assert!(store.claim_deletion("delete").await?.is_some());
-        assert!(store.release_deletion("delete").await?);
-        assert_eq!(store.prune_job_history(i64::MAX, 10).await?, 1);
+        assert_eq!(store.prune_job_history(i64::MAX, 10).await?, 0);
+        assert!(store.cancel_deletion("delete").await?);
+        assert_eq!(store.admission_queue().await?.len(), 2);
+
+        assert!(
+            store
+                .enqueue_deletion("review", root, &scan.id, "group", &paths, "{}")
+                .await?
+        );
+        let position = store.admission_queue().await?[2].position;
+        let Dispatch::Claimed(claim) = store
+            .claim_task("review", position, root, 104, NonZeroUsize::MIN)
+            .await?
+        else {
+            anyhow::bail!("expected the next deletion claim");
+        };
+        sqlx::query("UPDATE duplicate_queue SET started = TRUE WHERE id = 'review'")
+            .execute(pool)
+            .await?;
+        sqlx::query("UPDATE duplicate_groups SET state = 'deleting', action = 'checkpoint' WHERE job_id = $1")
+            .bind(&scan.id)
+            .execute(pool)
+            .await?;
+        let report = Report::verified_failure(
+            claim,
+            Failure {
+                kind: FailureKind::Permanent,
+                detail: "cannot verify staged file".into(),
+            },
+        );
+        assert!(store.complete_task(&report, 105, 0).await?);
+        assert_eq!(
+            store.admission_queue().await?[2].job.status,
+            JobStatus::Interrupted
+        );
+        assert_eq!(store.prune_job_history(i64::MAX, 10).await?, 0);
+        assert!(store.snapshot(&scan.id).await?.is_some());
         Ok(())
     }
 

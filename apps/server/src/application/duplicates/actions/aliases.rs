@@ -9,7 +9,7 @@ use tokio::task::spawn_blocking;
 
 use super::{
     Application, DuplicateError, DuplicatePreview, ManagedLink, Removal, Selection, activity,
-    deletion_diagnostic, disk, links,
+    deletion_diagnostic, deletion_error, disk, links,
 };
 use crate::infrastructure::filesystem::identity;
 
@@ -152,13 +152,15 @@ impl Application {
     ) -> Result<()> {
         while let Some(work) = removal.aliases.last_mut() {
             let root = self.root.clone();
+            let path = work.path().to_owned();
             let end = if let Some(checkpoint) = &work.checkpoint {
                 let checkpoint = checkpoint.clone();
                 match spawn_blocking(
                     self.activity
                         .recording(move || links::advance_remove(&root, &checkpoint)),
                 )
-                .await??
+                .await?
+                .map_err(|error| deletion_error(Some(&path), error))?
                 {
                     links::RemovalStep::Checkpoint(next) => {
                         work.checkpoint = Some(next);
@@ -194,7 +196,10 @@ impl Application {
             };
             if let Some((forget, changed)) = end {
                 if forget {
-                    self.store.forget_managed_link(root_key, &work.row).await?;
+                    self.store
+                        .forget_managed_link(root_key, &work.row)
+                        .await
+                        .map_err(|error| deletion_error(Some(&path), error))?;
                 }
                 if changed {
                     let completion = removal
@@ -221,7 +226,8 @@ impl Application {
                     None,
                     &[],
                 )
-                .await?;
+                .await
+                .map_err(|error| deletion_error(Some(&path), error))?;
         }
         Ok(())
     }

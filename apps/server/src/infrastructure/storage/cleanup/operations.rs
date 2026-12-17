@@ -352,6 +352,9 @@ impl Store {
             .bind(total)
             .execute(&mut *tx)
             .await?;
+            crate::infrastructure::storage::dispatch::insert_operation_work!(
+                &mut *tx, &id, "cleanup"
+            );
             let paths: Vec<_> = selected
                 .iter()
                 .map(|item| (&item.target, item.path.as_str()))
@@ -381,56 +384,28 @@ impl Store {
         })
     }
 
-    pub(crate) async fn claim_cleanup_operation(
-        &self,
-        operation_id: &str,
-    ) -> Result<Option<String>> {
-        begin_write!(&self.pool, pool, tx, {
-            let parent = lock_parent!(tx, operation_id);
-            let old_status: Option<String> = sqlx::query_scalar(
-                "SELECT o.status FROM cleanup_operations o
-                 WHERE o.id = $1 AND o.position IS NOT NULL AND o.status IN ('queued', 'running')
-                   AND NOT EXISTS (SELECT 1 FROM cleanup_operations running
-                                   WHERE running.job_id = o.job_id AND running.status = 'running' AND running.id <> o.id)",
-            )
-            .bind(operation_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-            let (Some(parent), Some(old_status)) = (parent, old_status) else {
-                return Ok(None);
-            };
-            if old_status == "queued" {
-                sqlx::query("UPDATE cleanup_operations SET status = 'running' WHERE id = $1")
-                    .bind(operation_id)
-                    .execute(&mut *tx)
-                    .await?;
-                sqlx::query("UPDATE jobs SET revision = revision + 1 WHERE id = $1")
-                    .bind(&parent)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-            tx.commit().await?;
-            Ok(Some(parent))
-        })
-    }
-
     pub(crate) async fn request_cleanup_cancel(&self, operation_id: &str) -> Result<bool> {
         begin_write!(&self.pool, pool, tx, {
             let Some(parent) = lock_parent!(tx, operation_id) else {
                 return Ok(false);
             };
-            let changed = sqlx::query(
+            let status: Option<String> = sqlx::query_scalar(
                 "UPDATE cleanup_operations SET cancel_requested = TRUE,
                         status = CASE WHEN status = 'queued' THEN 'cancelled' ELSE status END,
                         finished_at = CASE WHEN status = 'queued' THEN $2 ELSE finished_at END
                  WHERE id = $1 AND position IS NOT NULL AND status IN ('queued', 'running')
-                   AND NOT cancel_requested",
+                   AND NOT cancel_requested RETURNING status",
             )
             .bind(operation_id)
             .bind(Timestamp::now().as_millisecond())
-            .execute(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await?;
-            if changed.rows_affected() != 0 {
+            if let Some(status) = status {
+                crate::infrastructure::storage::dispatch::cancel_operation_work!(
+                    &mut *tx,
+                    operation_id,
+                    status == "cancelled"
+                );
                 sqlx::query("UPDATE jobs SET revision = revision + 1 WHERE id = $1")
                     .bind(parent)
                     .execute(&mut *tx)
@@ -484,6 +459,11 @@ impl Store {
             .execute(&mut *tx)
             .await?;
             if updated.rows_affected() != 0 {
+                sqlx::query("DELETE FROM task_file_work WHERE job_id = $1 AND stage = $2")
+                    .bind(&parent)
+                    .bind(Self::cleanup_target_stage(operation_id))
+                    .execute(&mut *tx)
+                    .await?;
                 sqlx::query("UPDATE jobs SET revision = revision + 1 WHERE id = $1")
                     .bind(parent)
                     .execute(&mut *tx)

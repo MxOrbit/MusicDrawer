@@ -17,6 +17,7 @@ pub use album_directories::AlbumDirectory;
 pub(crate) use archive_checkpoints::ArchiveCheckpoint;
 pub use archive_outputs::ArchiveOutputRecord;
 pub use archive_scope::ArchiveScopeTarget;
+pub(crate) use duplicates::DuplicateReceipt;
 pub use inventory::InventorySelectionChanged;
 pub use managed_links::ManagedLink;
 pub use source_cache::{SourceCacheEntry, SourceCacheKind};

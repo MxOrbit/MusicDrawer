@@ -1,10 +1,11 @@
 use std::{
     cmp::Reverse,
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     path::Path,
 };
 
 use anyhow::{Result, ensure};
+use task_engine::Failure;
 
 use super::{operations::lock_parent, reason_name, status_name};
 use crate::{
@@ -285,6 +286,51 @@ fn decode_member(payload: &str, stamp: Option<String>) -> Result<CleanupMember> 
 }
 
 impl Store {
+    pub(in crate::infrastructure::storage) fn cleanup_target_stage(operation: &str) -> String {
+        format!("cleanup_execute:{operation}")
+    }
+
+    pub(crate) async fn cleanup_target_waits(
+        &self,
+        job: &str,
+        operation: &str,
+    ) -> Result<HashMap<i64, i64>> {
+        self.file_waits(job, &Self::cleanup_target_stage(operation))
+            .await?
+            .into_iter()
+            .map(|(ordinal, wake)| Ok((ordinal.parse()?, wake)))
+            .collect()
+    }
+
+    pub(crate) async fn cleanup_target_retry_failure(
+        &self,
+        job: &str,
+        operation: &str,
+        ordinal: i64,
+    ) -> Result<Option<Failure>> {
+        self.file_retry_failure(
+            job,
+            &Self::cleanup_target_stage(operation),
+            &ordinal.to_string(),
+        )
+        .await
+    }
+
+    pub(crate) async fn retained_cleanup_targets(
+        &self,
+        operation: &str,
+    ) -> Result<Vec<(String, String)>> {
+        with_pool!(&self.pool, pool, {
+            Ok(sqlx::query_as(
+                "SELECT path, candidate_id FROM cleanup_targets
+                 WHERE operation_id = $1 AND checkpoint IS NOT NULL AND result IS NOT NULL",
+            )
+            .bind(operation)
+            .fetch_all(pool)
+            .await?)
+        })
+    }
+
     pub(crate) async fn cleanup_operation_items(
         &self,
         job_id: &str,
@@ -354,7 +400,7 @@ impl Store {
                                             AND m.id = t.member_id
                  WHERE t.operation_id = $1 AND t.result IS NULL AND o.status = 'running'
                    AND (CAST($2 AS BIGINT) IS NULL OR t.ordinal > $2)
-                   AND (t.checkpoint IS NOT NULL OR (NOT $3 AND o.error IS NULL AND NOT o.cancel_requested
+                   AND (t.checkpoint IS NOT NULL OR (NOT $3 AND NOT o.cancel_requested
                         AND (o.position IS NOT NULL OR j.cancel_requested = 0)
                         AND (j.kind <> 'library_delete' OR j.status = 'running')))
                  ORDER BY t.ordinal LIMIT 1",
@@ -420,16 +466,42 @@ impl Store {
     pub(crate) async fn pending_cleanup_checkpoints(
         &self,
         root: &str,
+        except_open_operation: Option<&str>,
     ) -> Result<Vec<(String, String)>> {
         with_pool!(&self.pool, pool, {
             let rows = sqlx::query_as(
                 "SELECT t.operation_id, t.checkpoint FROM cleanup_targets t JOIN jobs j ON j.id = t.job_id
-                 WHERE j.root_key = $1 AND t.checkpoint IS NOT NULL ORDER BY t.operation_id, t.ordinal",
+                 WHERE j.root_key = $1 AND t.checkpoint IS NOT NULL
+                   AND (CAST($2 AS TEXT) IS NULL OR t.operation_id <> $2 OR t.result IS NOT NULL)
+                 ORDER BY t.operation_id, t.ordinal",
             )
             .bind(root)
+            .bind(except_open_operation)
             .fetch_all(pool)
             .await?;
             Ok(rows)
+        })
+    }
+
+    pub(crate) async fn cleanup_target_checkpoint(
+        &self,
+        operation: &str,
+        ordinal: i64,
+    ) -> Result<Option<String>> {
+        begin_write!(&self.pool, pool, tx, {
+            // The writer takes this lock before changing the checkpoint. A
+            // missing row can be trusted once its transaction has resolved.
+            let _parent = lock_parent!(tx, operation);
+            let saved = sqlx::query_scalar(
+                "SELECT checkpoint FROM cleanup_targets
+                 WHERE operation_id = $1 AND ordinal = $2 AND checkpoint IS NOT NULL",
+            )
+            .bind(operation)
+            .bind(ordinal)
+            .fetch_optional(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(saved)
         })
     }
 
@@ -452,7 +524,7 @@ impl Store {
                        SELECT 1 FROM cleanup_operations o JOIN jobs j ON j.id = o.job_id
                        WHERE o.id = $1 AND o.status = 'running'
                          AND (cleanup_targets.checkpoint IS NOT NULL OR
-                             (o.error IS NULL AND NOT o.cancel_requested
+                             (NOT o.cancel_requested
                               AND (o.position IS NOT NULL OR (j.status = 'running' AND j.cancel_requested = 0)))))",
             )
             .bind(operation_id)
@@ -533,6 +605,15 @@ impl Store {
                 );
                 return Ok(());
             };
+
+            sqlx::query(
+                "DELETE FROM task_file_work WHERE job_id = $1 AND stage = $2 AND path = $3",
+            )
+            .bind(job_id)
+            .bind(Self::cleanup_target_stage(operation_id))
+            .bind(ordinal.to_string())
+            .execute(&mut *tx)
+            .await?;
 
             let cleaned = result.outcome == CleanupOutcome::Cleaned;
             let status = match result.outcome {

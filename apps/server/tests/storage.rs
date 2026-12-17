@@ -1790,16 +1790,15 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
     let (left, right) = (left?, right?);
     assert_ne!(left, right);
     let operation = if left { "left" } else { "right" };
-    assert_eq!(
-        reopened.claim_deletion(operation).await?,
-        Some((id.into(), deleting.id.clone(), request.clone()))
-    );
     assert!(
         store
             .begin_duplicate_deletion(operation, id, &deleting, "initial")
             .await?
     );
-    assert!(!reopened.release_deletion(operation).await?);
+    assert_eq!(
+        reopened.deletion_checkpoint(operation).await?.as_deref(),
+        Some("initial")
+    );
     let mut progress = deleting.clone();
     progress.deleted.push(first_removed.path.clone());
     let update = Some((&progress, progress.deleted.as_slice()));
@@ -1919,7 +1918,6 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
             )
             .await?
     );
-    assert!(store.claim_deletion(other).await?.is_some());
     assert!(
         store
             .begin_duplicate_deletion(other, &another_scan.id, &deleting, "other job")
@@ -2033,7 +2031,11 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
     );
     assert_eq!(
         store.duplicate_group(id, &deleting.id).await?,
-        Some((final_group, strict.1))
+        Some((final_group.clone(), strict.1))
+    );
+    assert_eq!(
+        restarted.duplicate_request_group(operation).await?,
+        Some(final_group)
     );
     assert!(
         store
@@ -2041,10 +2043,89 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
             .await
             .is_err()
     );
-    assert!(restarted.release_deletion(operation).await?);
+    let entries = restarted.admission_queue().await?;
+    let deletion_position = |operation| {
+        entries
+            .iter()
+            .find(|entry| entry.deletion.as_deref() == Some(operation))
+            .unwrap()
+            .position
+    };
+    let Dispatch::Claimed(claim) = restarted
+        .claim_task(
+            operation,
+            deletion_position(operation),
+            root,
+            100,
+            NonZeroUsize::MIN,
+        )
+        .await?
+    else {
+        anyhow::bail!("completed receipt missing its engine work");
+    };
+    let report = task_engine::Report::verified_failure(
+        claim,
+        task_engine::Failure {
+            kind: task_engine::FailureKind::Retry(task_engine::RetryClass::DatabaseConnection),
+            detail: "lost final commit acknowledgement".into(),
+        },
+    );
+    assert!(restarted.complete_task(&report, 101, 0).await?);
+    assert!(
+        restarted
+            .duplicate_request_group(operation)
+            .await?
+            .is_none()
+    );
+
+    let Dispatch::Claimed(claim) = restarted
+        .claim_task(
+            other,
+            deletion_position(other),
+            root,
+            102,
+            NonZeroUsize::MIN,
+        )
+        .await?
+    else {
+        anyhow::bail!("pending receipt missing its engine work");
+    };
+    let report = task_engine::Report::verified_failure(
+        claim,
+        task_engine::Failure {
+            kind: task_engine::FailureKind::Permanent,
+            detail: "Cannot verify duplicate workspace".into(),
+        },
+    );
+    assert!(restarted.complete_task(&report, 103, 0).await?);
+    let entries = restarted.admission_queue().await?;
+    assert!(
+        !entries
+            .iter()
+            .any(|entry| entry.deletion.as_deref() == Some(operation))
+    );
+    let fence = entries
+        .iter()
+        .find(|entry| entry.deletion.as_deref() == Some(other))
+        .context("review admission fence")?;
+    assert_eq!(fence.job.status, JobStatus::Interrupted);
+    assert_eq!(fence.paths.as_ref(), Some(&paths));
     assert_eq!(
         store.deletion_checkpoint(other).await?.as_deref(),
         Some("other job")
+    );
+    let needs_review = store
+        .duplicate_request_group(other)
+        .await?
+        .context("review group")?;
+    assert_eq!(needs_review.state, DuplicateState::Deleting);
+    let diagnostic = needs_review.diagnostic.context("review diagnostic")?;
+    assert_eq!(diagnostic.stage, FileErrorStage::Delete);
+    assert!(diagnostic.message.contains("Manual verification required"));
+    assert!(
+        diagnostic
+            .message
+            .contains("Cannot verify duplicate workspace")
     );
     // The group and pending deletion cascade with their job.
     fixture
@@ -2056,7 +2137,7 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
             .await?,
         None
     );
-    assert!(store.claim_deletion(other).await?.is_none());
+    assert!(store.duplicate_request_group(other).await?.is_none());
     Ok(())
 }
 
@@ -3561,6 +3642,141 @@ async fn dispatch_reconciliation_contract(
     Ok(())
 }
 
+async fn mutation_dispatch_contract(url: &str, store: &Store, fixture: &mut Fixture) -> Result<()> {
+    use task_engine::{Failure, FailureKind, Report, ResourceReason, ResourceWait, Wake};
+
+    let root = "mutation-dispatch-contract";
+    let mut scan = job("mutation-scan", 0);
+    scan.kind = JobKind::FindDuplicates;
+    scan.duplicates = Some(DuplicateOptions {
+        include_weak: false,
+    });
+    store.create_scoped(&scan, root).await?;
+    store.set_status(&scan.id, JobStatus::Running, None).await?;
+    let (group, evidence) = duplicate_group("mutation-group", &[DuplicateEvidence::IdenticalFile]);
+    store
+        .publish_duplicate_groups(&scan.id, &[(group.clone(), evidence.clone())])
+        .await?;
+
+    let operation = "mutation-operation";
+    let unrelated = job("mutation-independent", 0);
+    let paths = group
+        .files
+        .iter()
+        .map(|file| file.path.clone())
+        .collect::<Vec<_>>();
+    assert!(
+        store
+            .enqueue_deletion(operation, root, &scan.id, &group.id, &paths, "{}")
+            .await?
+    );
+    store.create_scoped(&unrelated, root).await?;
+    let queue = store.admission_queue().await?;
+    let position = queue
+        .iter()
+        .find(|entry| entry.deletion.as_deref() == Some(operation))
+        .context("confirmed deletion did not enter the queue")?
+        .position;
+    let other = queue
+        .iter()
+        .find(|entry| entry.job.id == unrelated.id)
+        .context("independent job did not enter the queue")?
+        .position;
+    let slots = NonZeroUsize::MIN;
+    let reopened = Store::connect(url).await?;
+    let (first, second) = tokio::try_join!(
+        Box::pin(store.claim_task(operation, position, root, 100, slots)),
+        Box::pin(reopened.claim_task(operation, position, root, 100, slots)),
+    )?;
+    let claim = match (first, second) {
+        (Dispatch::Claimed(claim), Dispatch::Idle { next_wake_at: None })
+        | (Dispatch::Idle { next_wake_at: None }, Dispatch::Claimed(claim)) => claim,
+        other => anyhow::bail!("expected one deletion claim, got {other:?}"),
+    };
+    assert_eq!(claim.id().step, operation);
+    assert_eq!(claim.id().stage, "duplicate_delete");
+    assert!(matches!(
+        reopened
+            .claim_task(&unrelated.id, other, root, 101, slots)
+            .await?,
+        Dispatch::Idle { next_wake_at: None }
+    ));
+
+    let waiting = Report::resource_wait(
+        claim,
+        ResourceWait {
+            reason: ResourceReason::Contention("fixture file lock".into()),
+            wake: Wake::At(400),
+        },
+    );
+    assert!(store.complete_task(&waiting, 101, 0).await?);
+    assert!(!reopened.complete_task(&waiting, 200, 0).await?);
+    reopened.recover_queue(root, 200).await?;
+    assert!(matches!(
+        reopened
+            .claim_task(operation, position, root, 399, slots)
+            .await?,
+        Dispatch::Idle {
+            next_wake_at: Some(400)
+        }
+    ));
+    let Dispatch::Claimed(other_claim) = reopened
+        .claim_task(&unrelated.id, other, root, 399, slots)
+        .await?
+    else {
+        anyhow::bail!("a parked deletion retained its execution slot");
+    };
+    reopened
+        .interrupt_task(
+            other_claim.id(),
+            other_claim.generation(),
+            "fixture complete",
+        )
+        .await?;
+
+    let Dispatch::Claimed(claim) = reopened
+        .claim_task(operation, position, root, 400, slots)
+        .await?
+    else {
+        anyhow::bail!("deletion was not ready at the saved wake time");
+    };
+    assert_eq!(claim.generation(), 2);
+    let conflict = Failure {
+        kind: FailureKind::Permanent,
+        detail: "fixture confirmation changed before publication".into(),
+    };
+    let stale = Report::verified_failure(claim, conflict.clone());
+    reopened.recover_queue(root, 401).await?;
+    assert!(!store.complete_task(&stale, 401, 0).await?);
+    let Dispatch::Claimed(recovery) = store
+        .claim_task(operation, position, root, 401, slots)
+        .await?
+    else {
+        anyhow::bail!("abandoned deletion claim was not recovered");
+    };
+    assert_eq!(recovery.generation(), 3);
+    assert!(
+        store
+            .complete_task(&Report::verified_failure(recovery, conflict), 402, 0)
+            .await?
+    );
+    assert!(
+        !store
+            .admission_queue()
+            .await?
+            .iter()
+            .any(|entry| { entry.deletion.as_deref() == Some(operation) })
+    );
+    assert_eq!(
+        store.duplicate_group(&scan.id, &group.id).await?,
+        Some((group, evidence))
+    );
+    fixture
+        .execute("DELETE FROM jobs WHERE root_key = 'mutation-dispatch-contract'")
+        .await?;
+    Ok(())
+}
+
 async fn dispatch_exhaustion_contract(store: &Store, fixture: &mut Fixture) -> Result<()> {
     use task_engine::{
         Attempt, Effects, Engine, Failure, FailureKind, MemoryStore, RetryClass, Status,
@@ -4022,6 +4238,7 @@ async fn storage_contract() -> Result<()> {
     Box::pin(dispatch_contract(url, &store, &mut fixture)).await?;
     Box::pin(dispatch_reconciliation_contract(url, &store, &mut fixture)).await?;
     Box::pin(dispatch_exhaustion_contract(&store, &mut fixture)).await?;
+    Box::pin(mutation_dispatch_contract(url, &store, &mut fixture)).await?;
     tag_contract(url, &store, &mut fixture).await?;
     refinement_contract(url, &store, &mut fixture).await?;
     track_rule_archive_contract(url, &store).await?;

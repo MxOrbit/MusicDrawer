@@ -4,6 +4,8 @@ mod operations;
 mod recovery;
 mod scan;
 
+pub(crate) use operations::add_cleanup_target_scope;
+
 use std::{io::Read, path::Path, sync::Arc};
 
 use anyhow::{Context, Result, ensure};

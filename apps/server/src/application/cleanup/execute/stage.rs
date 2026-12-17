@@ -156,20 +156,23 @@ impl Stage {
                 return Err(error);
             }
         };
-        fs::fsync(&workspace_fd)?;
-        fs::fsync(&parent)?;
-        Ok(Self {
+        let stage = Self {
             path: path.to_owned(),
             kind,
             workspace,
             workspace_id,
-            parents: parent.ancestors,
+            parents: parent.ancestors.clone(),
             original,
             original_birth,
             replacement,
             edited,
             moved: None,
-        })
+        };
+        if let Err(error) = fs::fsync(&workspace_fd).and_then(|()| fs::fsync(&parent)) {
+            stage.discard_edit(&parent, &workspace_fd)?;
+            return Err(error.into());
+        }
+        Ok(stage)
     }
 
     pub(super) fn step(
@@ -359,10 +362,9 @@ impl Stage {
         let publication = activity::publishing(&self.path);
         match fs::renameat_with(&parent, name, &workspace, SLOT, flags) {
             Err(Errno::BUSY | Errno::AGAIN) => return Err(MoveBusy::at(&self.path)),
-            Err(error) => {
-                self.discard_edit(&parent, &workspace)?;
-                return Ok(Step::Rejected(Rejected::io(&self.path, error)));
-            }
+            // A remote filesystem may report an error after performing the
+            // rename. The saved stage must remain available for readback.
+            Err(error) => return Err(error.into()),
             Ok(()) => {}
         }
         fs::fsync(&workspace)?;

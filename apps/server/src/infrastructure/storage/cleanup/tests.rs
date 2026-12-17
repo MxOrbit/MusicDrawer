@@ -1,3 +1,7 @@
+use std::num::NonZeroUsize;
+
+use task_engine::{Clock, Dispatch, SystemClock};
+
 use super::*;
 use crate::domain::{
     admission::Scope,
@@ -7,6 +11,34 @@ use crate::domain::{
     },
     jobs::{Job, JobKind, JobRecovery, JobStatus, JobTrigger},
 };
+
+async fn claim_cleanup_fixture(
+    store: &Store,
+    root: &str,
+    operation: &str,
+) -> Result<Option<String>> {
+    let (parent, position): (String, i64) = with_pool!(&store.pool, pool, {
+        sqlx::query_as("SELECT job_id, position FROM cleanup_operations WHERE id = $1")
+            .bind(operation)
+            .fetch_one(pool)
+            .await?
+    });
+    let claim = store
+        .claim_task(
+            operation,
+            position,
+            root,
+            SystemClock.now(),
+            NonZeroUsize::MAX,
+        )
+        .await?;
+    if let Dispatch::Claimed(claim) = claim {
+        assert_eq!(claim.id().step, operation);
+        Ok(Some(parent))
+    } else {
+        Ok(None)
+    }
+}
 
 fn deletion_job() -> Job {
     let mut job = job(&uuid::Uuid::new_v4().to_string(), JobKind::LibraryDelete);
@@ -337,7 +369,7 @@ async fn library_delete_recovery_storage_contract() -> Result<()> {
     assert!(store.get(id).await?.is_none());
     assert!(store.get(&unreadable.id).await?.is_some());
     assert_eq!(
-        store.pending_cleanup_checkpoints(&root).await?,
+        store.pending_cleanup_checkpoints(&root, None).await?,
         [(unreadable.id, "unreadable".into())]
     );
     Ok(())
@@ -879,7 +911,7 @@ async fn cleanup_manual_operations_storage_contract() -> Result<()> {
     assert!(store.snapshot(id).await?.is_some());
 
     assert_eq!(
-        store.claim_cleanup_operation(op).await?.as_deref(),
+        claim_cleanup_fixture(&store, &root, op).await?.as_deref(),
         Some(id)
     );
     let work = store.next_cleanup_target(op, None, false).await?.unwrap();
@@ -987,7 +1019,11 @@ async fn cleanup_manual_operations_storage_contract() -> Result<()> {
         .await?
         .unwrap();
     assert!(store.request_cleanup_cancel(&queued.id).await?);
-    assert!(store.claim_cleanup_operation(&queued.id).await?.is_none());
+    assert!(
+        claim_cleanup_fixture(&store, &root, &queued.id)
+            .await?
+            .is_none()
+    );
     assert_eq!(
         store.cleanup_operations(id, 0, 1).await?.items[0].status,
         JobStatus::Cancelled
@@ -997,7 +1033,9 @@ async fn cleanup_manual_operations_storage_contract() -> Result<()> {
         .await?
         .unwrap();
     assert_eq!(
-        store.claim_cleanup_operation(&running.id).await?.as_deref(),
+        claim_cleanup_fixture(&store, &root, &running.id)
+            .await?
+            .as_deref(),
         Some(id)
     );
     let work = store
@@ -1010,7 +1048,9 @@ async fn cleanup_manual_operations_storage_contract() -> Result<()> {
     assert!(store.request_cleanup_cancel(&running.id).await?);
     store.recover_queue(&root, 10).await?;
     assert_eq!(
-        store.claim_cleanup_operation(&running.id).await?.as_deref(),
+        claim_cleanup_fixture(&store, &root, &running.id)
+            .await?
+            .as_deref(),
         Some(id)
     );
     assert!(
@@ -1037,7 +1077,12 @@ async fn cleanup_manual_operations_storage_contract() -> Result<()> {
     store
         .finish_cleanup_operation(&running.id, JobStatus::Cancelled, None)
         .await?;
-    assert!(store.pending_cleanup_checkpoints(&root).await?.is_empty());
+    assert!(
+        store
+            .pending_cleanup_checkpoints(&root, None)
+            .await?
+            .is_empty()
+    );
     let pending = store
         .cleanup_entry(id, &entry_id(other_case), None)
         .await?
@@ -1045,6 +1090,9 @@ async fn cleanup_manual_operations_storage_contract() -> Result<()> {
         .entry;
     assert!(pending.selectable);
     assert_eq!(pending.result, Some(deferred));
+    // This fixture stopped after the business receipts committed, before the
+    // executor submitted the reports. Startup settles both durable claims.
+    store.recover_queue(&root, 11).await?;
     store.prune_job_history(i64::MAX, 50).await?;
     assert!(store.cleanup_operation(id, op).await?.is_none());
     assert_eq!(store.cleanup_operation_items(id, op, 0, 1).await?.total, 0);
@@ -1249,7 +1297,7 @@ async fn cleanup_recovery_and_interrupted_proof_storage_contract() -> Result<()>
     assert_eq!(saved.error.as_deref(), Some("unexpected replacement"));
     assert_eq!(saved.status, JobStatus::Interrupted);
     assert_eq!((saved.failed, saved.freed_bytes), (1, 3));
-    let mut pending = store.pending_cleanup_checkpoints(&root).await?;
+    let mut pending = store.pending_cleanup_checkpoints(&root, None).await?;
     pending.sort_unstable();
     let mut expected = [
         (open.id.clone(), proof),
@@ -1398,7 +1446,7 @@ async fn cleanup_member_result_filter_storage_contract() -> Result<()> {
         .unwrap()
         .id;
     assert_eq!(
-        store.claim_cleanup_operation(&op).await?.as_deref(),
+        claim_cleanup_fixture(&store, &root, &op).await?.as_deref(),
         Some(id)
     );
     let mut after = None;
@@ -1564,7 +1612,9 @@ async fn cleanup_disjoint_queue_storage_contract() -> Result<()> {
         .await?
         .unwrap();
     assert_eq!(
-        store.claim_cleanup_operation(&first.id).await?.as_deref(),
+        claim_cleanup_fixture(&store, &root, &first.id)
+            .await?
+            .as_deref(),
         Some(id)
     );
     let work = store
@@ -1593,8 +1643,16 @@ async fn cleanup_disjoint_queue_storage_contract() -> Result<()> {
             (third.id.clone(), JobStatus::Queued),
         ]
     );
-    assert!(store.claim_cleanup_operation(&second.id).await?.is_none());
-    assert!(store.claim_cleanup_operation(&third.id).await?.is_none());
+    assert!(
+        claim_cleanup_fixture(&store, &root, &second.id)
+            .await?
+            .is_none()
+    );
+    assert!(
+        claim_cleanup_fixture(&store, &root, &third.id)
+            .await?
+            .is_none()
+    );
 
     let cleaned = outcome(
         &first.id,
@@ -1610,15 +1668,23 @@ async fn cleanup_disjoint_queue_storage_contract() -> Result<()> {
         .finish_cleanup_operation(&first.id, JobStatus::Completed, None)
         .await?;
     assert_eq!(
-        store.claim_cleanup_operation(&second.id).await?.as_deref(),
+        claim_cleanup_fixture(&store, &root, &second.id)
+            .await?
+            .as_deref(),
         Some(id)
     );
-    assert!(store.claim_cleanup_operation(&third.id).await?.is_none());
+    assert!(
+        claim_cleanup_fixture(&store, &root, &third.id)
+            .await?
+            .is_none()
+    );
     store
         .finish_cleanup_operation(&second.id, JobStatus::Cancelled, None)
         .await?;
     assert_eq!(
-        store.claim_cleanup_operation(&third.id).await?.as_deref(),
+        claim_cleanup_fixture(&store, &root, &third.id)
+            .await?
+            .as_deref(),
         Some(id)
     );
     store

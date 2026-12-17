@@ -2,6 +2,7 @@ use std::{
     collections::{HashMap, HashSet},
     io::ErrorKind,
     num::NonZeroUsize,
+    sync::Mutex,
     time::Duration,
 };
 
@@ -14,21 +15,25 @@ use task_engine::{
 };
 use tokio::{
     sync::watch,
-    task::{AbortHandle, JoinSet},
+    task::JoinSet,
     time::{Instant, sleep_until},
 };
 
 use super::{Application, CANCEL, Deferred, TagBusy};
 use crate::{
-    application::{FileScanError, SourceChanged, diagnostics, root_key},
+    application::{
+        FileScanError, SourceChanged, diagnostics, duplicates::DuplicateError, root_key,
+    },
     domain::{
-        admission::QueueNode,
-        jobs::{JobRecovery, JobStatus},
+        admission::{CLEANUP_WORK_STAGE, DUPLICATE_WORK_STAGE},
+        duplicates::{DuplicateGroup, DuplicateState},
+        jobs::{JobKind, JobRecovery, JobStatus},
     },
     infrastructure::{
         discovery::ReadChanged,
         filesystem::{activity::MoveBusy, lyrics},
         providers::ProviderRequestError,
+        storage::DuplicateReceipt,
     },
 };
 
@@ -45,6 +50,7 @@ pub(super) struct ClaimRetry {
 struct DispatchStore<'a> {
     app: &'a Application,
     admitted: &'a [(&'a str, i64)],
+    receipt: Option<&'a Mutex<Option<DuplicateReceipt>>>,
 }
 
 impl Storage for DispatchStore<'_> {
@@ -116,7 +122,10 @@ impl Storage for DispatchStore<'_> {
     }
 
     async fn complete(&self, report: &Report, now: Timestamp, jitter: u64) -> Result<bool> {
-        self.app.store.complete_task(report, now, jitter).await
+        self.app
+            .store
+            .complete_task_with_receipt(report, now, jitter, self.receipt)
+            .await
     }
 }
 
@@ -158,22 +167,9 @@ impl Application {
                         {
                             continue;
                         }
-                        if node.deletion || node.cleanup_operation {
-                            if let Some(handle) = self.spawn_auxiliary(&mut workers, node).await {
-                                active.insert(node.id.clone());
-                                tasks.insert(
-                                    handle.id(),
-                                    Worker {
-                                        run: node.id.clone(),
-                                        claim: None,
-                                    },
-                                );
-                            }
-                        } else {
-                            admitted.push((node.id.as_str(), node.position));
-                        }
+                        admitted.push((node.id.as_str(), node.position));
                     }
-                    self.task_engine(&admitted).claim_next().await
+                    self.task_engine(&admitted, None).claim_next().await
                 }
                 .await;
                 match dispatch {
@@ -229,9 +225,22 @@ impl Application {
                                 app.clear_task_runtime(&claim.step);
                                 // Keep the run reserved while reporting an abnormal worker exit.
                                 let handle = workers.spawn(async move {
+                                    let receipt = Mutex::new(None);
                                     app.persist_dispatch(&claim.step, || async {
-                                        app.store.interrupt_task(&claim, generation, &detail).await
+                                        app.store.interrupt_task_with_receipt(
+                                            &claim, generation, &detail, Some(&receipt),
+                                        ).await
                                     }).await;
+                                    if claim.stage == DUPLICATE_WORK_STAGE {
+                                        let outcome = receipt.into_inner().unwrap();
+                                        let result = match outcome {
+                                            Some(outcome) => Ok(app.persist_dispatch(&claim.step, || {
+                                                app.store.render_duplicate_receipt(&outcome)
+                                            }).await),
+                                            None => Err(anyhow::anyhow!(detail)),
+                                        };
+                                        app.answer_deletion(&claim.step, result);
+                                    }
                                 });
                                 active.insert(worker.run.clone());
                                 tasks.insert(handle.id(), Worker { run: worker.run, claim: None });
@@ -248,11 +257,13 @@ impl Application {
     fn task_engine<'a>(
         &'a self,
         admitted: &'a [(&'a str, i64)],
+        receipt: Option<&'a Mutex<Option<DuplicateReceipt>>>,
     ) -> Engine<DispatchStore<'a>, SystemClock> {
         Engine::new(
             DispatchStore {
                 app: self,
                 admitted,
+                receipt,
             },
             SystemClock,
             TASK_SLOTS,
@@ -260,24 +271,67 @@ impl Application {
     }
 
     async fn run_task(&self, claim: Claim) {
-        let engine = self.task_engine(&[]);
-        let report = engine.execute(claim, &JobExecutor(self)).await;
-        let id = &report.claim().id().step;
-        self.clear_task_runtime(id);
+        let receipt = Mutex::new(None);
+        let engine = self.task_engine(&[], Some(&receipt));
+        let executor = JobExecutor {
+            app: self,
+            duplicate_reply: Mutex::new(None),
+        };
+        let report = engine.execute(claim, &executor).await;
+        let id = report.claim().id();
+        if id.stage == "run" {
+            self.clear_task_runtime(&id.step);
+        } else {
+            self.queue.cancellations.lock().unwrap().remove(&id.step);
+        }
         // A failed commit can also be a lost acknowledgement. Retain the
         // report and retry only the transaction, using its original claim.
-        self.persist_dispatch(id, || engine.complete(&report)).await;
+        self.persist_dispatch(&id.step, || engine.complete(&report))
+            .await;
+        if id.stage != "run"
+            && let Some(failure) = self
+                .persist_dispatch(&id.step, || self.store.operation_terminal(&id.step))
+                .await
+        {
+            self.clear_task_runtime(&id.step);
+            if id.stage == DUPLICATE_WORK_STAGE {
+                let reply = executor.duplicate_reply.into_inner().unwrap();
+                let outcome = receipt.into_inner().unwrap();
+                let committed = match outcome {
+                    Some(outcome) if reply.as_ref().is_none_or(Result::is_err) => Some(
+                        self.persist_dispatch(&id.step, || {
+                            self.store.render_duplicate_receipt(&outcome)
+                        })
+                        .await,
+                    ),
+                    _ => None,
+                };
+                let retained = if failure.is_some() {
+                    self.persist_dispatch(&id.step, || self.store.duplicate_request_group(&id.step))
+                        .await
+                        .filter(|group| group.state == DuplicateState::Deleting)
+                } else {
+                    None
+                };
+                let result = committed.or(retained).map(Ok).or(reply).unwrap_or_else(|| {
+                    Err(anyhow::anyhow!(failure.unwrap_or_else(|| {
+                        "The duplicate deletion ended without a result".into()
+                    })))
+                });
+                self.answer_deletion(&id.step, result);
+            }
+        }
     }
 
     async fn persist_dispatch<T, F: Future<Output = Result<T>>>(
         &self,
         task: &str,
         mut update: impl FnMut() -> F,
-    ) {
+    ) -> T {
         let mut delay = Duration::from_secs(1);
         loop {
             match update().await {
-                Ok(_) => return,
+                Ok(value) => return value,
                 Err(error) => {
                     let detail = diagnostics::error_message(&error);
                     tracing::warn!(%task, %detail, "could not persist task state");
@@ -286,45 +340,6 @@ impl Application {
                 }
             }
         }
-    }
-
-    async fn spawn_auxiliary(
-        &self,
-        workers: &mut JoinSet<()>,
-        node: &QueueNode,
-    ) -> Option<AbortHandle> {
-        // Manual cleanup and duplicate dispositions keep their operation
-        // journals until their executors are moved into the engine in T06.
-        let app = self.clone();
-        let id = node.id.clone();
-        if node.deletion {
-            return Some(
-                workers.spawn(async move { app.run_duplicate_request(&id).boxed().await }),
-            );
-        }
-        let parent = match self.store.claim_cleanup_operation(&id).await {
-            Ok(Some(parent)) => parent,
-            Ok(None) => return None,
-            Err(error) => {
-                tracing::warn!(%id, %error, "could not start cleanup operation");
-                return None;
-            }
-        };
-        let (stop, signal) = watch::channel(false);
-        self.queue
-            .cancellations
-            .lock()
-            .unwrap()
-            .insert(id.clone(), stop);
-        Some(workers.spawn(async move {
-            if let Err(error) = CANCEL
-                .scope(signal, app.run_manual_cleanup(&parent, &id).boxed())
-                .await
-            {
-                tracing::warn!(operation = %id, %error, "cleanup operation will retry");
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-        }))
     }
 
     fn clear_task_runtime(&self, id: &str) {
@@ -337,7 +352,10 @@ impl Application {
     }
 }
 
-struct JobExecutor<'a>(&'a Application);
+struct JobExecutor<'a> {
+    app: &'a Application,
+    duplicate_reply: Mutex<Option<Result<DuplicateGroup>>>,
+}
 
 #[derive(Debug)]
 struct ReplayUnverified;
@@ -353,6 +371,15 @@ impl std::error::Error for ReplayUnverified {}
 impl Executor for JobExecutor<'_> {
     async fn execute(&self, claim: &Claim) -> Attempt {
         let id = claim.id();
+        if id.stage == DUPLICATE_WORK_STAGE {
+            let result = self.run_duplicate(&id.step).boxed().await;
+            let attempt = match &result {
+                Ok(_) => Attempt::Succeeded,
+                Err(error) => classify(&id.step, error),
+            };
+            self.duplicate_reply.lock().unwrap().replace(result);
+            return attempt;
+        }
         match self.run(claim).boxed().await {
             Ok(()) => Attempt::Succeeded,
             Err(error) => classify(&id.step, &error),
@@ -368,9 +395,39 @@ impl Executor for JobExecutor<'_> {
 }
 
 impl JobExecutor<'_> {
+    async fn checked_operation_parent(&self, operation: &str) -> Result<String> {
+        let (parent, root) = self
+            .app
+            .store
+            .operation_owner(operation)
+            .await?
+            .context("claimed operation is missing")?;
+        if root_key(&self.app.root)? != root {
+            return Err(ReplayUnverified.into());
+        }
+        Ok(parent)
+    }
+
+    async fn run_duplicate(&self, operation: &str) -> Result<DuplicateGroup> {
+        self.checked_operation_parent(operation).await?;
+        self.app.run_duplicate_request(operation).await
+    }
+
     async fn run(&self, claim: &Claim) -> Result<()> {
-        let app = self.0;
+        let app = self.app;
         let id = claim.id();
+        if id.stage == CLEANUP_WORK_STAGE {
+            let parent = self.checked_operation_parent(&id.step).await?;
+            let (stop, signal) = watch::channel(false);
+            app.queue
+                .cancellations
+                .lock()
+                .unwrap()
+                .insert(id.step.clone(), stop);
+            return CANCEL
+                .scope(signal, app.run_manual_cleanup(&parent, &id.step).boxed())
+                .await;
+        }
         let job = app
             .store
             .get(&id.step)
@@ -389,7 +446,39 @@ impl JobExecutor<'_> {
     }
 
     async fn readback(&self, id: &WorkId) -> Result<Verification> {
-        let store = &self.0.store;
+        let app = self.app;
+        let store = &app.store;
+        if id.stage == DUPLICATE_WORK_STAGE {
+            let verification = app.verify_duplicate_request(&id.step).await?;
+            if verification == Verification::Applied
+                && let Some(group) = app.committed_duplicate_request(&id.step).await?
+            {
+                self.duplicate_reply.lock().unwrap().replace(Ok(group));
+            }
+            return Ok(verification);
+        }
+        if id.stage == CLEANUP_WORK_STAGE {
+            let Some((parent, _)) = store.operation_owner(&id.step).await? else {
+                return Ok(Verification::Uncertain(
+                    "The cleanup operation is missing".into(),
+                ));
+            };
+            let operation = store
+                .cleanup_operation(&parent, &id.step)
+                .await?
+                .context("cleanup operation is missing")?;
+            return Ok(if operation.status == JobStatus::Interrupted {
+                Verification::Uncertain(
+                    operation
+                        .error
+                        .unwrap_or_else(|| "Cleanup needs verification".into()),
+                )
+            } else if operation.status.is_terminal() {
+                Verification::Applied
+            } else {
+                self.cleanup_replay(&id.step).await?
+            });
+        }
         let snapshot = store
             .snapshot(&id.step)
             .await?
@@ -402,6 +491,12 @@ impl JobExecutor<'_> {
         if snapshot.status.is_terminal() {
             return Ok(Verification::Applied);
         }
+        if matches!(snapshot.kind, JobKind::CleanupScan | JobKind::LibraryDelete)
+            && store.cleanup_operation(&id.step, &id.step).await?.is_some()
+            && store.recovery_capability(&id.step).await? != JobRecovery::Unavailable
+        {
+            return self.cleanup_replay(&id.step).await;
+        }
         if store.has_pending_publication(&id.step).await?
             || store.recovery_capability(&id.step).await? == JobRecovery::Unavailable
         {
@@ -411,9 +506,26 @@ impl JobExecutor<'_> {
         }
         Ok(Verification::Unchanged)
     }
+
+    async fn cleanup_replay(&self, operation: &str) -> Result<Verification> {
+        // A cleanup journal can replay an authorized publication by checking
+        // its saved phase, identity, and inventory receipt before any new IO.
+        Ok(self
+            .app
+            .store
+            .cleanup_replay_issue(operation)
+            .await?
+            .map_or(Verification::Unchanged, Verification::Uncertain))
+    }
 }
 
 fn classify(id: &str, error: &anyhow::Error) -> Attempt {
+    if matches!(
+        error.downcast_ref::<DuplicateError>(),
+        Some(DuplicateError::Cancelled)
+    ) {
+        return Attempt::Cancelled;
+    }
     let detail = diagnostics::error_message(error);
     if let Some(wait) = error.downcast_ref::<Deferred>() {
         let pending = resource_wait(ResourceReason::Contention(detail), wait.delay);
@@ -462,6 +574,10 @@ fn resource_wait(reason: ResourceReason, delay: Duration) -> ResourceWait {
 
 pub(in crate::application) fn failure_kind(error: &anyhow::Error) -> FailureKind {
     use FailureKind::{Internal, Permanent, Retry};
+
+    if error.is::<DuplicateError>() {
+        return Permanent;
+    }
 
     if let Some(request) = error.downcast_ref::<ProviderRequestError>() {
         return Retry(match request {

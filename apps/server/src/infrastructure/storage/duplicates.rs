@@ -11,6 +11,20 @@ use crate::domain::{
 
 const BATCH_SIZE: usize = 128;
 
+pub(crate) struct DuplicateRequest {
+    pub(crate) root: String,
+    pub(crate) job: String,
+    pub(crate) group: DuplicateGroup,
+    pub(crate) request: String,
+    pub(crate) checkpoint: Option<String>,
+    pub(crate) started: bool,
+}
+
+pub(crate) struct DuplicateReceipt {
+    pub(super) root: String,
+    pub(super) group: DuplicateGroup,
+}
+
 macro_rules! mark_deleted_items {
     ($tx:expr, $job_id:expr, $deleted:expr) => {{
         for removed in $deleted.chunks(BATCH_SIZE) {
@@ -271,6 +285,77 @@ impl Store {
             .await
     }
 
+    pub(crate) async fn duplicate_request(
+        &self,
+        operation: &str,
+    ) -> Result<Option<DuplicateRequest>> {
+        with_pool!(&self.pool, pool, {
+            let row: Option<(String, String, String, String, Option<String>, bool)> =
+                sqlx::query_as(
+                    "SELECT j.root_key, q.job_id, g.group_json, q.request, g.action, q.started
+                 FROM duplicate_queue q
+                 JOIN duplicate_groups g ON q.job_id = g.job_id AND q.group_id = g.group_id
+                 JOIN jobs j ON j.id = q.job_id WHERE q.id = $1",
+                )
+                .bind(operation)
+                .fetch_optional(pool)
+                .await?;
+            row.map(|(root, job, group, request, checkpoint, started)| {
+                Ok(DuplicateRequest {
+                    root,
+                    job,
+                    group: serde_json::from_str(&group)?,
+                    request,
+                    checkpoint,
+                    started,
+                })
+            })
+            .transpose()
+        })
+    }
+
+    /// Read the group's receipt while the operation still owns its admission
+    /// row. Also exposes the journal's progress when manual review is needed.
+    pub async fn duplicate_request_group(&self, operation: &str) -> Result<Option<DuplicateGroup>> {
+        let Some(mut request) = self.duplicate_request(operation).await? else {
+            return Ok(None);
+        };
+        self.hydrate_duplicate_group(&request.root, &mut request.group)
+            .await?;
+        Ok(Some(request.group))
+    }
+
+    pub(crate) async fn committed_duplicate_result(
+        &self,
+        operation: &str,
+    ) -> Result<Option<DuplicateGroup>> {
+        let receipt: Option<(String, String)> = with_pool!(&self.pool, pool, {
+            sqlx::query_as(
+                "SELECT j.root_key, g.group_json FROM duplicate_groups g
+                 JOIN jobs j ON j.id = g.job_id WHERE g.completed_operation = $1",
+            )
+            .bind(operation)
+            .fetch_optional(pool)
+            .await?
+        });
+        let Some((root, payload)) = receipt else {
+            return Ok(None);
+        };
+        let mut group = serde_json::from_str(&payload)?;
+        self.hydrate_duplicate_group(&root, &mut group).await?;
+        Ok(Some(group))
+    }
+
+    pub(crate) async fn render_duplicate_receipt(
+        &self,
+        receipt: &DuplicateReceipt,
+    ) -> Result<DuplicateGroup> {
+        let mut group = receipt.group.clone();
+        self.hydrate_duplicate_group(&receipt.root, &mut group)
+            .await?;
+        Ok(group)
+    }
+
     async fn hydrate_duplicate_groups(
         &self,
         root: &str,
@@ -305,7 +390,9 @@ impl Store {
             let mut tx = pool.begin().await?;
             let result = sqlx::query(
                 "UPDATE duplicate_groups SET state = 'kept', group_json = $3
-                 WHERE job_id = $1 AND group_id = $2 AND state = 'open'",
+                 WHERE job_id = $1 AND group_id = $2 AND state = 'open'
+                   AND NOT EXISTS (SELECT 1 FROM duplicate_queue
+                                   WHERE job_id = $1 AND group_id = $2 AND started)",
             )
             .bind(job_id)
             .bind(&group.id)
@@ -329,13 +416,13 @@ impl Store {
             "invalid deletion state"
         );
         let payload = stored_group(group)?;
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
+        begin_write!(&self.pool, pool, tx, {
+            lock_queue!(&mut *tx);
             let result = sqlx::query(
                 "UPDATE duplicate_groups SET state = 'deleting', group_json = $3, action = $4
                  WHERE job_id = $1 AND group_id = $2 AND state = 'open'
                    AND EXISTS (SELECT 1 FROM duplicate_queue
-                               WHERE id = $5 AND job_id = $1 AND group_id = $2 AND started)",
+                               WHERE id = $5 AND job_id = $1 AND group_id = $2 AND NOT started)",
             )
             .bind(job_id)
             .bind(&group.id)
@@ -344,8 +431,16 @@ impl Store {
             .bind(operation)
             .execute(&mut *tx)
             .await?;
+            if result.rows_affected() == 0 {
+                tx.rollback().await?;
+                return Ok(false);
+            }
+            sqlx::query("UPDATE duplicate_queue SET started = TRUE WHERE id = $1")
+                .bind(operation)
+                .execute(&mut *tx)
+                .await?;
             tx.commit().await?;
-            Ok(result.rows_affected() == 1)
+            Ok(true)
         })
     }
 
@@ -384,6 +479,12 @@ impl Store {
             if let Some((_, deleted)) = progress {
                 publish_removals!(&mut tx, &root, job_id, deleted, files);
                 mark_deleted_items!(&mut *tx, job_id, deleted);
+                if !deleted.is_empty() {
+                    sqlx::query("UPDATE duplicate_queue SET busy_wait = NULL WHERE id = $1")
+                        .bind(operation)
+                        .execute(&mut *tx)
+                        .await?;
+                }
             }
             tx.commit().await?;
             Ok(())
@@ -409,7 +510,8 @@ impl Store {
             .context("missing duplicate job")?;
         with_inventory_write!(&self.pool, tx, pg, &root, {
             let result = sqlx::query(
-                "UPDATE duplicate_groups SET state = $3, group_json = $4, action = NULL
+                "UPDATE duplicate_groups SET state = $3, group_json = $4, action = NULL,
+                    completed_operation = $5
                  WHERE job_id = $1 AND group_id = $2 AND state = 'deleting'
                    AND EXISTS (SELECT 1 FROM duplicate_queue
                                WHERE id = $5 AND job_id = $1 AND group_id = $2 AND started)",
@@ -424,11 +526,12 @@ impl Store {
             if result.rows_affected() == 0 {
                 let stored: Option<String> = sqlx::query_scalar(
                     "SELECT group_json FROM duplicate_groups
-                     WHERE job_id = $1 AND group_id = $2 AND state = $3",
+                     WHERE job_id = $1 AND group_id = $2 AND state = $3 AND completed_operation = $4",
                 )
                 .bind(job_id)
                 .bind(&group.id)
                 .bind(state)
+                .bind(operation)
                 .fetch_optional(&mut *tx)
                 .await?;
                 ensure!(

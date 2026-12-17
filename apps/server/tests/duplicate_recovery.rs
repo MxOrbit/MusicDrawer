@@ -75,6 +75,34 @@ async fn finished_job(store: &Store, id: &str) -> Result<Job> {
     .await?
 }
 
+async fn park_delete_request(
+    app: &Router,
+    endpoint: &str,
+    body: Value,
+    db: &mut SqliteConnection,
+) -> Result<task_engine::Work> {
+    let app = app.clone();
+    let path = format!("{endpoint}/delete");
+    let reply = tokio::spawn(async move { post(&app, &path, body, StatusCode::OK).await });
+    let work = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            ensure!(!reply.is_finished(), "confirmation returned before recovery could run");
+            let payload: Option<String> = sqlx::query_scalar(
+                "SELECT payload FROM task_work WHERE duplicate_id IS NOT NULL AND state = 'waiting'",
+            )
+            .fetch_optional(&mut *db)
+            .await?;
+            if let Some(payload) = payload {
+                return anyhow::Ok(serde_json::from_str(&payload)?);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    reply.abort();
+    work?
+}
+
 #[test]
 fn restart_diagnoses_missing_and_replaced_waiting_directory_candidates() -> Result<()> {
     use rustix::fs::{FlockOperation, flock};
@@ -240,7 +268,7 @@ fn restart_diagnoses_missing_and_replaced_waiting_directory_candidates() -> Resu
 fn restart_restores_staged_audio_when_keeper_subtitle_changed_or_stays_locked() -> Result<()> {
     use rustix::fs::{FlockOperation, flock};
 
-    for case in ["changed", "locked"] {
+    for case in ["changed", "locked", "replacement"] {
         let temp = tempfile::tempdir()?;
         let base = temp.path().canonicalize()?;
         let root = base.join("music");
@@ -288,13 +316,21 @@ fn restart_restores_staged_audio_when_keeper_subtitle_changed_or_stays_locked() 
             )
             .execute(&mut db)
             .await?;
-            post(
+            let waiting = park_delete_request(
                 &app,
-                &format!("{endpoint}/delete"),
+                &endpoint,
                 json!({"paths":["remove.wav"],"token":preview["token"]}),
-                StatusCode::INTERNAL_SERVER_ERROR,
+                &mut db,
             )
             .await?;
+            assert!(
+                waiting
+                    .last_retry()
+                    .context("retry")?
+                    .failure
+                    .detail
+                    .contains("injected staging failure")
+            );
             assert!(!root.join("remove.wav").exists());
             let queued = store.admission_queue().await?;
             assert_eq!(queued.len(), 1);
@@ -305,10 +341,11 @@ fn restart_restores_staged_audio_when_keeper_subtitle_changed_or_stays_locked() 
         })?;
         let lyric = root.join("keep.en.lrc");
         let lock = fs::File::open(&lyric)?;
-        if case == "locked" {
-            flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
-        } else {
-            fs::write(&lyric, b"[00:01.00]")?;
+        match case {
+            "locked" => flock(&lock, FlockOperation::NonBlockingLockExclusive)?,
+            "changed" => fs::write(&lyric, b"[00:01.00]")?,
+            "replacement" => fs::write(root.join("remove.wav"), b"foreign replacement")?,
+            _ => unreachable!(),
         }
         runtime(async {
             let store = Store::connect(&url).await?;
@@ -324,27 +361,161 @@ fn restart_restores_staged_audio_when_keeper_subtitle_changed_or_stays_locked() 
             );
             let group = tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
-                    let (group, _) = store.duplicate_group(&job, &id).await?.context("group")?;
-                    if group.state != DuplicateState::Deleting
-                        && store.admission_queue().await?.is_empty()
-                    {
-                        return anyhow::Ok(group);
+                    let queue = store.admission_queue().await?;
+                    if case == "replacement" {
+                        if let [entry] = queue.as_slice()
+                            && entry.deletion.is_some()
+                            && entry.job.status == JobStatus::Interrupted
+                        {
+                            assert_eq!(entry.job.id, job);
+                            assert!(entry.paths.as_ref().is_some_and(|paths| {
+                                paths.iter().any(|path| path == "remove.wav")
+                            }));
+                            break;
+                        }
+                    } else if queue.is_empty() {
+                        break;
                     }
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
+                anyhow::Ok(store.duplicate_group(&job, &id).await?.context("group")?.0)
             })
             .await??;
-            assert_eq!(group.state, DuplicateState::Conflict, "{case}");
             assert!(group.deleted.is_empty());
-            let reason = group.diagnostic.context("conflict diagnostic")?.message;
-            assert!(reason.contains("keep.en.lrc"), "{case}: {reason}");
+            let diagnostic = group.diagnostic.context("recovery diagnostic")?;
+            assert_eq!(diagnostic.stage, FileErrorStage::Delete);
+            if case == "replacement" {
+                assert_eq!(group.state, DuplicateState::Deleting);
+                assert!(
+                    diagnostic.message.contains("Manual verification required"),
+                    "{diagnostic:?}"
+                );
+            } else {
+                assert_eq!(group.state, DuplicateState::Conflict, "{case}");
+                assert!(
+                    diagnostic.message.contains("keep.en.lrc"),
+                    "{case}: {diagnostic:?}"
+                );
+            }
             Ok(())
         })?;
-        assert_eq!(fs::read(root.join("remove.wav"))?, WAV);
+        if case == "replacement" {
+            assert_eq!(fs::read(root.join("remove.wav"))?, b"foreign replacement");
+            let workspace = fs::read_dir(&root)?
+                .collect::<std::io::Result<Vec<_>>>()?
+                .into_iter()
+                .find(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(".musicdrawer-delete-")
+                })
+                .context("retained deletion staging workspace")?;
+            let files = fs::read_dir(workspace.path())?.collect::<std::io::Result<Vec<_>>>()?;
+            assert_eq!(files.len(), 1);
+            assert_eq!(fs::read(files[0].path())?, WAV);
+        } else {
+            assert_eq!(fs::read(root.join("remove.wav"))?, WAV);
+            assert_eq!(fs::read_dir(&root)?.count(), 4);
+        }
         assert_eq!(fs::read(root.join("remove.en.lrc"))?, b"[00:01.00]words");
-        assert_eq!(fs::read_dir(&root)?.count(), 4);
     }
     Ok(())
+}
+
+#[test]
+fn restart_honors_the_first_observed_duplicate_lock() -> Result<()> {
+    use rustix::fs::{FlockOperation, flock};
+
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().canonicalize()?;
+    let root = base.join("music");
+    fs::create_dir(&root)?;
+    fs::write(root.join("keep.wav"), WAV)?;
+    fs::write(root.join("remove.wav"), WAV)?;
+    let url = format!("sqlite://{}", base.join("jobs.db").display());
+    let lock = fs::File::open(root.join("remove.wav"))?;
+    let busy_timeout = Duration::from_secs(60);
+    let (job, id) = runtime(async {
+        let store = Store::connect(&url).await?;
+        let app = start(&root, &store)?;
+        let accepted = post(
+            &app,
+            "/api/jobs",
+            json!({"kind":"find_duplicates"}),
+            StatusCode::ACCEPTED,
+        )
+        .await?;
+        let job = accepted["id"].as_str().context("job id")?;
+        finished_job(&store, job).await?;
+        let id = store
+            .duplicate_groups(job, None, 0, 1)
+            .await?
+            .pop()
+            .context("group")?
+            .id;
+        let endpoint = format!("/api/jobs/{job}/duplicates/{id}");
+        let preview = post(
+            &app,
+            &format!("{endpoint}/preview"),
+            json!({"paths":["remove.wav"]}),
+            StatusCode::OK,
+        )
+        .await?;
+        flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
+        let mut db = SqliteConnection::connect(&url).await?;
+        let waiting = park_delete_request(
+            &app,
+            &endpoint,
+            json!({"paths":["remove.wav"],"token":preview["token"]}),
+            &mut db,
+        )
+        .await?;
+        assert!(waiting.last_retry().is_none());
+        let operation = &waiting.spec().id.step;
+        let payload: String =
+            sqlx::query_scalar("SELECT busy_wait FROM duplicate_queue WHERE id = $1")
+                .bind(operation)
+                .fetch_one(&mut db)
+                .await?;
+        let mut starts: std::collections::BTreeMap<String, i64> = serde_json::from_str(&payload)?;
+        assert!(starts.contains_key("remove.wav"), "{starts:?}");
+        for timestamp in starts.values_mut() {
+            *timestamp -= 61_000;
+        }
+        sqlx::query("UPDATE duplicate_queue SET busy_wait = $2 WHERE id = $1")
+            .bind(operation)
+            .bind(serde_json::to_string(&starts)?)
+            .execute(&mut db)
+            .await?;
+        Ok((job.to_owned(), id))
+    })?;
+    runtime(async {
+        let store = Store::connect(&url).await?;
+        let _app = Application::start_with_file_busy_timeout(
+            root.clone(),
+            store.clone(),
+            Providers::new()?,
+            busy_timeout,
+        );
+        let group = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if store.admission_queue().await?.is_empty() {
+                    return store.duplicate_group(&job, &id).await;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await??
+        .context("timed out group")?
+        .0;
+        assert_eq!(group.state, DuplicateState::Open);
+        assert!(group.deletion_timed_out);
+        assert!(group.deleted.is_empty());
+        assert_eq!(fs::read(root.join("remove.wav"))?, WAV);
+        assert_eq!(fs::read(root.join("keep.wav"))?, WAV);
+        Ok(())
+    })
 }
 
 #[test]
@@ -401,13 +572,7 @@ fn restart_reconciles_confirmed_deletion_without_removing_foreign_replacements()
         sqlx::query("CREATE TRIGGER fail_duplicate_ack BEFORE UPDATE ON duplicate_groups WHEN NEW.state = 'resolved' BEGIN SELECT RAISE(ABORT, 'injected acknowledgement failure'); END").execute(&mut db).await?;
         let mut confirmation = choice;
         confirmation["token"] = preview["token"].clone();
-        post(
-            &app,
-            &format!("{endpoint}/delete"),
-            confirmation,
-            StatusCode::INTERNAL_SERVER_ERROR,
-        )
-        .await?;
+        let waiting = park_delete_request(&app, &endpoint, confirmation, &mut db).await?;
         assert!(!root.join("remove.wav").exists());
         assert!(!root.join("remove.lrc").exists());
         assert!(!root.join("remove.zh.VTT").exists());
@@ -417,19 +582,11 @@ fn restart_reconciles_confirmed_deletion_without_removing_foreign_replacements()
             .context("pending group")?
             .0;
         assert_eq!(pending.state, DuplicateState::Deleting);
-        let diagnostic = pending
-            .diagnostic
-            .context("missing pending deletion diagnostic")?;
-        assert_eq!(diagnostic.stage, FileErrorStage::Delete);
+        let diagnostic = &waiting.last_retry().context("retry")?.failure.detail;
+        assert!(diagnostic.contains("remove.zh.VTT"), "{diagnostic}");
         assert!(
-            diagnostic.message.contains("remove.zh.VTT"),
-            "{diagnostic:?}"
-        );
-        assert!(
-            diagnostic
-                .message
-                .contains("injected acknowledgement failure"),
-            "{diagnostic:?}"
+            diagnostic.contains("injected acknowledgement failure"),
+            "{diagnostic}"
         );
         let retired = store
             .inventory_file(&root_key, &file_id)
@@ -562,18 +719,21 @@ fn restart_releases_a_verified_lyric_alias_receipt_after_losing_the_database_ack
         )
         .execute(&mut db)
         .await?;
-        let pending = post(
+        let waiting = park_delete_request(
             &app,
-            &format!("{endpoint}/delete"),
+            &endpoint,
             json!({"paths":["remove.wav"],"token":preview["token"]}),
-            StatusCode::OK,
+            &mut db,
         )
         .await?;
-        assert_eq!(pending["state"], "deleting");
-        assert_eq!(pending["deleted"], json!(["remove.wav"]));
-        let diagnostic = pending["diagnostic"]["message"]
-            .as_str()
-            .context("pending diagnostic")?;
+        let pending = store
+            .duplicate_group(&job.id, &id)
+            .await?
+            .context("pending group")?
+            .0;
+        assert_eq!(pending.state, DuplicateState::Deleting);
+        assert_eq!(pending.deleted, ["remove.wav"]);
+        let diagnostic = &waiting.last_retry().context("retry")?.failure.detail;
         assert!(diagnostic.contains(ALIAS), "{diagnostic}");
         assert!(
             diagnostic.contains("injected alias acknowledgement failure"),

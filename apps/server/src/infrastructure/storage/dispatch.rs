@@ -1,4 +1,4 @@
-use std::{num::NonZeroUsize, time::Duration};
+use std::{num::NonZeroUsize, sync::Mutex, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use task_engine::{
@@ -7,8 +7,13 @@ use task_engine::{
 };
 use uuid::Uuid;
 
-use super::{Pool, Store, enum_value, recovery::start_job_attempt, workflows::finish_task_run};
+use super::{
+    DuplicateReceipt, Pool, Store, enum_value, recovery::start_job_attempt,
+    workflows::finish_task_run,
+};
 use crate::domain::{diagnostics::FileError, diagnostics::FileErrorStage, jobs::JobStatus};
+
+mod operations;
 
 pub(super) fn work_id(run: &str, job: &str) -> WorkId {
     WorkId {
@@ -41,7 +46,8 @@ macro_rules! insert_work {
         let job: &str = $job;
         let work = $crate::infrastructure::storage::dispatch::new_work(run, job, $prior);
         sqlx::query(
-            "INSERT INTO task_work (job_id, run_id, payload, state) VALUES ($1, $2, $3, 'pending')",
+            "INSERT INTO task_work (step_id, job_id, run_id, queue_id, payload, state)
+             VALUES ($1, $1, $2, $2, $3, 'pending')",
         )
         .bind(job)
         .bind(run)
@@ -54,7 +60,7 @@ macro_rules! insert_work {
 macro_rules! read_work {
     ($conn:expr, $job:expr) => {{
         let payload: Option<String> =
-            sqlx::query_scalar("SELECT payload FROM task_work WHERE job_id = $1")
+            sqlx::query_scalar("SELECT payload FROM task_work WHERE step_id = $1")
                 .bind($job)
                 .fetch_optional($conn)
                 .await?;
@@ -72,7 +78,7 @@ macro_rules! save_work {
         sqlx::query(
             "UPDATE task_work SET payload = $2, state = $3, wake_at = $4,
                 claim_token = CASE WHEN $3 = 'running' THEN COALESCE($5, claim_token) END
-             WHERE job_id = $1 AND run_id = $6",
+             WHERE step_id = $1 AND run_id = $6",
         )
         .bind(&work.spec().id.step)
         .bind(serde_json::to_string(work)?)
@@ -85,6 +91,11 @@ macro_rules! save_work {
     }};
 }
 
+pub(super) use operations::cleanup_receipt;
+pub(super) use operations::{
+    cancel_operation_work, insert_operation_work, new_operation_work, recover_operation_claims,
+};
+use operations::{projection_for_operation, settle_duplicate_receipt};
 pub(super) use {insert_work, read_work, save_work};
 
 pub(super) fn projection(work: &Work) -> Result<(&'static str, Option<Timestamp>)> {
@@ -156,7 +167,8 @@ macro_rules! compact_task_receipts {
         let run: Option<&str> = $run;
         let terminal: Vec<(String, String, String)> = sqlx::query_as(
             "SELECT w.job_id, w.run_id, j.status FROM task_work w JOIN jobs j ON j.id = w.job_id
-             WHERE j.root_key = $1 AND (CAST($2 AS TEXT) IS NULL OR w.run_id = $2)
+             WHERE j.root_key = $1 AND w.queue_id IS NOT NULL
+               AND (CAST($2 AS TEXT) IS NULL OR w.run_id = $2)
                AND w.state = 'running' AND j.status NOT IN ('queued', 'running')",
         )
         .bind($root)
@@ -316,6 +328,31 @@ macro_rules! locked_job_status {
     }};
 }
 
+macro_rules! task_slots_full {
+    ($conn:expr, $root:expr, $slots:expr) => {{
+        let occupied: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM task_work w JOIN jobs j ON j.id = w.job_id
+             WHERE w.state = 'running' AND j.root_key = $1",
+        )
+        .bind($root)
+        .fetch_one($conn)
+        .await?;
+        usize::try_from(occupied)? >= $slots.get()
+    }};
+}
+
+macro_rules! lock_cleanup_owner {
+    ($conn:expr, $id:expr) => {{
+        sqlx::query(
+            "UPDATE jobs SET revision = revision
+             WHERE id = (SELECT job_id FROM cleanup_operations WHERE id = $1)",
+        )
+        .bind($id)
+        .execute($conn)
+        .await?;
+    }};
+}
+
 impl Store {
     pub async fn claim_task(
         &self,
@@ -363,7 +400,15 @@ impl Store {
                 .fetch_optional(&mut *tx)
                 .await?;
                 let Some((root, workflow, run_cancelled)) = run_row else {
-                    break 'candidate idle;
+                    break 'candidate operations::claim_operation!(
+                        &mut *tx,
+                        run,
+                        position,
+                        current_root,
+                        now,
+                        slots,
+                        token
+                    );
                 };
 
                 if root != current_root {
@@ -448,7 +493,7 @@ impl Store {
                 };
                 let id = work_id(run, &job);
                 let (payload, wake_at): (String, Option<Timestamp>) =
-                    sqlx::query_as("SELECT payload, wake_at FROM task_work WHERE job_id = $1")
+                    sqlx::query_as("SELECT payload, wake_at FROM task_work WHERE step_id = $1")
                         .bind(&job)
                         .fetch_one(&mut *tx)
                         .await?;
@@ -487,14 +532,7 @@ impl Store {
                     }
                     Readiness::Ready { .. } => {}
                 }
-                let occupied: i64 = sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM task_work w JOIN jobs j ON j.id = w.job_id
-                     WHERE w.state = 'running' AND j.root_key = $1",
-                )
-                .bind(current_root)
-                .fetch_one(&mut *tx)
-                .await?;
-                if usize::try_from(occupied)? >= slots.get() {
+                if task_slots_full!(&mut *tx, current_root, slots) {
                     break 'candidate idle;
                 }
 
@@ -574,7 +612,7 @@ impl Store {
         begin_write!(&self.pool, pool, tx, {
             lock_queue!(&mut *tx);
             let payload: Option<String> = sqlx::query_scalar(
-                "SELECT payload FROM task_work WHERE job_id = $1 AND claim_token = $2",
+                "SELECT payload FROM task_work WHERE step_id = $1 AND claim_token = $2",
             )
             .bind(&claim.id().step)
             .bind(token)
@@ -595,6 +633,17 @@ impl Store {
         now: Timestamp,
         jitter_sample: u64,
     ) -> Result<bool> {
+        self.complete_task_with_receipt(report, now, jitter_sample, None)
+            .await
+    }
+
+    pub(crate) async fn complete_task_with_receipt(
+        &self,
+        report: &Report,
+        now: Timestamp,
+        jitter_sample: u64,
+        receipt: Option<&Mutex<Option<DuplicateReceipt>>>,
+    ) -> Result<bool> {
         let claim = report.claim();
         let id = claim.id();
         Box::pin(async {
@@ -606,6 +655,24 @@ impl Store {
                     tx.commit().await?;
                     return Ok(false);
                 };
+                if id.stage != "run" {
+                    let committed = id.stage == crate::domain::admission::DUPLICATE_WORK_STAGE
+                        && settle_duplicate_receipt!(
+                            &mut *tx,
+                            &mut work,
+                            matches!(&self.pool, Pool::Postgres(_)),
+                            receipt
+                        );
+                    if !committed {
+                        ensure!(
+                            work.complete(report, now, jitter_sample),
+                            "claim ownership changed"
+                        );
+                    }
+                    projection_for_operation!(&mut *tx, &mut work, now);
+                    tx.commit().await?;
+                    return Ok(true);
+                }
                 let status = locked_job_status!(&mut *tx, &id.step);
                 if status.is_terminal() {
                     // The executor may have committed a business result just before
@@ -655,6 +722,17 @@ impl Store {
     }
 
     pub async fn interrupt_task(&self, id: &WorkId, generation: u64, detail: &str) -> Result<bool> {
+        self.interrupt_task_with_receipt(id, generation, detail, None)
+            .await
+    }
+
+    pub(crate) async fn interrupt_task_with_receipt(
+        &self,
+        id: &WorkId,
+        generation: u64,
+        detail: &str,
+        receipt: Option<&Mutex<Option<DuplicateReceipt>>>,
+    ) -> Result<bool> {
         let now = jiff::Timestamp::now().as_millisecond();
         Box::pin(async {
             begin_write!(&self.pool, pool, tx, {
@@ -667,6 +745,21 @@ impl Store {
                     tx.commit().await?;
                     return Ok(false);
                 };
+                if id.stage != "run" {
+                    let committed = id.stage == crate::domain::admission::DUPLICATE_WORK_STAGE
+                        && settle_duplicate_receipt!(
+                            &mut *tx,
+                            &mut work,
+                            matches!(&self.pool, Pool::Postgres(_)),
+                            receipt
+                        );
+                    if !committed {
+                        work.settle(Some(needs_review(detail.into())));
+                    }
+                    projection_for_operation!(&mut *tx, &mut work, now);
+                    tx.commit().await?;
+                    return Ok(true);
+                }
                 let status = locked_job_status!(&mut *tx, &id.step);
                 if status.is_terminal() {
                     settle_receipt!(&mut *tx, &id.step, &mut work, status);

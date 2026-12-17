@@ -59,7 +59,7 @@ impl Library {
     }
 
     fn finish(&self, mut intent: Intent) -> Result<(Step, Intent)> {
-        for step in 0..=intent.entries.len() * 4 {
+        for step in 0..=intent.entries.len() * 6 {
             match advance(&self.root, &intent, step == 0)? {
                 Step::Checkpoint(next) => intent = round_trip(&next)?,
                 step => return Ok((step, intent)),
@@ -416,7 +416,7 @@ fn stale_keeper_digest_prevents_lyric_unlink_even_after_audio_removal() -> Resul
     stdfs::write(&lyric, b"selected")?;
     stdfs::write(library.root.join("Keep.lrc"), b"keeper")?;
     let mut intent = library.standard_intent()?;
-    for _ in 0..6 {
+    for _ in 0..7 {
         intent = library.advance(&intent, false)?;
     }
     assert!(!lyric.exists());
@@ -664,10 +664,15 @@ fn restart_after_staging_unlink_and_completion_ack_loss() -> Result<()> {
     } else {
         staged
     };
-    let removed = library.advance(&staged, false)?;
+    let unlink = library.advance(&staged, false)?;
+    let removed = library.advance(&unlink, false)?;
     assert_eq!(removed.deleted_audio(), ["Copies/Song.flac"]);
-    // Replay the exact Staged JSON against the already unlinked workspace.
-    let recovered = library.advance(&staged, true)?;
+    assert!(matches!(
+        advance(&library.root, &staged, true)?,
+        Step::Pending(_)
+    ));
+    // Replay the saved unlink authorization against the already unlinked workspace.
+    let recovered = library.advance(&round_trip(&unlink)?, true)?;
     assert_eq!(removed.deleted_audio(), recovered.deleted_audio());
     // A new import at the old path may arrive before the final DB ack.
     stdfs::write(&original, b"new import")?;
@@ -695,7 +700,6 @@ fn late_foreign_replacement_raced_into_stage_is_restored_without_unlink() -> Res
         &library.root,
         &reserved,
         false,
-        false,
         |dir, name, stage| {
             stdfs::rename(&original, &saved).unwrap();
             symlink("../Keep.wav", &original).unwrap();
@@ -719,19 +723,13 @@ fn two_occupants_at_restore_are_preserved_as_pending() -> Result<()> {
     let saved = library.root.join("Original.flac");
     let intent = library.standard_intent()?;
     let reserved = library.advance(&intent, true)?;
-    let step = advance_with(
-        &library.root,
-        &reserved,
-        false,
-        false,
-        |dir, name, stage| {
-            stdfs::rename(&original, &saved).unwrap();
-            stdfs::write(&original, b"first import").unwrap();
-            fs::renameat_with(dir, name, stage, SLOT, RenameFlags::NOREPLACE)?;
-            stdfs::write(&original, b"second import").unwrap();
-            Ok(())
-        },
-    )?;
+    let step = advance_with(&library.root, &reserved, false, |dir, name, stage| {
+        stdfs::rename(&original, &saved).unwrap();
+        stdfs::write(&original, b"first import").unwrap();
+        fs::renameat_with(dir, name, stage, SLOT, RenameFlags::NOREPLACE)?;
+        stdfs::write(&original, b"second import").unwrap();
+        Ok(())
+    })?;
     assert!(matches!(step, Step::Pending(reason) if reason.contains("original path")));
     assert!(matches!(
         advance(&library.root, &reserved, true)?,
@@ -802,7 +800,8 @@ fn replacement_after_unlink_without_ack_remains_pending() -> Result<()> {
     let intent = library.standard_intent()?;
     let reserved = library.advance(&intent, true)?;
     let staged = library.advance(&reserved, false)?;
-    let _removed = library.advance(&staged, false)?;
+    let unlink = library.advance(&staged, false)?;
+    let _removed = library.advance(&unlink, false)?;
     let original = library.root.join("Copies/Song.flac");
     stdfs::write(&original, b"new import")?;
     assert!(matches!(
@@ -907,7 +906,7 @@ fn new_audio_owner_after_lyric_staging_restores_lyrics() -> Result<()> {
     let lyric = library.root.join("Copies/Song.LRC");
     stdfs::write(&lyric, b"lyrics")?;
     let mut intent = library.standard_intent()?;
-    for _ in 0..6 {
+    for _ in 0..7 {
         intent = library.advance(&intent, false)?;
     }
     assert!(matches!(intent.phase, Phase::Staged { .. }));
@@ -925,13 +924,9 @@ fn denied_pre_mutation_rename_finishes_without_removal() -> Result<()> {
     for error in [Errno::ACCESS, Errno::PERM, Errno::ROFS] {
         let library = Library::new()?;
         let reserved = library.advance(&library.standard_intent()?, true)?;
-        let stopped = checkpoint(advance_with(
-            &library.root,
-            &reserved,
-            false,
-            false,
-            |_, _, _| Err(error),
-        )?)?;
+        let stopped = checkpoint(advance_with(&library.root, &reserved, false, |_, _, _| {
+            Err(error)
+        })?)?;
         assert!(matches!(
             advance(&library.root, &stopped, true)?,
             Step::Conflict(Some(reason)) if reason.contains(&error.to_string())

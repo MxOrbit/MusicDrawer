@@ -4,12 +4,15 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use futures_util::TryStreamExt;
 use sqlx::{ColumnIndex, Decode, Row, Type};
 
 use super::{Pool, Store, decode_job};
 use crate::{
+    application::cleanup::add_cleanup_target_scope,
     domain::{
         admission::{Scope, normalized_path},
+        cleanup::CleanupCandidate,
         jobs::{Job, JobKind, JobStatus, TagSelection},
         music_unit::{is_lyric, language_base, stem},
         organization::{ArchiveOutput, album_root_for},
@@ -29,6 +32,7 @@ pub struct AdmissionEntry {
     pub companion_folders: Vec<String>,
     pub deletion: Option<String>,
     pub cleanup_operation: Option<String>,
+    cleanup_scope: Option<Scope>,
     pub(crate) steps: Vec<AdmissionStep>,
 }
 
@@ -47,6 +51,8 @@ impl AdmissionEntry {
     pub(crate) fn scope(&self) -> Scope {
         if self.deletion.is_some() {
             Scope::deletion(self.paths.as_deref().expect("deletion paths"))
+        } else if let Some(scope) = &self.cleanup_scope {
+            scope.clone()
         } else if self.cleanup_operation.is_some() && self.job.event_scope().is_some() {
             Scope::cleanup_event(&self.job, &self.extra_paths)
         } else if self.cleanup_operation.is_some() {
@@ -338,7 +344,7 @@ macro_rules! admission_claims {
                         AND (f.inventory_source IS NOT NULL OR f.inventory_target IS NOT NULL))
                 OR EXISTS (SELECT 1 FROM archive_disposition_work d WHERE d.job_id = j.id AND d.recovering)
                 OR EXISTS (SELECT 1 FROM cleanup_targets t WHERE t.operation_id = j.id
-                            AND t.checkpoint IS NOT NULL AND t.result IS NULL)
+                            AND t.checkpoint IS NOT NULL)
             )
          ), active_runs AS (
             SELECT j.id AS job_id, j.kind, q.position, q.single_edit,
@@ -373,6 +379,16 @@ macro_rules! admission_claims {
 
 impl Store {
     pub async fn admission_queue(&self) -> Result<Vec<AdmissionEntry>> {
+        self.read_admission_queue(true).await
+    }
+
+    pub(crate) async fn admission_for_cleanup_revalidation(&self) -> Result<Vec<AdmissionEntry>> {
+        // Revalidation uses other writers' ranges and reads cleanup journals
+        // separately. Avoid rebuilding every unfinished scope for each target.
+        self.read_admission_queue(false).await
+    }
+
+    async fn read_admission_queue(&self, load_cleanup_scopes: bool) -> Result<Vec<AdmissionEntry>> {
         let begin = match &self.pool {
             Pool::Postgres(_) => "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
             Pool::Sqlite(_) => "BEGIN",
@@ -386,20 +402,34 @@ impl Store {
                 ", active AS (
                     SELECT f.*,
                            CAST(NULL AS TEXT) AS deletion, CAST(NULL AS TEXT) AS paths, FALSE AS started,
-                           CAST(NULL AS TEXT) AS cleanup_operation
+                           CAST(NULL AS TEXT) AS cleanup_operation, FALSE AS needs_review
                     FROM file_claims f
                     UNION ALL
-                    SELECT job_id, position, FALSE, NULL, NULL, NULL, id, paths, started, NULL
-                    FROM duplicate_queue
+                    SELECT d.job_id, d.position, FALSE, NULL, NULL, NULL, d.id, d.paths, d.started, NULL,
+                           w.state IN ('finished', 'cancelled')
+                    FROM duplicate_queue d JOIN task_work w ON w.step_id = d.id
+                    JOIN duplicate_groups g ON g.job_id = d.job_id AND g.group_id = d.group_id
+                    WHERE w.state IN ('pending', 'waiting', 'running')
+                       OR g.action IS NOT NULL
                     UNION ALL
-                    SELECT job_id, position, FALSE, NULL, NULL, NULL, NULL, NULL, status = 'running', id
-                    FROM cleanup_operations WHERE position IS NOT NULL AND status IN ('queued', 'running')
+                    SELECT o.job_id, o.position, FALSE, NULL, NULL, NULL, NULL, NULL,
+                           o.status = 'running', o.id, o.status = 'interrupted'
+                    FROM cleanup_operations o JOIN task_work w ON w.step_id = o.id
+                    WHERE o.position IS NOT NULL AND (
+                        (o.status IN ('queued', 'running') AND w.state IN ('pending', 'waiting', 'running'))
+                        OR (o.status = 'interrupted' AND EXISTS (
+                            SELECT 1 FROM cleanup_targets t WHERE t.operation_id = o.id AND t.checkpoint IS NOT NULL
+                        ))
+                    )
                  )
                  SELECT j.*, a.position, a.single_edit, a.deletion, a.paths, a.started,
-                        a.cleanup_operation, e.failure, a.run_id, a.ordinal, a.step_total, c.reservation_paths
+                        a.cleanup_operation, a.needs_review, e.failure, a.run_id, a.ordinal, a.step_total,
+                        c.reservation_paths, COALESCE(a.cleanup_operation, auto.id) AS cleanup_scope_id
                  FROM active a JOIN jobs j ON j.id = a.job_id
                  LEFT JOIN job_failures e ON e.job_id = j.id
                  LEFT JOIN library_delete_confirmations c ON c.job_id = j.id
+                 LEFT JOIN cleanup_operations auto ON auto.id = j.id AND auto.position IS NULL
+                      AND j.kind = 'scan' AND j.cleanup_scan IS NOT NULL
                  ORDER BY a.position, COALESCE(a.ordinal, 0)"
             ))
             .fetch_all(&mut *tx)
@@ -407,6 +437,7 @@ impl Store {
             let mut queue = Vec::with_capacity(rows.len());
             let mut step_order = HashMap::new();
             let mut bound_jobs = HashMap::new();
+            let mut scoped_cleanup = HashMap::new();
             let mut expanding_run = None;
             for row in rows {
                 let mut job = decode_job(&row)?;
@@ -432,7 +463,9 @@ impl Store {
                 let cleanup_operation: Option<String> = row.try_get("cleanup_operation")?;
                 let child = deletion.is_some() || cleanup_operation.is_some();
                 let paths = if child {
-                    job.status = if row.try_get("started")? {
+                    job.status = if row.try_get("needs_review")? {
+                        JobStatus::Interrupted
+                    } else if row.try_get("started")? {
                         JobStatus::Running
                     } else {
                         JobStatus::Queued
@@ -473,6 +506,20 @@ impl Store {
                     }
                     paths
                 };
+                // Initial manual admission and automatic discovery keep their
+                // FIFO claims. A started manual operation or a sealed automatic
+                // operation keeps its target scope across yields and reclaim.
+                let cleanup_scope = row
+                    .try_get::<Option<String>, _>("cleanup_scope_id")?
+                    .filter(|_| {
+                        load_cleanup_scopes
+                            && deletion.is_none()
+                            && (!child || job.status != JobStatus::Queued)
+                    })
+                    .map(|id| {
+                        scoped_cleanup.insert(id, queue.len());
+                        Scope::cleanup_targets()
+                    });
                 queue.push(AdmissionEntry {
                     job,
                     position: row.try_get("position")?,
@@ -483,8 +530,55 @@ impl Store {
                     companion_folders: Vec::new(),
                     deletion,
                     cleanup_operation,
+                    cleanup_scope,
                     steps: Vec::new(),
                 });
+            }
+            let operations: Vec<_> = scoped_cleanup.keys().collect();
+            for operations in operations.chunks(256) {
+                let mut query = sqlx::QueryBuilder::new(
+                    "SELECT t.operation_id, t.checkpoint, c.payload AS candidate, c.stamp AS candidate_stamp,
+                            m.payload AS member, m.stamp AS member_stamp
+                     FROM cleanup_targets t JOIN cleanup_operations o ON o.id = t.operation_id
+                     JOIN cleanup_candidates c ON c.job_id = t.job_id AND c.id = t.candidate_id
+                     LEFT JOIN cleanup_members m ON m.job_id = t.job_id AND m.candidate_id = t.candidate_id
+                                                AND m.id = t.member_id
+                     WHERE (t.checkpoint IS NOT NULL OR (o.status = 'running' AND t.result IS NULL))
+                       AND t.operation_id IN (",
+                );
+                let mut list = query.separated(", ");
+                for id in operations {
+                    list.push_bind(id.as_str());
+                }
+                query.push(")");
+                let mut operands = query.build().persistent(false).fetch(&mut *tx);
+                while let Some(row) = operands.try_next().await? {
+                    let id: &str = row.try_get("operation_id")?;
+                    let scope = queue[scoped_cleanup[id]]
+                        .cleanup_scope
+                        .as_mut()
+                        .expect("scoped cleanup operation");
+                    let candidate: CleanupCandidate =
+                        serde_json::from_str(row.try_get("candidate")?)?;
+                    let checkpoint: Option<&str> = row.try_get("checkpoint")?;
+                    if let Some(member) = row.try_get::<Option<&str>, _>("member")? {
+                        add_cleanup_target_scope(
+                            scope,
+                            &serde_json::from_str(member)?,
+                            row.try_get("member_stamp")?,
+                            Some(&candidate),
+                            checkpoint,
+                        );
+                    } else {
+                        add_cleanup_target_scope(
+                            scope,
+                            &candidate.entry,
+                            row.try_get("candidate_stamp")?,
+                            None,
+                            checkpoint,
+                        );
+                    }
+                }
             }
             if !bound_jobs.is_empty() {
                 let inputs: Vec<(String, String, String)> = sqlx::query_as(concat!(
@@ -556,7 +650,10 @@ impl Store {
             let mut cleanup_aliases = HashMap::<String, Vec<(String, String)>>::new();
             let cleanup_roots: BTreeSet<_> = queue
                 .iter()
-                .filter(|entry| entry.cleanup_operation.is_some() || cleanup_writes(&entry.job))
+                .filter(|entry| {
+                    load_cleanup_scopes
+                        && (entry.cleanup_operation.is_some() || cleanup_writes(&entry.job))
+                })
                 .map(|entry| entry.root_key.as_str())
                 .collect();
             let alias_roots: BTreeSet<_> = queue
@@ -590,6 +687,13 @@ impl Store {
             tx.commit().await?;
             for entry in &mut queue {
                 if matches!(entry.job.kind, JobKind::Workflow | JobKind::LibraryDelete) {
+                    continue;
+                }
+                if let Some(scope) = &mut entry.cleanup_scope {
+                    scope.compact();
+                    if let Some(links) = cleanup_aliases.get(&entry.root_key) {
+                        scope.add_cleanup_aliases(links);
+                    }
                     continue;
                 }
                 if entry.job.uses_shared_sheets()

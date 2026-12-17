@@ -21,6 +21,28 @@ struct Resource<'a> {
     diagnostic: Option<&'a FileError>,
 }
 
+impl Resource<'_> {
+    fn file_busy(timeout: Duration) -> Self {
+        Self {
+            reason: "file_busy",
+            delay_ms: 250,
+            deadline: None,
+            timeout_ms: (!timeout.is_zero()).then(|| {
+                i64::try_from(timeout.as_millis())
+                    .unwrap_or(i64::MAX)
+                    .max(1)
+            }),
+            missing_fields: &[],
+            diagnostic: None,
+        }
+    }
+}
+
+enum FileOwner<'a> {
+    Job(&'a str),
+    Cleanup { operation: &'a str, ordinal: i64 },
+}
+
 enum Suspension<'a> {
     Failure(&'a Failure),
     Resource(Resource<'a>),
@@ -48,7 +70,7 @@ impl Store {
     ) -> Result<Option<i64>> {
         Ok(self
             .suspend_file(
-                job,
+                FileOwner::Job(job),
                 stage,
                 path,
                 Suspension::Failure(failure),
@@ -68,22 +90,53 @@ impl Store {
     ) -> Result<Option<i64>> {
         Ok(self
             .suspend_file(
-                job,
+                FileOwner::Job(job),
                 stage,
                 path,
-                Suspension::Resource(Resource {
-                    reason: "file_busy",
-                    delay_ms: 250,
-                    deadline: None,
-                    timeout_ms: (!timeout.is_zero()).then(|| {
-                        i64::try_from(timeout.as_millis())
-                            .unwrap_or(i64::MAX)
-                            .max(1)
-                    }),
-                    missing_fields: &[],
-                    diagnostic: None,
-                }),
+                Suspension::Resource(Resource::file_busy(timeout)),
                 input_version,
+            )
+            .await?
+            .0)
+    }
+
+    pub(crate) async fn wait_for_cleanup_target(
+        &self,
+        operation: &str,
+        ordinal: i64,
+        timeout: Duration,
+    ) -> Result<Option<i64>> {
+        self.suspend_cleanup_target(
+            operation,
+            ordinal,
+            Suspension::Resource(Resource::file_busy(timeout)),
+        )
+        .await
+    }
+
+    pub(crate) async fn retry_cleanup_target(
+        &self,
+        operation: &str,
+        ordinal: i64,
+        failure: &Failure,
+    ) -> Result<Option<i64>> {
+        self.suspend_cleanup_target(operation, ordinal, Suspension::Failure(failure))
+            .await
+    }
+
+    async fn suspend_cleanup_target(
+        &self,
+        operation: &str,
+        ordinal: i64,
+        suspension: Suspension<'_>,
+    ) -> Result<Option<i64>> {
+        Ok(self
+            .suspend_file(
+                FileOwner::Cleanup { operation, ordinal },
+                &Self::cleanup_target_stage(operation),
+                &ordinal.to_string(),
+                suspension,
+                None,
             )
             .await?
             .0)
@@ -98,7 +151,7 @@ impl Store {
         missing_fields: &[String],
     ) -> Result<()> {
         self.suspend_file(
-            job,
+            FileOwner::Job(job),
             EXECUTE,
             path,
             Suspension::Resource(Resource {
@@ -123,7 +176,7 @@ impl Store {
         deadline: Option<i64>,
     ) -> Result<()> {
         self.suspend_file(
-            job,
+            FileOwner::Job(job),
             EXECUTE,
             path,
             Suspension::Resource(Resource {
@@ -149,7 +202,7 @@ impl Store {
     ) -> Result<bool> {
         Ok(self
             .suspend_file(
-                job,
+                FileOwner::Job(job),
                 EXECUTE,
                 path,
                 Suspension::Resource(Resource {
@@ -170,7 +223,7 @@ impl Store {
     /// transaction. The settled failure stays due until its item is committed.
     async fn suspend_file(
         &self,
-        job: &str,
+        owner: FileOwner<'_>,
         stage: &str,
         path: &str,
         suspension: Suspension<'_>,
@@ -180,34 +233,83 @@ impl Store {
             let mut tx = pool.begin().await?;
             // Serialize a report with cancellation, result publication, and
             // any other report for this file in the step.
-            let run: Option<String> = sqlx::query_scalar(
-                "UPDATE jobs SET cancel_requested = cancel_requested
-                 WHERE id = $1 AND status IN ('queued', 'running')
-                 RETURNING COALESCE((SELECT run_id FROM task_work WHERE job_id = $1), id)",
-            )
-            .bind(job)
-            .fetch_optional(&mut *tx)
-            .await?;
-            let Some(run) = run else {
-                tx.commit().await?;
-                return Ok((None, false));
+            let (job, step, run, binding) = match owner {
+                FileOwner::Job(job) => {
+                    let run: Option<String> = sqlx::query_scalar(
+                        "UPDATE jobs SET cancel_requested = cancel_requested
+                         WHERE id = $1 AND status IN ('queued', 'running')
+                         RETURNING COALESCE((SELECT run_id FROM task_work WHERE step_id = $1), id)",
+                    )
+                    .bind(job)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                    let Some(run) = run else {
+                        tx.commit().await?;
+                        return Ok((None, false));
+                    };
+                    if stage == EXECUTE {
+                        let finished: bool = sqlx::query_scalar(
+                            "SELECT EXISTS (SELECT 1 FROM job_items WHERE job_id = $1 AND path = $2)",
+                        )
+                        .bind(job)
+                        .bind(path)
+                        .fetch_one(&mut *tx)
+                        .await?;
+                        if finished {
+                            tx.commit().await?;
+                            return Ok((None, false));
+                        }
+                    }
+                    (job.to_owned(), job, run, None)
+                }
+                FileOwner::Cleanup { operation, ordinal } => {
+                    let parent: Option<String> = sqlx::query_scalar(
+                        "UPDATE jobs SET revision = revision
+                         WHERE id = (SELECT job_id FROM cleanup_operations WHERE id = $1)
+                         RETURNING id",
+                    )
+                    .bind(operation)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                    let Some(job) = parent else {
+                        tx.commit().await?;
+                        return Ok((None, false));
+                    };
+                    let target: Option<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
+                        "SELECT COALESCE(w.run_id, o.id), t.path, t.member_id,
+                                CASE WHEN t.member_id IS NULL THEN c.stamp ELSE m.stamp END
+                         FROM cleanup_operations o
+                         JOIN cleanup_targets t ON t.operation_id = o.id
+                         JOIN jobs j ON j.id = o.job_id
+                         JOIN cleanup_candidates c ON c.job_id = t.job_id AND c.id = t.candidate_id
+                         LEFT JOIN cleanup_members m ON m.job_id = t.job_id AND m.candidate_id = c.id AND m.id = t.member_id
+                         LEFT JOIN task_work w ON w.step_id = o.id
+                         WHERE o.id = $1 AND t.ordinal = $2 AND o.status = 'running' AND t.result IS NULL
+                           AND (t.checkpoint IS NOT NULL OR (NOT o.cancel_requested
+                               AND (o.position IS NOT NULL OR (j.status = 'running' AND j.cancel_requested = 0))))",
+                    )
+                    .bind(operation)
+                    .bind(ordinal)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                    let Some((run, target, member, stamp)) = target else {
+                        tx.commit().await?;
+                        return Ok((None, false));
+                    };
+                    (
+                        job,
+                        operation,
+                        run,
+                        Some(serde_json::to_string(&(target, member, stamp))?),
+                    )
+                }
             };
-            let finished: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM job_items WHERE job_id = $1 AND path = $2)",
-            )
-            .bind(job)
-            .bind(path)
-            .fetch_one(&mut *tx)
-            .await?;
-            if finished && stage == EXECUTE {
-                tx.commit().await?;
-                return Ok((None, false));
-            }
+            let input_version = binding.as_deref().or(input_version);
             let previous: Option<SavedWork> = sqlx::query_as(
                 "SELECT payload, reason, delay_ms, wait_started_at, diagnostic
                  FROM task_file_work WHERE job_id = $1 AND stage = $2 AND path = $3",
             )
-            .bind(job)
+            .bind(&job)
             .bind(stage)
             .bind(path)
             .fetch_optional(&mut *tx)
@@ -221,11 +323,11 @@ impl Store {
                     Work::new(WorkSpec {
                         id: WorkId {
                             run,
-                            step: job.into(),
+                            step: step.into(),
                             stage: stage.into(),
                             item: path.into(),
                         },
-                        input_version: input_version.unwrap_or(job).into(),
+                        input_version: input_version.unwrap_or(step).into(),
                         dependencies: Vec::new(),
                         discovery_deadline: None,
                     })
@@ -256,7 +358,7 @@ impl Store {
                    delay_ms = excluded.delay_ms, wait_started_at = excluded.wait_started_at,
                    missing_fields = excluded.missing_fields, diagnostic = excluded.diagnostic",
             )
-            .bind(job)
+            .bind(&job)
             .bind(stage)
             .bind(path)
             .bind(serde_json::to_string(&work)?)

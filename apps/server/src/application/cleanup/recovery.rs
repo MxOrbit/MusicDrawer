@@ -58,17 +58,18 @@ impl RecoveryEvidence {
         let key = app.inventory_root_key()?;
         let mut evidence = Self::default();
         let protection = &mut evidence.protected;
-        for (owner, payload) in app.store.pending_cleanup_checkpoints(key).await? {
-            if operation == Some(owner.as_str()) {
-                continue;
-            }
+        for (owner, payload) in app
+            .store
+            .pending_cleanup_checkpoints(key, operation)
+            .await?
+        {
             for path in super::execute::recovery_paths(&payload)
                 .with_context(|| format!("Read pending cleanup operation {owner:?}"))?
             {
                 protection.tree(&path);
             }
         }
-        for entry in app.store.admission_queue().await? {
+        for entry in app.store.admission_for_cleanup_revalidation().await? {
             if entry.job.status != JobStatus::Running
                 || entry.root_key != key
                 || (entry.deletion.is_none()

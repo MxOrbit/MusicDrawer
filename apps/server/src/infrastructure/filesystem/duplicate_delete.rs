@@ -604,11 +604,7 @@ pub fn prepare(
     if selection.preview()?.token != token {
         return Ok(None);
     }
-    Ok(Some(Intent::from_selection(
-        selection,
-        BTreeSet::new(),
-        false,
-    )))
+    Ok(Some(Intent::from_selection(selection, BTreeSet::new())))
 }
 
 /// Prepare removal for an archive selection that already froze exact
@@ -633,16 +629,11 @@ pub(crate) fn prepare_archive(
     Ok(Some(Intent::from_selection(
         selection,
         protected_lyrics.clone(),
-        true,
     )))
 }
 
 impl Intent {
-    fn from_selection(
-        selection: Selection,
-        protected_lyrics: BTreeSet<String>,
-        checkpoint_unlink: bool,
-    ) -> Self {
+    fn from_selection(selection: Selection, protected_lyrics: BTreeSet<String>) -> Self {
         let audio_count = selection.audio.len();
         Self {
             version: INTENT_VERSION,
@@ -660,7 +651,6 @@ impl Intent {
             phase: Phase::Planned,
             stop_reason: None,
             protected_lyrics,
-            checkpoint_unlink,
         }
     }
 }
@@ -691,8 +681,6 @@ pub struct Intent {
     stop_reason: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     protected_lyrics: BTreeSet<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    checkpoint_unlink: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1076,17 +1064,11 @@ fn rollback(
 /// Execute one recoverable transition. Set `verify_content` on the first call
 /// of each execution or recovery run, and store every returned checkpoint.
 pub fn advance(root: &Path, intent: &Intent, verify_content: bool) -> Result<Step> {
-    advance_with(
-        root,
-        intent,
-        verify_content,
-        intent.checkpoint_unlink,
-        stage_entry,
-    )
+    advance_with(root, intent, verify_content, stage_entry)
 }
 
 pub(crate) fn advance_archive(root: &Path, intent: &Intent) -> Result<Step> {
-    advance_with(root, intent, true, true, stage_entry)
+    advance(root, intent, true)
 }
 
 fn stage_entry(
@@ -1101,7 +1083,6 @@ fn advance_with(
     root: &Path,
     intent: &Intent,
     verify_content: bool,
-    checkpoint_unlink: bool,
     stage_file: impl FnOnce(&PinnedDirectory, &str, &PinnedDirectory) -> rustix::io::Result<()>,
 ) -> Result<Step> {
     ensure!(
@@ -1304,7 +1285,7 @@ fn advance_with(
                     entry.path
                 ))
             } else {
-                if intent.checkpoint_unlink && !unlinking {
+                if !unlinking {
                     return Ok(Step::Pending(
                         "the empty staging slot has no verified unlink receipt".into(),
                     ));
@@ -1369,15 +1350,12 @@ fn advance_with(
             ));
         }
         crate::application::queue::check_cancelled()?;
-        if checkpoint_unlink && action.is_none() {
-            let mut next = intent.clone();
-            next.checkpoint_unlink = true;
-            next.phase = Phase::Staged {
+        if action.is_none() {
+            return Ok(intent.checkpoint(Phase::Staged {
                 workspace: id,
                 stamp: stamp.clone(),
                 action: Some(StagedAction::Unlink),
-            };
-            return Ok(Step::Checkpoint(Box::new(next)));
+            }));
         }
         fs::unlinkat(&stage, SLOT, AtFlags::empty()).context("unlink staged duplicate entry")?;
         fs::fsync(&stage).context("sync the deletion workspace after unlink")?;

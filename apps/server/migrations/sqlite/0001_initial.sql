@@ -231,13 +231,17 @@ CREATE TABLE duplicate_groups (
     group_json TEXT NOT NULL,
     evidence TEXT NOT NULL,
     action TEXT,
+    completed_operation TEXT,
     PRIMARY KEY (job_id, group_id),
-    CHECK ((state = 'deleting' AND action IS NOT NULL) OR (state <> 'deleting' AND action IS NULL))
+    CHECK ((state = 'deleting' AND action IS NOT NULL) OR (state <> 'deleting' AND action IS NULL)),
+    CHECK ((state IN ('resolved', 'conflict')) = (completed_operation IS NOT NULL))
 );
 
 CREATE INDEX duplicate_groups_strict ON duplicate_groups (job_id, group_id) WHERE has_strict = 1;
 CREATE INDEX duplicate_groups_weak ON duplicate_groups (job_id, group_id) WHERE has_weak = 1;
 CREATE INDEX duplicate_groups_actions ON duplicate_groups (job_id, group_id) WHERE action IS NOT NULL;
+CREATE UNIQUE INDEX duplicate_groups_completed_operation ON duplicate_groups (completed_operation)
+    WHERE completed_operation IS NOT NULL;
 
 CREATE TABLE refinement_inputs (
     job_id TEXT NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,

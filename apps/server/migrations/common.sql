@@ -15,6 +15,7 @@ CREATE TABLE duplicate_queue (
     paths TEXT NOT NULL,
     request TEXT NOT NULL,
     started BOOLEAN NOT NULL DEFAULT FALSE,
+    busy_wait TEXT,
     UNIQUE (job_id, group_id),
     FOREIGN KEY (job_id, group_id) REFERENCES duplicate_groups(job_id, group_id) ON DELETE CASCADE
 );
@@ -31,16 +32,29 @@ CREATE TABLE workflow_steps (
     UNIQUE (run_id, step_key)
 );
 CREATE TABLE task_work (
-    job_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
-    run_id TEXT NOT NULL REFERENCES queue_entries(job_id) ON DELETE CASCADE,
+    step_id TEXT PRIMARY KEY NOT NULL,
+    run_id TEXT NOT NULL,
+    job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    queue_id TEXT REFERENCES queue_entries(job_id) ON DELETE CASCADE,
+    cleanup_id TEXT REFERENCES cleanup_operations(id) ON DELETE CASCADE,
+    duplicate_id TEXT REFERENCES duplicate_queue(id) ON DELETE CASCADE,
     payload TEXT NOT NULL,
     state TEXT NOT NULL CHECK (state IN ('pending', 'running', 'waiting', 'finished', 'cancelled')),
     wake_at BIGINT,
     claim_token TEXT,
+    CHECK (
+        (queue_id IS NOT NULL AND queue_id = run_id AND job_id = step_id
+            AND cleanup_id IS NULL AND duplicate_id IS NULL)
+        OR (queue_id IS NULL AND run_id = step_id AND (
+            (cleanup_id IS NOT NULL AND cleanup_id = step_id AND duplicate_id IS NULL)
+            OR (duplicate_id IS NOT NULL AND duplicate_id = step_id AND cleanup_id IS NULL)
+        ))
+    ),
     CHECK ((state = 'running') = (claim_token IS NOT NULL)),
     CHECK ((state = 'waiting') = (wake_at IS NOT NULL))
 );
 CREATE INDEX task_work_run ON task_work (run_id);
+CREATE INDEX task_work_jobs ON task_work (job_id);
 CREATE UNIQUE INDEX task_work_in_flight ON task_work (run_id) WHERE state = 'running';
 CREATE INDEX task_work_wake ON task_work (wake_at) WHERE state = 'waiting';
 CREATE TABLE listener_batches (

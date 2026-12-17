@@ -1,4 +1,6 @@
-use std::fs as disk;
+use std::{fs as disk, num::NonZeroUsize};
+
+use task_engine::{Clock, Dispatch, SystemClock};
 
 use super::*;
 use crate::{
@@ -187,10 +189,15 @@ async fn resumed_confirmed_member_requires_the_same_outer_album() -> Result<()> 
             .await?
             .context("confirmed member")?;
         let id = &operation.id;
-        assert_eq!(
-            app.store.claim_cleanup_operation(id).await?.as_deref(),
-            Some(job.id.as_str())
-        );
+        let position = app.store.admission_queue().await?[0].position;
+        let Dispatch::Claimed(claim) = app
+            .store
+            .claim_task(id, position, key, SystemClock.now(), NonZeroUsize::MAX)
+            .await?
+        else {
+            panic!("confirmed cleanup was not claimable");
+        };
+        assert_eq!(claim.id().step, *id);
         let journal = Journal {
             planned: 1,
             active: Some(authorized_unlink(&app.root, path)?),
@@ -215,12 +222,92 @@ async fn resumed_confirmed_member_requires_the_same_outer_album() -> Result<()> 
             assert_eq!(result.outcome, CleanupOutcome::Cleaned);
             assert!(!app.root.join(path).exists());
         }
-        assert!(app.store.pending_cleanup_checkpoints(key).await?.is_empty());
+        assert!(
+            app.store
+                .pending_cleanup_checkpoints(key, None)
+                .await?
+                .is_empty()
+        );
         assert_eq!(
             disk::read_dir(app.root.join(scope))?.count(),
             usize::from(changed)
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn ambiguous_cleanup_target_retains_its_checkpoint_and_allows_disjoint_work() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let app = isolated_app(temp.path()).await?;
+    let scope = "Inbox";
+    let ambiguous = "Inbox/A/one.lrc";
+    let independent = "Inbox/Z/two.lrc";
+    for path in [ambiguous, independent] {
+        let path = app.root.join(path);
+        disk::create_dir_all(path.parent().context("fixture parent")?)?;
+        disk::write(path, b"original")?;
+    }
+    let key = app.inventory_root_key()?;
+    let mut job = queued(JobKind::CleanupScan, scope.into())?;
+    job.status = JobStatus::Running;
+    job.cleanup_scan = Some(CleanupOptions::default());
+    app.store.create_scoped(&job, key).await?;
+    app.run_cleanup_scan(&job).await?;
+    let operation = app
+        .store
+        .enqueue_cleanup(
+            &job.id,
+            key,
+            &CleanupRequest {
+                request_id: uuid::Uuid::new_v4().to_string(),
+                items: vec![target(ambiguous, None), target(independent, None)],
+            },
+        )
+        .await?
+        .context("confirmed targets")?;
+    let position = app.store.admission_queue().await?[0].position;
+    assert!(matches!(
+        app.store
+            .claim_task(
+                &operation.id,
+                position,
+                key,
+                SystemClock.now(),
+                NonZeroUsize::MIN
+            )
+            .await?,
+        Dispatch::Claimed(_)
+    ));
+    let stage = authorized_unlink(&app.root, ambiguous)?;
+    let held = app.root.join(stage.workspace_path()).join(stage::SLOT);
+    let journal = Journal {
+        planned: 1,
+        active: Some(stage),
+        ..Journal::default()
+    };
+    app.save_cleanup_checkpoint(&operation.id, 1, &journal)
+        .await?;
+    disk::write(app.root.join(ambiguous), b"replacement")?;
+
+    app.run_manual_cleanup(&job.id, &operation.id).await?;
+    let result = app
+        .store
+        .cleanup_operation(&job.id, &operation.id)
+        .await?
+        .context("cleanup result")?;
+    assert_eq!(result.status, JobStatus::Interrupted);
+    assert_eq!((result.failed, result.cleaned, result.processed), (1, 1, 2));
+    assert_eq!(disk::read(held)?, b"original");
+    assert_eq!(disk::read(app.root.join(ambiguous))?, b"replacement");
+    assert!(!app.root.join(independent).exists());
+    assert_eq!(
+        app.store
+            .pending_cleanup_checkpoints(key, None)
+            .await?
+            .len(),
+        1
+    );
     Ok(())
 }
 
@@ -279,7 +366,7 @@ async fn resumed_album_rechecks_outer_protection_before_authorized_unlink() -> R
     assert_eq!(disk::read_dir(app.root.join(album))?.count(), 1);
     assert!(
         app.store
-            .pending_cleanup_checkpoints(app.inventory_root_key()?)
+            .pending_cleanup_checkpoints(app.inventory_root_key()?, None)
             .await?
             .is_empty()
     );

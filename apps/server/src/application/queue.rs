@@ -3,6 +3,7 @@ mod dispatch;
 mod file_work;
 mod timeouts;
 
+pub(super) use dispatch::failure_kind;
 pub(super) use file_work::is_retryable_file_read;
 
 use super::albums::music::MusicRun;
@@ -119,6 +120,16 @@ impl Queue {
     /// share its per-application budget, acquiring before any writer lock.
     pub(super) async fn active_slot(&self) -> Result<OwnedSemaphorePermit> {
         Ok(interruptible(self.active_files.clone().acquire_owned()).await??)
+    }
+
+    pub(super) fn try_active_slot(&self) -> Result<OwnedSemaphorePermit> {
+        match self.active_files.clone().try_acquire_owned() {
+            Ok(slot) => Ok(slot),
+            Err(tokio::sync::TryAcquireError::NoPermits) => {
+                Err(Deferred::new("waiting_for_task", Duration::from_millis(250)).into())
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub(super) async fn wait_ready(&self) {

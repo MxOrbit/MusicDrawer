@@ -532,6 +532,64 @@ async fn album_confirmation_rejects_a_replaced_sibling_cue() -> Result<()> {
 }
 
 #[tokio::test]
+async fn track_deletion_waits_to_delete_lyrics_until_its_audio_is_removed() -> Result<()> {
+    let library = Library::new()?;
+    let app = library.start().await?;
+    let track = "Music/Track.wav";
+    let lyric = "Music/Track.lrc";
+    let audio = library.wav(track, Some("Track"))?;
+    let lyric_file = library.root.join(lyric);
+    fs::write(&lyric_file, "[00:01.00]Owned lyric\n")?;
+    app.scan("Music").await?;
+    let scope = json!({"kind": "tracks", "ids": [app.file(track).await?.id]});
+    let reviewed = preview(&app, &scope).await?;
+    assert_eq!(paths(&reviewed["items"]), BTreeSet::from([track, lyric]));
+
+    let guard = fs::File::open(&audio)?;
+    rustix::fs::flock(&guard, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
+    let job = confirm(&app, &confirmation(&scope, &reviewed)).await?;
+    let db = sqlx::SqlitePool::connect(&library.database).await?;
+    until(
+        "the deletion to release its claim while the audio is locked",
+        || async {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM task_work WHERE step_id = $1 AND state = 'waiting')",
+            )
+            .bind(&job.id)
+            .fetch_one(&db)
+            .await?;
+            Ok(waiting.then_some(()))
+        },
+    )
+    .await?;
+    let route = format!("/api/library/deletions/{}/items", job.id);
+    let parked: Value = app.get(&route).await?;
+    assert!(
+        parked["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["result"].is_null()),
+        "{parked:#}"
+    );
+    assert!(audio.exists() && lyric_file.exists());
+
+    rustix::fs::flock(&guard, rustix::fs::FlockOperation::Unlock)?;
+    app.finished(&job, JobStatus::Completed).await?;
+    assert!(!audio.exists() && !lyric_file.exists());
+    let results: Value = app.get(&route).await?;
+    assert!(
+        results["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["result"]["outcome"] == "cleaned"),
+        "{results:#}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn album_queue_rechecks_new_contents_before_deleting_a_confirmed_directory() -> Result<()> {
     let library = Library::new()?;
     let app = library.start().await?;

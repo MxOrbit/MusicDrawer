@@ -15,6 +15,9 @@ use super::{
     stats::{ProviderWaiting, WorkWaiting},
 };
 
+pub(crate) const CLEANUP_WORK_STAGE: &str = "cleanup";
+pub(crate) const DUPLICATE_WORK_STAGE: &str = "duplicate_delete";
+
 /// A flat graph keeps shared predecessors and their live waits in one place.
 #[derive(Serialize, ToSchema)]
 pub(crate) struct QueueNode {
@@ -76,7 +79,7 @@ enum Access {
     SingleEdit,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Scope {
     access: Access,
     // Compare normalized components, but show the actual path in the UI.
@@ -196,6 +199,45 @@ impl Scope {
         scope
     }
 
+    pub(crate) fn cleanup_targets() -> Self {
+        Self::empty(Access::Move)
+    }
+
+    pub(crate) fn add_cleanup_path(&mut self, path: &str, directory: bool) {
+        if directory {
+            self.add_directory(path);
+        } else {
+            self.paths.push((normalized_path(path), path.to_owned()));
+        }
+    }
+
+    pub(crate) fn add_cleanup_aliases(&mut self, links: &[(String, String)]) {
+        // The operands are compacted before matching link endpoints. A link
+        // outside the original scan can still guard a confirmed target.
+        let aliases: Vec<_> = links
+            .iter()
+            .filter_map(
+                |(target, link)| match (self.covers(target), self.covers(link)) {
+                    (true, false) => Some(link),
+                    (false, true) => Some(target),
+                    _ => None,
+                },
+            )
+            .collect();
+        for path in aliases {
+            self.add_cleanup_path(path, false);
+        }
+        self.compact();
+    }
+
+    fn covers(&self, path: &str) -> bool {
+        let path = normalized_path(path);
+        let end = self.paths.partition_point(|(claim, _)| claim <= &path);
+        self.paths[..end]
+            .last()
+            .is_some_and(|(claim, _)| path.starts_with(claim))
+    }
+
     pub(crate) fn with_extra_paths(mut self, paths: &[String]) -> Self {
         if !paths.is_empty() {
             for path in paths {
@@ -272,7 +314,7 @@ impl Scope {
         self.companion_folders.push(entry);
     }
 
-    fn compact(&mut self) {
+    pub(crate) fn compact(&mut self) {
         for paths in [&mut self.paths, &mut self.companion_folders] {
             paths.sort_unstable();
             paths.dedup_by(|next, prev| next.0.starts_with(&prev.0));

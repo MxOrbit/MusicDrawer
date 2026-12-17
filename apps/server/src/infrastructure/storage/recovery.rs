@@ -485,6 +485,7 @@ impl Store {
         Box::pin(async {
             begin_write!(&self.pool, pool, tx, {
                 lock_queue!(&mut *tx);
+                super::dispatch::recover_operation_claims!(&mut *tx, root);
                 // A shared request can outlive its sender's cancellation or requeue.
                 sqlx::query(
                     "UPDATE jobs SET usage_complete = FALSE

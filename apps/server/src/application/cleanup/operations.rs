@@ -1,15 +1,26 @@
-use std::{collections::VecDeque, path::PathBuf};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, ensure};
-use futures_util::{FutureExt, StreamExt, stream::FuturesUnordered};
-use tokio::sync::watch;
+use futures_util::FutureExt;
+use task_engine::{Clock, SystemClock};
+use tokio::{sync::watch, task::JoinSet};
 
-use super::{Application, execute::CleanupEvidenceConflict, queue};
+use super::{
+    Application,
+    execute::{CleanupEvidenceConflict, CleanupTargetWait, recovery_paths},
+    queue,
+    scan::ScanProof,
+};
 use crate::domain::{
-    admission::normalized_path,
+    admission::{Scope, normalized_path},
     cleanup::{
-        CleanupEntryKind, CleanupOperation, CleanupOutcome, CleanupReason, CleanupRequest,
-        CleanupResult, CleanupTrigger, CleanupWork,
+        CleanupCandidate, CleanupEntry, CleanupEntryKind, CleanupOperation, CleanupOutcome,
+        CleanupReason, CleanupRequest, CleanupResult, CleanupStatus, CleanupTrigger, CleanupWork,
     },
     diagnostics::{FileError, FileErrorStage},
     jobs::{Job, JobKind, JobPhase, JobStatus},
@@ -17,28 +28,71 @@ use crate::domain::{
 
 const PENDING_TARGETS: usize = 24;
 
+#[derive(Clone)]
 struct TargetScope {
     path: PathBuf,
-    directory: bool,
-    group: Option<String>,
+    group: String,
+    operands: Scope,
 }
 
 impl TargetScope {
-    fn new(target: &CleanupWork) -> Self {
+    fn new(target: &CleanupWork, root: &Path) -> Self {
+        let mut operands = Scope::cleanup_targets();
+        let group = target.target.member_id.as_ref().map(|_| &target.candidate);
+        add_cleanup_target_scope(
+            &mut operands,
+            &target.entry.entry,
+            target.entry.stamp.as_deref(),
+            group,
+            target.checkpoint.as_deref(),
+        );
+        for member in std::iter::once(&target.entry).chain(&target.members) {
+            if let Some(link) = member.entry.link.as_ref().filter(|link| link.managed)
+                && let Ok(path) = Path::new(&link.resolved_target).strip_prefix(root)
+            {
+                operands.add_cleanup_path(&path.to_string_lossy(), false);
+            }
+        }
+        operands.compact();
         Self {
             path: normalized_path(&target.entry.entry.path),
-            directory: target.entry.entry.kind == CleanupEntryKind::Directory,
-            group: (target.candidate.entry.kind == CleanupEntryKind::Directory)
-                .then(|| target.candidate.entry.id.clone()),
+            group: target.target.candidate_id.clone(),
+            operands,
         }
     }
 
     fn conflicts(&self, other: &Self) -> bool {
-        self.path == other.path
-            || self.directory && other.path.starts_with(&self.path)
-            || other.directory && self.path.starts_with(&other.path)
-            || self.path.parent() == other.path.parent()
-            || self.group.is_some() && self.group == other.group
+        self.path.parent() == other.path.parent() || self.waiting_conflicts(other)
+    }
+
+    fn waiting_conflicts(&self, other: &Self) -> bool {
+        self.group == other.group || self.operands.conflict(&other.operands).is_some()
+    }
+}
+
+pub(crate) fn add_cleanup_target_scope(
+    scope: &mut Scope,
+    entry: &CleanupEntry,
+    stamp: Option<&str>,
+    group: Option<&CleanupCandidate>,
+    checkpoint: Option<&str>,
+) {
+    scope.add_cleanup_path(&entry.path, entry.kind == CleanupEntryKind::Directory);
+    // Confirmed members are revalidated against the saved group listing.
+    if let Some(group) = group.filter(|group| {
+        group.entry.kind == CleanupEntryKind::Directory && group.status != CleanupStatus::ScanIssue
+    }) {
+        scope.add_cleanup_path(&group.entry.path, true);
+    }
+    if let Some(proof) = stamp.and_then(ScanProof::decode) {
+        for dependency in proof.dependencies {
+            scope.add_cleanup_path(&dependency.path, false);
+        }
+    }
+    if let Some(paths) = checkpoint.and_then(|payload| recovery_paths(payload).ok()) {
+        for path in paths {
+            scope.add_cleanup_path(&path, false);
+        }
     }
 }
 
@@ -210,13 +264,46 @@ impl Application {
         self.telemetry
             .set_progress(operation, phase, processed, total);
         let mut conflict = state.error;
+        let mut retained = self
+            .store
+            .retained_cleanup_targets(operation)
+            .await?
+            .into_iter()
+            .map(|(path, group)| {
+                let mut operands = Scope::cleanup_targets();
+                operands.add_cleanup_path(&path, true);
+                TargetScope {
+                    path: normalized_path(&path),
+                    group,
+                    operands,
+                }
+            })
+            .collect::<Vec<_>>();
+        let waits = self.store.cleanup_target_waits(&job.id, operation).await?;
+        let mut earliest = None::<i64>;
+        let mut waiting = Vec::<(i64, TargetScope)>::new();
         let mut run_error = None;
         let mut pending = VecDeque::new();
         let mut active = Vec::<(i64, TargetScope)>::new();
-        let mut workers = FuturesUnordered::new();
+        // A target can hold the only SQLite connection across an await.
+        // Keep polling those targets while the caller saves another result.
+        let mut workers = JoinSet::new();
+        let worker_job = Arc::new(job.clone());
+        let worker_operation: Arc<str> = operation.into();
+        let cancel = queue::CANCEL.try_with(Clone::clone).ok();
+        let abort = queue::DISPATCH_ABORT.try_with(Clone::clone).ok();
         let mut after = None;
         let mut exhausted = false;
         let library_delete = job.kind == JobKind::LibraryDelete;
+        let blocked_by_wait = |target: &TargetScope, earlier: &TargetScope| {
+            if library_delete {
+                // A confirmed lyric can only become unowned after its
+                // confirmed audio in the same parent has been removed.
+                target.conflicts(earlier)
+            } else {
+                target.waiting_conflicts(earlier)
+            }
+        };
         let buffer_limit = if library_delete { 1 } else { PENDING_TARGETS };
         let active_limit = if library_delete {
             1
@@ -230,16 +317,43 @@ impl Application {
                 run_error = Some(error);
             }
             if run_error.is_none() {
-                let checkpoint_only = cancel_only || conflict.is_some();
+                // A waiting target keeps its dependencies reserved even
+                // though it no longer holds either execution slot.
+                pending.retain(|(scope, target): &(TargetScope, CleanupWork)| {
+                    if waiting.iter().any(|(prior, other)| {
+                        *prior < target.ordinal && blocked_by_wait(scope, other)
+                    }) {
+                        waiting.push((target.ordinal, scope.clone()));
+                        false
+                    } else {
+                        true
+                    }
+                });
                 while !exhausted && pending.len() < buffer_limit {
                     match self
                         .store
-                        .next_cleanup_target(operation, after, checkpoint_only)
+                        .next_cleanup_target(operation, after, cancel_only)
                         .await
                     {
                         Ok(Some(target)) => {
                             after = Some(target.ordinal);
-                            pending.push_back((TargetScope::new(&target), target));
+                            let scope = TargetScope::new(&target, &self.root);
+                            let wake = waits
+                                .get(&target.ordinal)
+                                .copied()
+                                .filter(|at| !cancel_only && *at > SystemClock.now());
+                            if let Some(at) = wake {
+                                earliest = Some(earliest.map_or(at, |other| other.min(at)));
+                            }
+                            if wake.is_some()
+                                || waiting
+                                    .iter()
+                                    .any(|(_, other)| blocked_by_wait(&scope, other))
+                            {
+                                waiting.push((target.ordinal, scope));
+                            } else {
+                                pending.push_back((scope, target));
+                            }
                         }
                         Ok(None) => exhausted = true,
                         Err(error) => {
@@ -249,8 +363,8 @@ impl Application {
                     }
                 }
                 while run_error.is_none() && active.len() < active_limit {
-                    // A candidate cannot execute while a prior path in its own
-                    // directory or subtree is waiting to finish verification.
+                    // Serialize writers in a parent while a target is active.
+                    // Parked targets were checked above for operand conflicts.
                     let Some(index) = pending.iter().enumerate().position(|(index, (scope, _))| {
                         !active.iter().any(|(_, other)| scope.conflicts(other))
                             && !pending
@@ -262,21 +376,25 @@ impl Application {
                     };
                     let (scope, target) = pending.remove(index).expect("target in the queue");
                     let ordinal = target.ordinal;
-                    let refresh_members =
-                        !library_delete && scope.group.is_some() && !target.members.is_empty();
+                    let refresh_members = !target.members.is_empty();
+                    let blocked_by = retained
+                        .iter()
+                        .find(|other| scope.conflicts(other))
+                        .map(|other| other.path.to_string_lossy().into_owned());
                     active.push((ordinal, scope));
-                    workers.push(async move {
-                        let result = async {
+                    let app = self.clone();
+                    let job = worker_job.clone();
+                    let operation = worker_operation.clone();
+                    let cancel = cancel.clone();
+                    let abort = abort.clone();
+                    workers.spawn(async move {
+                        let run = async move {
                             // Other confirmed members of this directory can
                             // have been removed since the target was queued.
                             let target = if refresh_members {
-                                let current = self
+                                let current = app
                                     .store
-                                    .next_cleanup_target(
-                                        operation,
-                                        Some(ordinal - 1),
-                                        checkpoint_only,
-                                    )
+                                    .next_cleanup_target(&operation, Some(ordinal - 1), cancel_only)
                                     .await?
                                     .context("cleanup directory target is no longer pending")?;
                                 ensure!(
@@ -287,35 +405,75 @@ impl Application {
                             } else {
                                 target
                             };
-                            self.execute_cleanup_target(
-                                job,
-                                operation,
+                            if target.checkpoint.is_none()
+                                && let Some(path) = &blocked_by
+                            {
+                                return Ok(CleanupResult {
+                                    trigger,
+                                    outcome: CleanupOutcome::Invalidated,
+                                    reason: Some(CleanupReason::Protected),
+                                    detail: Some(format!(
+                                        "Unresolved cleanup checkpoint at {path}"
+                                    )),
+                                    at: SystemClock.now(),
+                                    freed_bytes: None,
+                                    operation_id: operation.to_string(),
+                                });
+                            }
+                            app.execute_cleanup_target(
+                                &job,
+                                &operation,
                                 trigger,
                                 target,
-                                checkpoint_only,
+                                cancel_only || blocked_by.is_some(),
                             )
                             .boxed()
                             .await
-                        }
-                        .await;
+                        };
+                        let run = async {
+                            match cancel {
+                                Some(signal) => queue::CANCEL.scope(signal, run).await,
+                                None => run.await,
+                            }
+                        };
+                        let result = match abort {
+                            Some(signal) => queue::DISPATCH_ABORT.scope(signal, run).await,
+                            None => run.await,
+                        };
                         (ordinal, result)
                     });
                 }
             }
-            let Some((ordinal, result)) = workers.next().await else {
+            let Some(worker) = workers.join_next().await else {
                 break;
             };
-            active.retain(|(index, _)| *index != ordinal);
+            let (ordinal, result) = match worker {
+                Ok(result) => result,
+                Err(error) => {
+                    run_error.get_or_insert(error.into());
+                    continue;
+                }
+            };
+            let index = active
+                .iter()
+                .position(|(index, _)| *index == ordinal)
+                .expect("running cleanup target");
+            let (_, scope) = active.swap_remove(index);
             let result = match result {
                 Ok(result) => result,
+                Err(error) if error.is::<CleanupTargetWait>() => {
+                    let at = error
+                        .downcast_ref::<CleanupTargetWait>()
+                        .expect("target wait")
+                        .0;
+                    earliest = Some(earliest.map_or(at, |other| other.min(at)));
+                    waiting.push((ordinal, scope));
+                    continue;
+                }
                 Err(error) if error.is::<CleanupEvidenceConflict>() => {
                     let detail = crate::application::diagnostics::error_message(&error);
-                    if conflict.is_none() {
-                        pending.clear();
-                        after = None;
-                        exhausted = false;
-                        conflict = Some(detail.clone());
-                    }
+                    conflict.get_or_insert_with(|| detail.clone());
+                    retained.push(scope);
                     CleanupResult {
                         trigger,
                         outcome: CleanupOutcome::Failed,
@@ -345,6 +503,19 @@ impl Application {
             return Err(error);
         }
         queue::check_cancelled()?;
+        if let Some(at) = earliest {
+            let delay = Duration::from_millis(at.saturating_sub(SystemClock.now()).max(0) as u64);
+            let mut deferred = if cancel_only {
+                queue::Deferred::reconciliation(
+                    FileErrorStage::Verify,
+                    "Cleanup cancellation is reconciling a filesystem checkpoint".into(),
+                )
+            } else {
+                queue::Deferred::new("cleanup_target_wait", delay)
+            };
+            deferred.delay = delay;
+            return Err(deferred.into());
+        }
         if !cancel_only {
             self.telemetry
                 .set_progress(operation, JobPhase::Finalizing, None, None);
@@ -367,6 +538,8 @@ impl Application {
         };
         self.store
             .finish_cleanup_operation(operation, status, conflict.as_deref())
-            .await
+            .await?;
+        self.activity.forget_job(operation);
+        Ok(())
     }
 }

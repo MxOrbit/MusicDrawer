@@ -8,7 +8,7 @@ use std::{
     fmt,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -17,6 +17,7 @@ use rustix::{
     io::Errno,
 };
 use serde::{Deserialize, Serialize};
+use task_engine::{Failure, FailureKind, RetryClass};
 
 use super::{
     Application, queue,
@@ -25,9 +26,7 @@ use super::{
     scan::LibraryMount,
 };
 use crate::{
-    application::{
-        activity::Activity, albums::RetargetState, diagnostics::error_message, telemetry::now_ms,
-    },
+    application::{albums::RetargetState, diagnostics::error_message, telemetry::now_ms},
     domain::{
         admission::normalized_path,
         cleanup::{
@@ -61,7 +60,7 @@ impl fmt::Display for CleanupEvidenceConflict {
 
 impl std::error::Error for CleanupEvidenceConflict {}
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 struct Rejected {
     reason: CleanupReason,
     detail: String,
@@ -102,6 +101,8 @@ struct Journal {
     applied: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     library_inventory: Option<FileVersion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stopped: Option<Rejected>,
 }
 
 pub(super) fn recovery_paths(payload: &str) -> Result<Vec<String>> {
@@ -112,7 +113,7 @@ pub(super) fn recovery_paths(payload: &str) -> Result<Vec<String>> {
         paths.push(stage.path);
     }
     if let Some(alias) = journal.active_alias.or(journal.unapplied_alias) {
-        paths.push(alias.link_path);
+        paths.extend([alias.link_path, alias.target_path]);
     }
     if let Some(retarget) = journal.retarget {
         let (alias, target, stage) = retarget.recovery_paths();
@@ -128,43 +129,27 @@ pub(super) fn recovery_paths(payload: &str) -> Result<Vec<String>> {
     Ok(paths)
 }
 
-struct Wait<'a> {
-    activity: &'a Activity,
-    operation: &'a str,
-    target: &'a str,
-    limit: Duration,
-}
+#[derive(Debug)]
+pub(super) struct CleanupTargetWait(pub(super) i64);
 
-impl Wait<'_> {
-    async fn retry(&self, error: &anyhow::Error) -> Result<bool> {
-        let blocker = activity::busy_path(error).unwrap_or(self.target);
-        let blockers = BTreeSet::from([blocker.into()]);
-        let elapsed =
-            self.activity
-                .busy_for(self.operation, self.target, &blockers, Instant::now());
-        if !self.limit.is_zero() && elapsed >= self.limit {
-            return Ok(false);
-        }
-        let poll = Duration::from_millis(250);
-        let delay = if self.limit.is_zero() {
-            poll
-        } else {
-            poll.min(self.limit - elapsed)
-        };
-        queue::interruptible(tokio::time::sleep(delay)).await?;
-        Ok(true)
-    }
-
-    fn clear(&self) {
-        self.activity.reset_busy(self.operation, self.target);
+impl fmt::Display for CleanupTargetWait {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Cleanup target waiting until {}", self.0)
     }
 }
 
-impl Drop for Wait<'_> {
-    fn drop(&mut self) {
-        self.clear();
+impl std::error::Error for CleanupTargetWait {}
+
+#[derive(Debug)]
+struct UnrecordedCheckpoint;
+
+impl fmt::Display for UnrecordedCheckpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("The prepared cleanup checkpoint was not committed")
     }
 }
+
+impl std::error::Error for UnrecordedCheckpoint {}
 
 impl Application {
     pub(super) async fn execute_cleanup_target(
@@ -185,7 +170,8 @@ impl Application {
             .checkpoint
             .as_deref()
             .map(serde_json::from_str)
-            .transpose()?
+            .transpose()
+            .map_err(|error| conflict(&path).context(error))?
             .unwrap_or_default();
         let key = self
             .store
@@ -209,7 +195,19 @@ impl Application {
             library_delete || job.cleanup_scan.is_some(),
             "cleanup scan lacks options"
         );
-        let plan = if cancel_only {
+        let mut stopped = journal.stopped.clone();
+        if cancel_only && stopped.is_none() {
+            stopped = Some(Rejected::new(CleanupReason::Interrupted, &path));
+        }
+        if stopped.is_none()
+            && let Some(failure) = self
+                .store
+                .cleanup_target_retry_failure(&job.id, operation, ordinal)
+                .await?
+        {
+            stopped = Some(Rejected::io(&path, failure.detail));
+        }
+        let plan = if stopped.is_some() {
             None
         } else {
             match Plan::build(
@@ -226,13 +224,28 @@ impl Application {
                         if library_delete {
                             journal.library_inventory = plan.get(&path).proof.inventory.clone();
                         }
+                    } else {
+                        ensure!(
+                            journal.planned == plan.paths.len()
+                                && journal
+                                    .effects
+                                    .iter()
+                                    .map(|effect| &effect.path)
+                                    .eq(plan.paths.iter().take(journal.effects.len()))
+                                && journal
+                                    .active
+                                    .as_ref()
+                                    .is_none_or(|stage| plan.paths.get(journal.effects.len())
+                                        == Some(&stage.path)),
+                            conflict(&path)
+                        );
                     }
                     Some(Arc::new(plan))
                 }
                 Err(error) if !checkpointed => {
                     return classify(operation, trigger, &journal, &path, error);
                 }
-                Err(error) => return Err(error.context("cannot reopen frozen cleanup selection")),
+                Err(error) => return Err(conflict(&path).context(error)),
             }
         };
         if let Some(plan) = &plan
@@ -265,20 +278,30 @@ impl Application {
             }
         }
 
-        let wait = Wait {
-            activity: &self.activity,
-            operation,
-            target: &path,
-            limit: self.queue.file_busy_timeout,
-        };
-        let mut stopped = cancel_only.then(|| Rejected::new(CleanupReason::Interrupted, &path));
         let mut preflight = !checkpointed;
         let ignores = super::cleanup_ignore(job, self.root.clone());
 
         loop {
             queue::check_cancelled()?;
-            self.publish_cleanup_effects(&key, operation, ordinal, &mut journal, library_delete)
-                .await?;
+            if let Err(error) = self
+                .publish_cleanup_effects(&key, operation, ordinal, &mut journal, library_delete)
+                .await
+            {
+                if error.is::<sqlx::Error>()
+                    || error.is::<tokio::task::JoinError>()
+                    || error.is::<CleanupEvidenceConflict>()
+                    || queue::is_cancellation(&error)
+                {
+                    return Err(error);
+                }
+                if let Some(at) = self
+                    .wait_cleanup_target(operation, ordinal, &path, &error)
+                    .await?
+                {
+                    return Err(CleanupTargetWait(at).into());
+                }
+                return Err(conflict(&path).context(error));
+            }
             let settling = stopped.is_some();
             let Some(next_path) = journal
                 .active
@@ -335,7 +358,7 @@ impl Application {
                 Vec::new()
             };
             let observe_all_locks = preflight;
-            let _permit = self.queue.active_slot().await?;
+            let permit = queue::interruptible(self.queue.active_slot()).await??;
             let operand = next_path.clone();
             let ignores = ignores.clone();
             let worked = queue::spawn_publication(self.activity.recording(move || {
@@ -494,11 +517,11 @@ impl Application {
                 Ok::<_, anyhow::Error>(Transition::Prepared(Box::new(stage), alias))
             }))
             .await?;
-            drop(_permit);
+            drop(permit);
 
             match worked {
                 Ok(Transition::Prepared(stage, alias)) => {
-                    wait.clear();
+                    self.activity.reset_busy(operation, &path);
                     preflight = false;
                     journal.active = Some(stage);
                     journal.active_alias = alias;
@@ -506,28 +529,30 @@ impl Application {
                         .save_cleanup_checkpoint(operation, ordinal, &journal)
                         .await
                     {
-                        let stage = journal.active.take().expect("newly prepared workspace");
-                        let root = self.root.clone();
-                        let _ = queue::spawn_publication(move || {
-                            stage.step(
-                                &root,
-                                true,
-                                |_, _| unreachable!("discard only"),
-                                |_, _, _| unreachable!("discard only"),
-                            )
-                        })
-                        .await;
+                        if error.is::<UnrecordedCheckpoint>() {
+                            let stage = journal.active.take().expect("newly prepared workspace");
+                            let root = self.root.clone();
+                            let _ = queue::spawn_publication(move || {
+                                stage.step(
+                                    &root,
+                                    true,
+                                    |_, _| unreachable!("discard only"),
+                                    |_, _, _| unreachable!("discard only"),
+                                )
+                            })
+                            .await;
+                        }
                         return Err(error);
                     }
                 }
                 Ok(Transition::Step(Step::Moved(stage))) => {
-                    wait.clear();
+                    self.activity.reset_busy(operation, &path);
                     journal.active = Some(stage);
                     self.save_cleanup_checkpoint(operation, ordinal, &journal)
                         .await?;
                 }
                 Ok(Transition::Step(Step::Finished(effect))) => {
-                    wait.clear();
+                    self.activity.reset_busy(operation, &path);
                     journal.active = None;
                     journal.effects.push(effect);
                     journal.unapplied_alias = journal.active_alias.take();
@@ -535,51 +560,109 @@ impl Application {
                         .await?;
                 }
                 Ok(Transition::Step(Step::Restored)) => {
-                    wait.clear();
+                    self.activity.reset_busy(operation, &path);
                     journal.active = None;
                     journal.active_alias = None;
                     if !settling {
                         stopped = Some(Rejected::new(CleanupReason::Changed, &next_path));
                     }
+                    journal.stopped.clone_from(&stopped);
                     self.save_cleanup_checkpoint(operation, ordinal, &journal)
                         .await?;
                 }
                 Ok(Transition::Step(Step::Rejected(rejection))) => {
-                    wait.clear();
+                    self.activity.reset_busy(operation, &path);
                     journal.active = None;
                     journal.active_alias = None;
                     if !settling {
                         stopped = Some(rejection);
                     }
+                    journal.stopped.clone_from(&stopped);
                     self.save_cleanup_checkpoint(operation, ordinal, &journal)
                         .await?;
-                }
-                Err(error) if error.is::<MoveBusy>() => {
-                    if wait.retry(&error).await? {
-                        continue;
-                    }
-                    if settling {
-                        return Err(conflict(&next_path).context(error));
-                    }
-                    stopped = Some(Rejected::new(CleanupReason::Busy, &next_path));
                 }
                 Err(error)
                     if queue::is_cancellation(&error) || error.is::<CleanupEvidenceConflict>() =>
                 {
                     return Err(error);
                 }
-                Err(error) if error.is::<Rejected>() && !settling => {
-                    stopped = Some(error.downcast::<Rejected>().expect("typed rejection"));
+                Err(error) => {
+                    let busy = error.is::<MoveBusy>();
+                    if let Some(at) = self
+                        .wait_cleanup_target(operation, ordinal, &path, &error)
+                        .await?
+                    {
+                        return Err(CleanupTargetWait(at).into());
+                    }
+                    if settling {
+                        return Err(conflict(&next_path).context(error));
+                    }
+                    stopped = Some(if busy {
+                        Rejected::new(CleanupReason::Busy, &next_path)
+                    } else {
+                        error
+                            .downcast::<Rejected>()
+                            .unwrap_or_else(|error| Rejected::io(&next_path, error_message(&error)))
+                    });
+                    if journal.active.is_some() {
+                        journal.stopped.clone_from(&stopped);
+                        self.save_cleanup_checkpoint(operation, ordinal, &journal)
+                            .await?;
+                    }
                 }
-                Err(error)
-                    if !checkpointed && journal.active.is_none() && journal.effects.is_empty() =>
-                {
-                    stopped = Some(Rejected::io(&next_path, error_message(&error)));
-                }
-                Err(error) => return Err(error),
             }
         }
+        self.activity.reset_busy(operation, &path);
         Ok(result(operation, trigger, &journal, stopped))
+    }
+
+    async fn wait_cleanup_target(
+        &self,
+        operation: &str,
+        ordinal: i64,
+        path: &str,
+        error: &anyhow::Error,
+    ) -> Result<Option<i64>> {
+        if error.is::<MoveBusy>()
+            || error
+                .downcast_ref::<queue::Deferred>()
+                .is_some_and(|wait| wait.reason == "file_busy")
+        {
+            let blocker = activity::busy_path(error).unwrap_or(path);
+            let wake = self
+                .store
+                .wait_for_cleanup_target(operation, ordinal, self.queue.file_busy_timeout)
+                .await?;
+            if wake.is_some() {
+                self.activity.busy_for(
+                    operation,
+                    path,
+                    &BTreeSet::from([blocker.into()]),
+                    Instant::now(),
+                );
+            }
+            return Ok(wake);
+        }
+        if error.is::<Rejected>() {
+            return Ok(None);
+        }
+        let kind = queue::failure_kind(error);
+        if !matches!(
+            kind,
+            FailureKind::Retry(RetryClass::FileIo | RetryClass::Unknown)
+        ) {
+            return Ok(None);
+        }
+        self.store
+            .retry_cleanup_target(
+                operation,
+                ordinal,
+                &Failure {
+                    kind,
+                    detail: error_message(error),
+                },
+            )
+            .await
     }
 
     async fn save_cleanup_checkpoint(
@@ -588,9 +671,23 @@ impl Application {
         ordinal: i64,
         journal: &Journal,
     ) -> Result<()> {
-        self.store
-            .checkpoint_cleanup_target(operation, ordinal, &serde_json::to_string(journal)?)
+        let payload = serde_json::to_string(journal)?;
+        match self
+            .store
+            .checkpoint_cleanup_target(operation, ordinal, &payload)
             .await
+        {
+            Ok(()) => Ok(()),
+            Err(error) => match self
+                .store
+                .cleanup_target_checkpoint(operation, ordinal)
+                .await
+            {
+                Ok(Some(saved)) if saved == payload => Ok(()),
+                Ok(None) => Err(error.context(UnrecordedCheckpoint)),
+                _ => Err(error),
+            },
+        }
     }
 
     async fn publish_cleanup_effects(
