@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     future::Future,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -16,7 +16,7 @@ pub use crate::infrastructure::storage::Stage;
 use crate::{
     domain::{
         diagnostics::SourceUsage,
-        jobs::{JobPhase, JobProgress},
+        jobs::{JobPhase, StageProgress, StageState},
         stats::{JobStatistics, PATH_SAMPLE_LIMIT, Provider, ProviderWaiting},
     },
     infrastructure::storage::Store,
@@ -31,21 +31,98 @@ pub struct Telemetry {
     usage: Arc<Mutex<BTreeMap<String, PendingUsage>>>,
 }
 
-const ARCHIVE_PHASES: [JobPhase; 3] = [
-    JobPhase::Executing,
-    JobPhase::CheckingConflicts,
-    JobPhase::PlanningArchive,
-];
-
+#[derive(Default)]
 struct LiveProgress {
-    value: JobProgress,
-    archive_workers: [usize; ARCHIVE_PHASES.len()],
+    primary: Option<JobPhase>,
+    pipeline: bool,
+    pauses: usize,
+    confirmed_at_start: i64,
+    stages: BTreeMap<JobPhase, LiveStage>,
 }
 
-pub(super) struct ArchivePhase<'a> {
+#[derive(Default)]
+struct LiveStage {
+    workers: usize,
+    completed: Option<i64>,
+    initial_count: i64,
+    total: Option<i64>,
+    counted: HashSet<String>,
+    elapsed: Duration,
+    active_since: Option<Instant>,
+}
+
+impl LiveProgress {
+    fn is_active(&self, phase: JobPhase, workers: usize) -> bool {
+        self.pauses == 0 && (workers > 0 || (!self.pipeline && self.primary == Some(phase)))
+    }
+
+    fn update_clocks(&mut self) {
+        let now = Instant::now();
+        for (phase, stage) in &mut self.stages {
+            let active = self.pauses == 0
+                && (stage.workers > 0 || (!self.pipeline && self.primary == Some(*phase)));
+            if active {
+                stage.active_since.get_or_insert(now);
+            } else if let Some(since) = stage.active_since.take() {
+                stage.elapsed += now.duration_since(since);
+            }
+        }
+    }
+
+    fn snapshot(&self, confirmed: Option<i64>) -> Vec<StageProgress> {
+        let now = Instant::now();
+        self.stages
+            .iter()
+            .map(|(&phase, stage)| {
+                let state = if self.is_active(phase, stage.workers) {
+                    StageState::Active
+                } else if stage.workers > 0 || self.primary == Some(phase) {
+                    StageState::Waiting
+                } else {
+                    StageState::Finished
+                };
+                let use_confirmed = phase == JobPhase::Executing && confirmed.is_some();
+                let completed = if use_confirmed {
+                    confirmed
+                } else {
+                    stage.completed
+                };
+                let elapsed_ms = millis(
+                    stage.elapsed
+                        + stage
+                            .active_since
+                            .map_or(Duration::ZERO, |since| now.duration_since(since)),
+                );
+                let units_per_second = completed
+                    .map(|count| {
+                        count
+                            - if use_confirmed {
+                                self.confirmed_at_start
+                            } else {
+                                stage.initial_count
+                            }
+                    })
+                    .filter(|&count| count > 0 && elapsed_ms >= 1_000)
+                    .map(|count| count as f64 * 1000.0 / elapsed_ms as f64);
+                StageProgress {
+                    phase,
+                    state,
+                    completed,
+                    total: stage
+                        .total
+                        .filter(|&total| completed.is_none_or(|count| count <= total)),
+                    elapsed_ms,
+                    units_per_second,
+                }
+            })
+            .collect()
+    }
+}
+
+pub(super) struct StageActivity<'a> {
     telemetry: &'a Telemetry,
     job_id: &'a str,
-    index: usize,
+    phase: JobPhase,
 }
 
 pub(super) struct ProgressPause<'a> {
@@ -55,15 +132,20 @@ pub(super) struct ProgressPause<'a> {
 
 impl Drop for ProgressPause<'_> {
     fn drop(&mut self) {
-        self.telemetry.set_progress_paused(self.job_id, false);
+        if let Some(progress) = self.telemetry.progress.lock().unwrap().get_mut(self.job_id) {
+            progress.pauses = progress.pauses.saturating_sub(1);
+            progress.update_clocks();
+        }
     }
 }
 
-impl Drop for ArchivePhase<'_> {
+impl Drop for StageActivity<'_> {
     fn drop(&mut self) {
-        if let Some(progress) = self.telemetry.progress.lock().unwrap().get_mut(self.job_id) {
-            let workers = &mut progress.archive_workers[self.index];
-            *workers = workers.saturating_sub(1);
+        if let Some(progress) = self.telemetry.progress.lock().unwrap().get_mut(self.job_id)
+            && let Some(stage) = progress.stages.get_mut(&self.phase)
+        {
+            stage.workers = stage.workers.saturating_sub(1);
+            progress.update_clocks();
         }
     }
 }
@@ -107,23 +189,22 @@ impl Telemetry {
         }
     }
 
-    pub fn job_progress(&self, job_id: &str) -> Option<JobProgress> {
-        let jobs = self.progress.lock().unwrap();
-        let progress = jobs.get(job_id)?;
-        let mut value = progress.value;
-        if value.phase == JobPhase::Executing
-            && let Some(index) = progress.archive_workers.iter().position(|count| *count > 0)
-        {
-            let phase = ARCHIVE_PHASES[index];
-            if phase != JobPhase::Executing {
-                // Plans and checks can repeat and can finish before another
-                // worker starts writing. The execution count has a different unit.
-                value.phase = phase;
-                value.completed = None;
-                value.total = None;
-            }
-        }
-        Some(value)
+    pub fn job_stages(&self, job_id: &str, confirmed: Option<i64>) -> Vec<StageProgress> {
+        self.progress
+            .lock()
+            .unwrap()
+            .get(job_id)
+            .map_or_else(Vec::new, |progress| progress.snapshot(confirmed))
+    }
+
+    pub(super) fn begin_progress(&self, job_id: &str, confirmed: i64) {
+        self.progress.lock().unwrap().insert(
+            job_id.into(),
+            LiveProgress {
+                confirmed_at_start: confirmed,
+                ..LiveProgress::default()
+            },
+        );
     }
 
     pub fn set_progress(
@@ -133,29 +214,35 @@ impl Telemetry {
         completed: Option<i64>,
         total: Option<i64>,
     ) {
-        let value = JobProgress {
-            phase,
-            completed,
-            total,
-            paused: false,
-        };
         let mut jobs = self.progress.lock().unwrap();
-        if let Some(progress) = jobs.get_mut(job_id) {
-            progress.value = value;
-        } else {
-            jobs.insert(
-                job_id.to_owned(),
-                LiveProgress {
-                    value,
-                    archive_workers: [0; ARCHIVE_PHASES.len()],
-                },
-            );
+        let progress = jobs.entry(job_id.to_owned()).or_default();
+        progress.primary = Some(phase);
+        progress.pipeline = false;
+        let stage = progress.stages.entry(phase).or_default();
+        if stage.completed.is_none() {
+            stage.initial_count = completed.unwrap_or_default();
         }
+        stage.completed = completed;
+        stage.total = total;
+        progress.update_clocks();
+    }
+
+    pub(super) fn start_archive_pipeline(&self, job_id: &str, total: Option<i64>) {
+        let mut jobs = self.progress.lock().unwrap();
+        let progress = jobs.entry(job_id.to_owned()).or_default();
+        progress.primary = Some(JobPhase::Executing);
+        progress.pipeline = true;
+        let phase = progress.stages.entry(JobPhase::Executing).or_default();
+        phase.total = total;
+        progress.update_clocks();
     }
 
     pub fn advance_progress(&self, job_id: &str, amount: i64) {
         if let Some(progress) = self.progress.lock().unwrap().get_mut(job_id)
-            && let Some(completed) = &mut progress.value.completed
+            && let Some(stage) = progress
+                .primary
+                .and_then(|phase| progress.stages.get_mut(&phase))
+            && let Some(completed) = &mut stage.completed
         {
             *completed = completed.saturating_add(amount);
         }
@@ -165,39 +252,50 @@ impl Telemetry {
         self.progress.lock().unwrap().remove(job_id);
     }
 
-    pub(super) fn set_progress_paused(&self, job_id: &str, paused: bool) {
-        if let Some(progress) = self.progress.lock().unwrap().get_mut(job_id) {
-            progress.value.paused = paused;
-        }
-    }
-
     pub(super) fn pause_progress<'a>(&'a self, job_id: &'a str) -> ProgressPause<'a> {
-        self.set_progress_paused(job_id, true);
+        if let Some(progress) = self.progress.lock().unwrap().get_mut(job_id) {
+            progress.pauses += 1;
+            progress.update_clocks();
+        }
         ProgressPause {
             telemetry: self,
             job_id,
         }
     }
 
-    /// Archive workers may simultaneously plan, check, and publish. Count
-    /// their active phases so a planning worker cannot mask an active write.
-    pub(super) fn archive_phase<'a>(
+    /// Archive workers advance through separate phases while their peers are
+    /// still planning, checking targets or publishing.
+    pub(super) fn active_stage<'a>(
         &'a self,
         job_id: &'a str,
         phase: JobPhase,
-    ) -> Option<ArchivePhase<'a>> {
-        let index = ARCHIVE_PHASES.iter().position(|&entry| entry == phase)?;
+    ) -> Option<StageActivity<'a>> {
         let mut jobs = self.progress.lock().unwrap();
         let progress = jobs.get_mut(job_id)?;
-        if progress.value.phase != JobPhase::Executing {
-            return None;
-        }
-        progress.archive_workers[index] += 1;
-        Some(ArchivePhase {
+        progress.stages.entry(phase).or_default().workers += 1;
+        progress.update_clocks();
+        Some(StageActivity {
             telemetry: self,
             job_id,
-            index,
+            phase,
         })
+    }
+
+    pub(super) fn count_stage(&self, job_id: &str, phase: JobPhase, completed: i64) {
+        if let Some(progress) = self.progress.lock().unwrap().get_mut(job_id)
+            && let Some(stage) = progress.stages.get_mut(&phase)
+        {
+            stage.completed = Some(completed);
+        }
+    }
+
+    pub(super) fn archive_stage_completed(&self, job_id: &str, phase: JobPhase, path: &str) {
+        if let Some(progress) = self.progress.lock().unwrap().get_mut(job_id)
+            && let Some(stage) = progress.stages.get_mut(&phase)
+            && stage.counted.insert(path.to_owned())
+        {
+            stage.completed = Some(stage.counted.len() as i64);
+        }
     }
 
     pub fn track(&self, job_id: &str, path: &str) -> Track {
@@ -784,31 +882,37 @@ mod tests {
     #[tokio::test]
     async fn archive_progress_reflects_overlapping_worker_phases() -> Result<()> {
         let telemetry = Telemetry::new(Store::connect("sqlite::memory:").await?);
-        telemetry.set_progress("archive", JobPhase::Executing, Some(0), Some(3));
-        let planning = telemetry.archive_phase("archive", JobPhase::PlanningArchive);
-        let checking = telemetry.archive_phase("archive", JobPhase::CheckingConflicts);
-        let executing = telemetry.archive_phase("archive", JobPhase::Executing);
-        telemetry.advance_progress("archive", 1);
-        let progress = telemetry.job_progress("archive").unwrap();
+        telemetry.start_archive_pipeline("archive", Some(3));
+        let planning = telemetry.active_stage("archive", JobPhase::PlanningArchive);
+        let checking = telemetry.active_stage("archive", JobPhase::CheckingConflicts);
+        let executing = telemetry.active_stage("archive", JobPhase::Executing);
+        telemetry.archive_stage_completed("archive", JobPhase::PlanningArchive, "x");
+        telemetry.archive_stage_completed("archive", JobPhase::PlanningArchive, "x");
+        let stages = telemetry.job_stages("archive", Some(1));
+        assert_eq!(stages.len(), 3);
+        assert!(stages.iter().all(|stage| stage.state == StageState::Active));
+        assert_eq!(stages[0].completed, Some(1));
+        let progress = &stages[2];
         assert_eq!(progress.phase, JobPhase::Executing);
         assert_eq!((progress.completed, progress.total), (Some(1), Some(3)));
 
         drop(executing);
-        let progress = telemetry.job_progress("archive").unwrap();
-        assert_eq!(progress.phase, JobPhase::CheckingConflicts);
-        assert_eq!((progress.completed, progress.total), (None, None));
+        let stages = telemetry.job_stages("archive", Some(1));
+        assert_eq!(stages[1].phase, JobPhase::CheckingConflicts);
+        assert_eq!(stages[1].state, StageState::Active);
+        assert_eq!(stages[2].state, StageState::Waiting);
         drop(checking);
         assert_eq!(
-            telemetry.job_progress("archive").unwrap().phase,
-            JobPhase::PlanningArchive
+            telemetry.job_stages("archive", Some(1))[0].state,
+            StageState::Active
         );
         drop(planning);
         assert_eq!(
-            telemetry.job_progress("archive").unwrap().completed,
+            telemetry.job_stages("archive", Some(1))[2].completed,
             Some(1)
         );
         telemetry.clear_progress("archive");
-        assert!(telemetry.job_progress("archive").is_none());
+        assert!(telemetry.job_stages("archive", None).is_empty());
         Ok(())
     }
 

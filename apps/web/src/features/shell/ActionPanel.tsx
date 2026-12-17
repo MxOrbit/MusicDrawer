@@ -7,7 +7,7 @@ import type { ConsoleJobKind, CreateJobRequest, Job, RuleConfig } from '../../ap
 import { AutomaticCleanupNotice, CleanupFields } from '../cleanup/CleanupFields';
 import { cleanupOptions, newCleanupForm } from '../cleanup/options';
 import { DuplicateFields } from '../duplicates/DuplicateFields';
-import { FILES_JOB_DIRECTORY, ScopeSummary } from '../files/ScopeSummary';
+import { FILES_JOB_DIRECTORY, RetryScopeSummary, ScopeSummary } from '../files/ScopeSummary';
 import { errorLabel } from '../jobs/labels';
 import { useCreateJob } from '../jobs/queries';
 import { DirectoryPicker } from '../library/DirectoryPicker';
@@ -53,7 +53,8 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
 
   const noRule = !archive.form.albums.enabled && !archive.form.tracks.enabled;
   const invalidCleanup = cleanup && (target.kind !== 'folder' || cleanupForm.categories.length === 0);
-  const emptySelection = target.kind === 'files' && target.scope.ids.length === 0;
+  const emptySelection = (target.kind === 'files' && target.scope.ids.length === 0)
+    || (target.kind === 'retry_items' && target.files.length === 0);
   const createJob = useCreateJob(onCreated);
   const { albums, tracks, update_cue } = archive.options;
   const config: RuleConfig | undefined = archiving
@@ -70,15 +71,20 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
     setAttempted(false);
     createJob.reset();
   }
-  const failureDetail = createJob.error instanceof ApiError ? errorLabel(t, createJob.error) : null;
-  const selection: CreateJobRequest['selection'] =
-    target.kind === 'files' ? { mode: 'files', ids: target.scope.ids }
-    : target.kind === 'missing_tags' ? { mode: 'missing_tags', job_id: target.job.id }
-    : undefined;
+  const failureDetail = createJob.error instanceof ApiError
+    ? target.kind === 'retry_items' && createJob.error.code === 'selection_changed'
+      ? t('selection.retryChanged', { defaultValue: 'The retry scope changed. Review the selected files and try again.' })
+      : errorLabel(t, createJob.error)
+    : null;
 
   function submit() {
     setAttempted(true);
     if (!valid || emptySelection || loadingRule || createJob.isPending) return;
+    const selection: CreateJobRequest['selection'] =
+      target.kind === 'files' ? { mode: 'files', ids: target.scope.ids }
+      : target.kind === 'retry_items' ? { mode: 'retry_items', job_id: target.jobId, ids: target.files.map(({ id }) => id) }
+      : target.kind === 'missing_tags' ? { mode: 'missing_tags', job_id: target.job.id }
+      : undefined;
     createJob.mutate({
       kind: action,
       directory,
@@ -106,7 +112,9 @@ export function ActionPanel({ action, target, onCancel, onCreated }: ActionPanel
           ) : <Text size="sm" c="dimmed">{t(automaticCleanup ? 'cleanup.scanAndCleanDescription' : `newJob.kindDescription.${action}`)}</Text>}
 
           {target.kind === 'files' ? <ScopeSummary scope={target.scope} /> : null}
-          {archiving && target.kind === 'files' ? <Text size="xs" c="dimmed">{t('musicArchive.selectedHint')}</Text> : null}
+          {target.kind === 'retry_items' ? <RetryScopeSummary files={target.files} /> : null}
+          {archiving && (target.kind === 'files' || target.kind === 'retry_items')
+            ? <Text size="xs" c="dimmed">{t('musicArchive.selectedHint')}</Text> : null}
           {target.kind === 'missing_tags' ? (
             <Text size="sm" fw={500}>
               {t('tagging.scopeMissing', {

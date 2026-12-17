@@ -24,6 +24,7 @@ pub use source_cache::{SourceCacheEntry, SourceCacheKind};
 pub use source_links::SourceAlbumCandidate;
 pub(crate) use statistics::RequestOutcome;
 pub use statistics::Stage;
+pub(crate) use status::RunStatusFacts;
 pub use task_rules::{RuleConflict, RuleDirectoryConflict, RuleInUse};
 
 #[derive(Clone)]
@@ -489,7 +490,9 @@ mod sidecars;
 mod source_cache;
 mod source_links;
 mod sources;
+mod stages;
 mod statistics;
+mod status;
 mod task_rules;
 mod timeouts;
 mod workflows;
@@ -567,18 +570,9 @@ impl Store {
         .await
     }
 
-    /// Read the public job state without fetching the persisted selection.
+    /// Read the durable job summary without fetching the persisted selection.
     pub async fn snapshot(&self, id: &str) -> Result<Option<Job>> {
-        self.read_job(
-            "SELECT id, kind, directory, archive_music, cleanup_scan, tagging, origin, duplicates,
-                    CAST(NULL AS TEXT) AS selection, selected_count,
-                    created_at, status, reason, updated, unchanged, skipped, failed, missing_tags,
-                    trigger, revision,
-                    (SELECT failure FROM job_failures WHERE job_id = jobs.id) AS failure
-             FROM jobs WHERE id = $1",
-            id,
-        )
-        .await
+        self.read_job(status::JOB_SNAPSHOT_QUERY, id).await
     }
 
     async fn read_job(&self, query: &'static str, id: &str) -> Result<Option<Job>> {
@@ -670,48 +664,6 @@ impl Store {
             tx.commit().await?;
             rows.iter().map(decode_item).collect()
         })
-    }
-
-    pub async fn job_file_details(
-        &self,
-        root: &str,
-        job_id: &str,
-        row_id: &str,
-    ) -> Result<Option<JobFileDetails>> {
-        let row: Option<(String, String, Option<String>)> = with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
-            let row = sqlx::query_as(
-                "SELECT i.path, i.actual_path, d.details FROM job_items i
-                 JOIN jobs j ON j.id = i.job_id
-                 LEFT JOIN job_file_details d ON d.result_id = i.id
-                 WHERE j.root_key = $1 AND i.job_id = $2 AND i.id = $3",
-            )
-            .bind(root)
-            .bind(job_id)
-            .bind(row_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            row
-        });
-        let Some((path, actual_path, saved)) = row else {
-            return Ok(None);
-        };
-        let mut details: JobFileDetails = saved
-            .as_deref()
-            .map(serde_json::from_str)
-            .transpose()?
-            .unwrap_or_default();
-        if let Some(selection) = &details.archive_selection
-            && (path == selection.winner
-                || selection.candidates.iter().any(|peer| peer.path == path))
-        {
-            let loser = (path != selection.winner).then_some(actual_path.as_str());
-            details.archive_deletion_previews = self
-                .archive_deletion_previews(root, job_id, &selection.winner, loser)
-                .await?;
-        }
-        Ok(Some(details))
     }
 
     pub async fn reason_counts(&self, id: &str) -> Result<BTreeMap<String, i64>> {
@@ -947,11 +899,12 @@ where
         origin: origin.map(serde_json::from_str).transpose()?,
         duplicates: duplicates.map(serde_json::from_str).transpose()?,
         trigger: enum_value(row.try_get("trigger")?)?,
-        progress: None,
+        stages: Vec::new(),
         recovery: None,
         can_resume: false,
         revision: row.try_get("revision")?,
         created_at: row.try_get("created_at")?,
+        run_status: status.into(),
         status,
         reason: row.try_get("reason")?,
         failure: row

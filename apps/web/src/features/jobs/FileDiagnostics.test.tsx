@@ -57,7 +57,7 @@ describe('why a job result came out as it did', () => {
     const user = userEvent.setup();
     const loser = 'Inbox/Other/song.wav';
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'archive_music', status: 'running', updated: 1 })],
+      jobs: [makeJob({ kind: 'archive_music', state: 'running', updated: 1 })],
       files: [file],
       items: { 'job-1': [makeJobFile(1, { current: file }, {
         path: file.path, actual_path: file.path, status: 'updated',
@@ -486,10 +486,54 @@ describe('why a job result came out as it did', () => {
     }
   });
 
+  it('opens the exact blocking result and recorded attempts without leaving the filtered view', async () => {
+    const user = userEvent.setup();
+    const root = makeFile(2, { path: 'Inbox/root.flac' });
+    const intermediate = 'Inbox/dependency.flac';
+    const { detailRequests } = renderApp('/jobs/job-1?step=chosen', {
+      jobs: [makeJob({ kind: 'archive_music', result: 'partially_failed' })],
+      items: { 'job-1': [
+        makeJobFile(1, { current: file }, { ...failedRead, reason: 'archive_dependency_failed', status: 'skipped' }),
+        makeJobFile(2, { current: root }, { reason: 'read_failed', status: 'failed', missing: [] }),
+        makeJobFile(3, { current: null, file_id: null }, { path: intermediate, reason: 'archive_dependency_failed', missing: [] }),
+      ] },
+      attempts: { 'job-1': [{ number: 2, reason: 'manual_resume', started_at: Date.UTC(2026, 11, 17, 9) }] },
+      fileDetails: {
+        'job-1/row-1': {
+          file_errors: [], sources: [],
+          archive_conflicting_paths: ['Inbox/a.LRC'],
+          archive_blocked_by: [intermediate],
+          archive_root_causes: [{ path: intermediate, row_id: 'row-3' }],
+        },
+        'job-1/row-3': {
+          file_errors: [], sources: [],
+          archive_blocked_by: [root.path],
+          archive_root_causes: [{ path: root.path, row_id: 'row-2', file_id: root.id }],
+        },
+        'job-1/row-2': { file_errors: [{ stage: 'read', message: 'Permission denied on the root result' }], sources: [] },
+      },
+    });
+    const issues = await screen.findByRole('combobox', { name: 'Filter by issue' });
+    await user.selectOptions(issues, 'blocked');
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'View root.flac' })).not.toBeInTheDocument());
+    const panel = await openRow(user, 'View a.flac');
+    expect(await panel.findByText('Inbox/a.LRC')).toBeVisible();
+    await user.click(await panel.findByText(intermediate));
+    await user.click(await panel.findByText(root.path));
+    expect(await panel.findByText('Permission denied on the root result')).toBeVisible();
+    expect(detailRequests.at(-1)).toEqual({ jobId: 'job-1', rowId: 'row-2' });
+    expect(issues).toHaveValue('blocked');
+    expect(new URLSearchParams(window.location.search).get('step')).toBe('chosen');
+    expect(new URLSearchParams(window.location.search).get('file')).toBe('row-1');
+
+    await user.click(panel.getByText('Run attempts'));
+    expect(await panel.findByText(appI18n.t('workflow.attemptNumber', { number: 2 }))).toBeVisible();
+  });
+
   it('shows why a whole job failed on its page', async () => {
     const failure = { stage: 'discover' as const, message: 'open /music/Inbox: No such file or directory (os error 2)' };
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'archive_music', status: 'failed', reason: 'directory_unavailable', failure })],
+      jobs: [makeJob({ kind: 'archive_music', state: 'finished', result: 'failed', reason: 'directory_unavailable', failure })],
       items: { 'job-1': [] },
     });
     const alert = await screen.findByRole('alert', { name: 'Job failed' });
@@ -498,7 +542,7 @@ describe('why a job result came out as it did', () => {
   });
 
   it('says plainly when a failed job kept no cause', async () => {
-    renderApp('/jobs/job-1', { jobs: [makeJob({ kind: 'archive_music', status: 'failed' })], items: { 'job-1': [] } });
+    renderApp('/jobs/job-1', { jobs: [makeJob({ kind: 'archive_music', state: 'finished', result: 'failed' })], items: { 'job-1': [] } });
     const alert = await screen.findByRole('alert', { name: 'Job failed' });
     expect(within(alert).getByText('No cause was recorded for this job.')).toBeInTheDocument();
   });
@@ -567,7 +611,7 @@ describe('a whole-job failure beside the job page', () => {
     const user = userEvent.setup();
     const failure = { stage: 'run' as const, message: 'database is locked' };
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'archive_music', status: 'running', failure })],
+      jobs: [makeJob({ kind: 'archive_music', state: 'running', failure })],
       items: { 'job-1': [] },
     });
     const warning = await screen.findByRole('status', { name: 'Latest error' });
@@ -580,7 +624,7 @@ describe('a whole-job failure beside the job page', () => {
   });
 
   it('shows no warning once the job has completed', async () => {
-    renderApp('/jobs/job-1', { jobs: [makeJob({ kind: 'scan', status: 'completed' })], items: { 'job-1': [] } });
+    renderApp('/jobs/job-1', { jobs: [makeJob({ kind: 'scan', state: 'finished' })], items: { 'job-1': [] } });
     await screen.findByRole('button', { name: 'Details' });
     expect(screen.queryByText('Latest error')).not.toBeInTheDocument();
     expect(screen.queryByRole('status', { name: 'Latest error' })).not.toBeInTheDocument();
@@ -590,7 +634,7 @@ describe('a whole-job failure beside the job page', () => {
     const user = userEvent.setup();
     const failure = { stage: 'discover' as const, message: 'open /music/Inbox: No such file or directory (os error 2)' };
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'archive_music', status: 'failed', reason: 'directory_unavailable', failure })],
+      jobs: [makeJob({ kind: 'archive_music', state: 'finished', result: 'failed', reason: 'directory_unavailable', failure })],
       items: { 'job-1': [] },
     });
     await screen.findByRole('alert', { name: 'Job failed' });

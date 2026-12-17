@@ -12,6 +12,7 @@ use fixture::{
     in_place_archive_request, lock_audio, lock_directory, tag_request, tagging, tags,
 };
 use lofty::{config::WriteOptions, prelude::TagExt};
+use musicdrawer::domain::jobs::{RunResult, RunState};
 use musicdrawer::domain::{
     jobs::{ItemStatus, Job, JobKind, JobStatus},
     sources::Source,
@@ -68,12 +69,15 @@ async fn locked_file_yields_to_both_its_job_and_a_later_job_and_rechecks_local_t
         .await?;
     assert_eq!(f.finished(&archive, JobStatus::Completed).await?.updated, 1);
     assert!(f.root.join("Elsewhere/Song.wav").exists());
-    assert_eq!(f.status(&tag).await?.status, JobStatus::Running);
     assert!(f.store.deferred_file(&tag.id, LOCKED).await?);
     eventually("the second cooperative-lock retry", || async {
         Ok(f.deferred(&tag, LOCKED)
             .await?
             .filter(|(reason, delay)| reason == "file_busy" && *delay >= 2_000))
+    })
+    .await?;
+    eventually("the held file parks the remaining tag work", || async {
+        Ok((f.status(&tag).await?.run_status.state == RunState::Waiting).then_some(()))
     })
     .await?;
     let still_waiting = f.stats(&tag).await?;
@@ -276,7 +280,10 @@ async fn shutdown_releases_a_running_job_for_recovery_without_starting_its_follo
 
     tokio::time::timeout(Duration::from_secs(5), f.app.shutdown()).await?;
     assert_eq!(f.bytes(LOCKED)?, before);
-    assert_eq!(f.status(&active).await?.status, JobStatus::Queued);
+    assert_eq!(
+        f.status(&active).await?.run_status.state,
+        RunState::Recovering
+    );
     assert_eq!(f.items(&active).await?.len(), 1);
     assert!(f.store.job_attempts(&follower.id).await?.is_empty());
 
@@ -397,9 +404,9 @@ async fn plan_runs_scan_tag_and_archive_in_order_and_reserves_the_later_write() 
     let scan: Job = serde_json::from_value(steps[0]["job"].clone())?;
     let tag: Job = serde_json::from_value(steps[1]["job"].clone())?;
     let archive: Job = serde_json::from_value(steps[2]["job"].clone())?;
-    assert_eq!(scan.status, JobStatus::Completed);
-    assert_eq!(tag.status, JobStatus::Running);
-    assert_eq!(archive.status, JobStatus::Queued);
+    assert_eq!(scan.run_status.result, Some(RunResult::Succeeded));
+    assert_eq!(tag.run_status.state, RunState::Running);
+    assert_eq!(archive.run_status.state, RunState::Queued);
     assert!(f.items(&archive).await?.is_empty());
     assert!(!f.store.deferred_file(&archive.id, LOCKED).await?);
     let scanned = f.items(&scan).await?;
@@ -412,7 +419,10 @@ async fn plan_runs_scan_tag_and_archive_in_order_and_reserves_the_later_write() 
         .submit(in_place_archive_request("Inbox", "{title}"))
         .await?;
     f.wait_blockers(&overlapping, &[&workflow]).await?;
-    assert_eq!(f.cancel(&overlapping).await?.status, JobStatus::Cancelled);
+    assert_eq!(
+        f.cancel(&overlapping).await?.run_status.state,
+        RunState::Cancelled
+    );
     f.catalog.release();
     f.finished(&workflow, JobStatus::Completed).await?;
     assert_eq!(f.status(&tag).await?.updated, 1);
@@ -453,7 +463,10 @@ async fn cancelling_a_queued_plan_run_prevents_dispatch_after_the_blocker_finish
     f.wav(new, TITLE, None, None)?;
     let queued = run(&f, &source, "tag").await?;
     f.wait_blockers(&queued, &[&prerequisite]).await?;
-    assert_eq!(f.cancel(&queued).await?.status, JobStatus::Cancelled);
+    assert_eq!(
+        f.cancel(&queued).await?.run_status.state,
+        RunState::Cancelled
+    );
     assert_eq!(f.stats(&queued).await?.started_at, None);
 
     f.catalog.release();
@@ -466,7 +479,7 @@ async fn cancelling_a_queued_plan_run_prevents_dispatch_after_the_blocker_finish
     let barrier = f.submit(json!({"kind":"scan","directory":"Inbox"})).await?;
     f.finished(&barrier, JobStatus::Completed).await?;
     let cancelled = f.status(&queued).await?;
-    assert_eq!(cancelled.status, JobStatus::Cancelled);
+    assert_eq!(cancelled.run_status.state, RunState::Cancelled);
     assert_eq!(
         (
             cancelled.updated,

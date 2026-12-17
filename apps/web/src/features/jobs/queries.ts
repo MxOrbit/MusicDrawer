@@ -173,22 +173,26 @@ export function useOutcomeCounts(job: Job) {
 }
 
 export function applyJobSnapshot(queryClient: QueryClient, job: Job, resumed = false) {
-  const previous = queryClient.getQueryData<Job>(jobKeys.detail(job.id));
-  if (previous === undefined || previous.revision <= job.revision) {
-    if (!isJobActive(job)) {
-      removeQueueNodes(queryClient, (node) => isMainQueueNode(node) && node.job_id === job.id);
-    }
-    if (resumed || previous?.status !== job.status) {
-      void queryClient.invalidateQueries({ queryKey: jobKeys.queue });
-    }
-  }
+  const previous = queryClient.getQueryData<Job>(jobKeys.detail(job.id))
+    ?? queryClient.getQueryData<Job[]>(jobKeys.list)?.find(({ id }) => id === job.id);
 
   function merge(current: Job | undefined) {
     // An SSE message can be buffered before a cancellation or completion response.
     if (current !== undefined && current.revision > job.revision) {
       return current;
     }
-    return !resumed && current !== undefined && !isJobActive(current) && isJobActive(job) ? current : job;
+    if (!resumed && current?.revision === job.revision && !isJobActive(current) && isJobActive(job)) {
+      return current;
+    }
+    return job;
+  }
+  if (merge(previous) !== job) return;
+  if (!isJobActive(job)) {
+    removeQueueNodes(queryClient, (node) => isMainQueueNode(node) && node.job_id === job.id);
+  }
+  if (resumed || previous?.state !== job.state) {
+    void queryClient.invalidateQueries({ queryKey: jobKeys.queue });
+    if (isListenerJob(job)) void queryClient.invalidateQueries({ queryKey: ['listeners'] });
   }
   queryClient.setQueryData<Job>(jobKeys.detail(job.id), merge);
   queryClient.setQueryData<Job[]>(jobKeys.list, (jobs) => {

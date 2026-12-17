@@ -187,10 +187,11 @@ pub(super) async fn create_job(
     input: Result<Json<CreateRefinementJob>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Job>), ApiError> {
     let Json(input) = input.map_err(|_| invalid())?;
-    let job = app
+    let mut job = app
         .submit_refinement(&input.confirmation_id)
         .await
         .map_err(error)?;
+    app.decorate_job(&mut job).await.map_err(internal)?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
 

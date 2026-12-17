@@ -193,8 +193,8 @@ it('reports the pause source at all three levels and saves or removes a paused e
 it('keeps scan discovery ready during a file listener incident and preserves batch links', async () => {
   const paused = makeSource({ directory: 'Paused', enabled: false }, 'paused-source');
   const failed = makeSource({ directory: 'Offline' }, 'offline-source');
-  const current = { job: makeJob({ id: 'current-batch', status: 'running' }), scan_id: 'scan-1', input_count: 12, ended_at: null };
-  const latest = { job: makeJob({ id: 'latest-batch', status: 'failed' }), scan_id: 'scan-2', input_count: 4, ended_at: 500 };
+  const current = { job: makeJob({ id: 'current-batch', state: 'running' }), scan_id: 'scan-1', input_count: 12, ended_at: null };
+  const latest = { job: makeJob({ id: 'latest-batch', state: 'finished', result: 'failed' }), scan_id: 'scan-2', input_count: 4, ended_at: 500 };
   const { api } = createFakeApi({ jobs: [], items: {}, sources: [paused, failed], listeners: [
     { source_id: failed.id, directory: failed.config.directory, enabled: true, scan_enabled: true, files_enabled: true,
       incident: { id: 'incident-1', message: 'Filesystem notifications failed' },
@@ -217,7 +217,7 @@ it('keeps scan discovery ready during a file listener incident and preserves bat
   expect(offlineFolder.getByText(listenerStatus('scan', 'ready'))).toBeVisible();
   expect(offlineFolder.getByText(listenerStatus('files', 'issue'))).toBeVisible();
   expect(offlineFolder.getByText('Filesystem notifications failed')).toBeVisible();
-  expect(offlineFolder.getByRole('link', { name: t('sources.listener.latestBatch', { status: t('jobStatus.failed') }) }))
+  expect(offlineFolder.getByRole('link', { name: t('sources.listener.latestBatch', { status: `${t('jobStatus.finished')} · ${t('jobResult.failed')}` }) }))
     .toHaveAttribute('href', '/jobs/latest-batch');
 
   await user.click(pausedFolder.getByRole('button', { name: t('folderAutomation.removeTitle') }));
@@ -540,12 +540,18 @@ it('shows every removal and overwrite category beside Save with details collapse
     })),
   }] });
   const { api } = createFakeApi({ jobs: [], items: {}, sources: [source] });
-  vi.spyOn(api, 'listSources').mockResolvedValue([{ ...source, latest_runs: [{ plan_id: plan.id, job_id: 'latest', status: 'partially_failed' }] }]);
+  vi.spyOn(api, 'listSources').mockResolvedValue([{ ...source, latest_runs: [{
+    plan_id: plan.id, job_id: 'latest', state: 'finished', result: 'partially_failed',
+    reminders: { needs_review: 2, related_incomplete: 0 }, retry: null, wait: null, stages: [],
+  }] }]);
   const user = userEvent.setup();
   render(<Providers api={api}><SourcesPanel onJobStarted={vi.fn()} /></Providers>);
 
-  const latest = t('plans.latest', { status: t('jobStatus.partially_failed') });
+  const latest = t('plans.latest');
   expect(await screen.findByRole('link', { name: latest })).toHaveAttribute('href', '/jobs/latest');
+  expect(screen.getByText(t('jobStatus.finished'), { exact: true })).toBeInTheDocument();
+  expect(screen.getByText(t('jobStatus.partially_failed'), { exact: true })).toBeInTheDocument();
+  expect(screen.getByText(t('jobReminders.needsReview', { count: 2 }), { exact: true })).toBeInTheDocument();
   await user.click(screen.getByRole('link', { name: t('plans.edit') }));
   const editor = within(await screen.findByRole('dialog'));
   const step = editor.getByRole('button', { name: t('plans.stepPosition', { position: 1, task: t('jobKind.archive_music') }) });

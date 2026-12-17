@@ -5,7 +5,7 @@ import { isListenerJob } from '../queue/listenerQueue';
 import { useTranslation } from 'react-i18next';
 import { Link, useParams } from 'react-router';
 import { ApiError } from '../../api/errors';
-import { isJobActive, isMainQueueNode, processedCount, type Job, type JobOutcome } from '../../api/types';
+import { isJobActive, processedCount, type Job, type JobOutcome } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { CleanupResults } from '../cleanup/CleanupResults';
 import { jobView, useViewState } from '../console/viewStore';
@@ -21,10 +21,9 @@ import { OutcomeFilter } from '../jobs/OutcomeFilter';
 import { useJob, useOutcomeCounts, useReasonCounts } from '../jobs/queries';
 import { useWorkflowSummary } from '../jobs/workflowQueries';
 import { applicableOutcomes, DEFAULT_OUTCOMES, resolveOutcomes, sameOutcomes } from '../jobs/outcomes';
-import { StatusBadge } from '../jobs/StatusBadge';
+import { RunStatusBadges } from '../jobs/StatusBadge';
 import { LibraryDeletionResults } from '../library/LibraryDeletionResults';
 import { RunBackLink } from '../listeners/ListenerPage';
-import { useQueue } from '../queue/QueueProvider';
 import { JobQueueDetails, QueuePath } from '../queue/QueueWaits';
 import { JobStateLine } from '../queue/JobStateLine';
 import { ResumeButton } from '../queue/ResumeButton';
@@ -39,13 +38,9 @@ export function JobPage() {
   const { t } = useTranslation();
   const { id = '' } = useParams();
   const job = useJob(id);
-  const { graph } = useQueue();
 
   if (job.data !== undefined) {
-    const node = graph.byJob.get(id)?.find(isMainQueueNode);
-    const current = node && isJobActive(job.data)
-      ? { ...job.data, status: node.status, progress: job.data.progress ?? (job.data.kind === 'workflow' ? undefined : node.progress) }
-      : job.data;
+    const current = job.data;
     if (current.kind === 'workflow') return <WorkflowJobPage key={current.id} job={current} />;
     return (
       <JobFrame key={current.id} job={current}>
@@ -77,7 +72,7 @@ export function JobPage() {
 function WorkflowJobPage({ job }: { job: Job }) {
   const { t } = useTranslation();
   const summary = useWorkflowSummary(job);
-  if (summary.data && summary.data.steps.length > 1) {
+  if (summary.data && summary.data.steps.length > 0) {
     return <WorkflowView job={job} summary={summary.data} renderResults={(child) => <StepResults key={child.id} job={child} />} />;
   }
   return (
@@ -120,7 +115,7 @@ function JobFrame({ job, children }: { job: Job; children: ReactNode }) {
         <div className={classes.jobTitle}>
           <RunBackLink job={job} />
           <h2 className={classes.title}>{listener ? `${t('listenerDetail.batch')} · ${job.origin?.plan_name} · ` : ''}{t(`jobKind.${job.kind}`)}</h2>
-          <StatusBadge status={job.status} />
+          <RunStatusBadges run={job} />
           <TriggerChip job={job} />
           <span className={classes.meta}>
             {job.selected_count != null ? jobScopeLabel(t, job) : <QueuePath path={job.directory} directory />} · {format.dateTime(job.created_at)}
@@ -148,7 +143,8 @@ function JobFrame({ job, children }: { job: Job; children: ReactNode }) {
         </div>
       </div>
 
-      {job.status === 'interrupted' ? <JobRecoveryNotice job={job} /> : <JobStateLine job={job} />}
+      <JobStateLine job={job} />
+      <JobRecoveryNotice job={job} />
       <JobFailureAlert job={job} />
       <JobQueueDetails jobId={job.id} />
       {children}
@@ -200,7 +196,7 @@ function JobResults({ job }: { job: Job }) {
   }, [filterReset]);
 
   const hasMissingTags = job.kind === 'archive_music' && (missingTags ?? 0) > 0
-    && (job.status === 'completed' || job.status === 'partially_failed' || job.status === 'failed');
+    && (job.result === 'succeeded' || job.result === 'partially_failed' || job.result === 'failed');
   const reviewCopies = job.kind === 'archive_music'
     ? (['archive_other_copy', 'archive_copy_moved'] as const).find((reason) => (reasonCounts?.[reason] ?? 0) > 0)
     : undefined;
@@ -258,6 +254,7 @@ function JobResults({ job }: { job: Job }) {
               reasonRef={reasonRef}
               hasBusyTimeouts={busyTimeouts > 0}
               onOutcomes={chooseOutcomes}
+              onIssue={(outcome) => update({ outcomes: outcome === null ? null : [outcome], reason: '', selectedOnly: false })}
               onPendingChange={setOutcomePending}
               onShowAll={() => update({ outcomes: 'all', reason: '' })}
               onReason={(reason) => {

@@ -20,7 +20,7 @@ describe('job control endpoints', () => {
   it('reads the ordered queue and cancels a deletion without asking for a response body', async () => {
     const api = createApi('http://localhost');
     const job = makeJob({ kind: 'find_duplicates' });
-    const queue = [makeQueueNode(job, { id: 'delete-1', deletion: true, status: 'queued' })];
+    const queue = [makeQueueNode(job, { id: 'delete-1', deletion: true, state: 'queued' })];
     const fetchStub = stubFetch(jsonResponse(queue));
     expect(await api.getQueue()).toEqual(queue);
     expect(fetchStub.mock.calls[0]?.[0]).toMatchObject({ method: 'GET', url: 'http://localhost/api/queue' });
@@ -40,7 +40,7 @@ describe('job control endpoints', () => {
     expect(await api.getJobStats('job-1')).toEqual(stats);
     expect(fetchStub.mock.calls[0]?.[0]).toMatchObject({ method: 'GET', url: 'http://localhost/api/jobs/job-1/stats' });
 
-    const snapshot = makeJob({ status: 'running', updated: 2 });
+    const snapshot = makeJob({ state: 'running', updated: 2 });
     fetchStub.mockResolvedValue(jsonResponse(snapshot, 202));
     const confirmation = { scope: 'step', step_id: 'scan-step', recovery: 'restart' } as const;
     expect(await api.cancelJob('job-1', { scope: 'step', confirmation })).toEqual(snapshot);
@@ -225,7 +225,7 @@ describe('manual edit and resume endpoints', () => {
     expect([previewRequest.method, new URL(previewRequest.url).pathname]).toEqual(['POST', '/api/refinement/preview']);
     expect(await previewRequest.json()).toEqual(body);
 
-    const job = makeJob({ kind: 'refine', status: 'queued' });
+    const job = makeJob({ kind: 'refine', state: 'queued' });
     fetchStub.mockResolvedValue(jsonResponse(job, 202));
     expect(await api.confirmRefinement('c-1')).toEqual(job);
     const confirmRequest = fetchStub.mock.calls[1]?.[0] as Request;
@@ -246,7 +246,7 @@ describe('manual edit and resume endpoints', () => {
 
   it('resumes a job and reports why it could not', async () => {
     const api = createApi('http://localhost');
-    const job = makeJob({ status: 'queued', can_resume: false });
+    const job = makeJob({ state: 'queued', can_resume: false });
     const fetchStub = stubFetch(jsonResponse(job, 202));
     expect(await api.resumeJob('job-1')).toEqual(job);
     expect(fetchStub.mock.calls[0]?.[0]).toMatchObject({ method: 'POST', url: 'http://localhost/api/jobs/job-1/resume' });
@@ -265,7 +265,10 @@ describe('source endpoints', () => {
 
   it('lists sources with recent runs and sends the expected revision for updates', async () => {
     const source = makeSource({ plans: [{ id: 'nightly', name: 'Nightly', steps: [{ id: 'scan', task: { kind: 'scan' }, mode: 'whole_directory' }] }] });
-    const view = { ...source, latest_runs: [{ plan_id: 'nightly', job_id: 'run-1', status: 'completed' }] };
+    const view = { ...source, latest_runs: [{
+      plan_id: 'nightly', job_id: 'run-1', state: 'finished', result: 'succeeded',
+      reminders: { needs_review: 0, related_incomplete: 0 }, retry: null, wait: null, stages: [],
+    }] };
     const fetchStub = stubFetch(jsonResponse([view]));
     expect(await api.listSources()).toEqual([view]);
     expect(fetchStub.mock.calls[0]?.[0]).toMatchObject({ method: 'GET', url: 'http://localhost/api/sources' });
@@ -297,7 +300,7 @@ describe('source endpoints', () => {
 
   it.each(['scan', 'workflow'] as const)('runs a saved timer at the configured API origin and returns its %s job', async (kind) => {
     const client = createApi('http://localhost:3014');
-    const job = makeJob({ kind, status: 'queued' });
+    const job = makeJob({ kind, state: 'queued' });
     const fetchStub = stubFetch(jsonResponse(job, 202));
     expect(await client.runPlanTrigger('source-1', 'nightly', 'daily', 1)).toEqual(job);
     const url = 'http://localhost:3014/api/sources/source-1/plans/nightly/triggers/daily/run?revision=1';

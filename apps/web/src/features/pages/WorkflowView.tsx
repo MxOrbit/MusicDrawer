@@ -4,15 +4,15 @@ import { useEffect, type ReactNode } from 'react';
 import { isListenerJob } from '../queue/listenerQueue';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router';
-import { isJobActive, processedCount, type Job, type WorkflowStepSummary, type WorkflowSummary } from '../../api/types';
+import { isJobActive, isJobInterrupted, processedCount, type Job, type WorkflowStepSummary, type WorkflowSummary } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { WorkflowCancelActions } from '../jobs/CancelActions';
 import { JobFailureAlert } from '../jobs/FileDiagnostics';
 import { JobRecoveryNotice } from '../jobs/JobRecoveryNotice';
 import { JobStream } from '../jobs/JobStreams';
-import { jobScopeLabel } from '../jobs/labels';
+import { jobScopeLabel, runStatusLabel } from '../jobs/labels';
 import { useJobStats } from '../jobs/queries';
-import { StatusBadge } from '../jobs/StatusBadge';
+import { RunStatusBadges } from '../jobs/StatusBadge';
 import { RunBackLink } from '../listeners/ListenerPage';
 import { currentWorkflowStep, workflowStepLabel, workflowStepNotRun } from '../jobs/workflow';
 import { JobStateLine } from '../queue/JobStateLine';
@@ -27,13 +27,13 @@ function StepStatus({ run, step }: { run: Job; step: WorkflowStepSummary }) {
   const { t } = useTranslation();
   return workflowStepNotRun(run, step)
     ? <Badge variant="light" color="gray" size="sm">{t('workflow.notRun')}</Badge>
-    : <StatusBadge status={step.job.status} />;
+    : <RunStatusBadges run={step.job} compact />;
 }
 
 function StepMetrics({ run, step }: { run: Job; step: WorkflowStepSummary }) {
   const { t } = useTranslation();
   const format = useFormatters();
-  const started = !workflowStepNotRun(run, step) && step.job.status !== 'queued';
+  const started = !workflowStepNotRun(run, step) && step.job.state !== 'queued';
   const stats = useJobStats(step.job, started).data;
   if (!started) return null;
   return (
@@ -63,9 +63,7 @@ export function WorkflowView({ job, summary, renderResults }: { job: Job; summar
   const selected = pinned ?? defaultStep;
   const following = t('workflow.followCurrent');
   const stepLabel = workflowStepLabel(t, selected);
-  const progressJob = current?.job.status === 'running' && current.job.progress && job.progress?.phase !== 'cancelling'
-    ? current.job
-    : job;
+  const multipleSteps = steps.length > 1;
 
   useEffect(() => {
     if (request?.mode === 'job' && request.jobId !== selected.job.id) close();
@@ -89,7 +87,7 @@ export function WorkflowView({ job, summary, renderResults }: { job: Job; summar
           <RunBackLink job={job} />
           <h2 className={page.title}>{isListenerJob(job)
             ? `${t('listenerDetail.batch')} · ${job.origin?.plan_name}` : t('jobKind.workflow')}</h2>
-          <StatusBadge status={job.status} />
+          <RunStatusBadges run={job} />
           <TriggerChip job={job} />
           <span className={page.meta}>
             {job.selected_count != null ? jobScopeLabel(t, job) : <QueuePath path={job.directory} directory />} · {format.dateTime(job.created_at)}
@@ -102,19 +100,19 @@ export function WorkflowView({ job, summary, renderResults }: { job: Job; summar
       </div>
       <div className={classes.overview}>
         <Group gap="xs">
-          {active && current ? (
+          {multipleSteps && active && current ? (
             <Text ff="monospace" size="sm" fw={600}>{t('runProgress.step', {
               ordinal: current.ordinal, total: steps.length, kind: t(`jobKind.${current.job.kind}`),
             })}</Text>
           ) : null}
           <Text ff="monospace" size="sm" c="dimmed">{t('workflow.involvedFiles', { count: summary.involved_files })}</Text>
         </Group>
-        {active ? <JobStateLine job={progressJob} /> : null}
-        {selected !== current || selected.job.status !== 'interrupted' ? <JobRecoveryNotice job={job} /> : null}
+        <JobStateLine job={job} />
+        {selected !== current || !isJobInterrupted(selected.job) ? <JobRecoveryNotice job={job} /> : null}
         {job.failure || job.reason ? <JobFailureAlert job={job} /> : null}
         <JobQueueDetails jobId={job.id} />
 
-        <nav aria-label={t('workflow.steps')} className={classes.desktop}>
+        {multipleSteps ? <nav aria-label={t('workflow.steps')} className={classes.desktop}>
           {pinned ? (
             <Link className={classes.follow} to={{ search: stepSearch(undefined).toString() }} preventScrollReset>
               {following}
@@ -139,8 +137,8 @@ export function WorkflowView({ job, summary, renderResults }: { job: Job; summar
               </li>
             ))}
           </ol>
-        </nav>
-        <div className={classes.mobile}>
+        </nav> : null}
+        {multipleSteps ? <div className={classes.mobile}>
           <NativeSelect
             label={t('workflow.steps')}
             value={pinned?.ordinal.toString() ?? ''}
@@ -152,11 +150,11 @@ export function WorkflowView({ job, summary, renderResults }: { job: Job; summar
               { value: '', label: following },
               ...steps.map((step) => ({
                 value: String(step.ordinal),
-                label: `${workflowStepLabel(t, step)} · ${t(workflowStepNotRun(job, step) ? 'workflow.notRun' : `jobStatus.${step.job.status}`)}`,
+                label: `${workflowStepLabel(t, step)} · ${workflowStepNotRun(job, step) ? t('workflow.notRun') : runStatusLabel(t, step.job)}`,
               })),
             ]}
           />
-        </div>
+        </div> : null}
       </div>
 
       <section className={classes.results} aria-label={t('workflow.stepResults')}>
@@ -175,6 +173,7 @@ export function WorkflowView({ job, summary, renderResults }: { job: Job; summar
             {t('workflow.stepDetails')}
           </Button>
         </Group>
+        {(active && selected === current) || workflowStepNotRun(job, selected) ? null : <JobStateLine job={selected.job} />}
         <JobRecoveryNotice job={selected.job} />
         <JobFailureAlert job={selected.job} />
         {workflowStepNotRun(job, selected) ? (

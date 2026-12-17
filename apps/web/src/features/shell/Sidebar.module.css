@@ -242,17 +242,6 @@
   font-weight: 500;
 }
 
-.queueStatus {
-  flex: none;
-  margin-inline-start: auto;
-  max-width: 60%;
-  color: var(--md-ink-muted);
-  font-size: var(--mantine-font-size-xs);
-  font-weight: 400;
-  overflow-wrap: anywhere;
-  text-align: end;
-}
-
 .queueMeta {
   display: flex;
   flex-wrap: wrap;
@@ -261,30 +250,6 @@
   color: var(--md-ink-muted);
   font-size: var(--mantine-font-size-xs);
   min-width: 0;
-}
-
-.dot {
-  flex: none;
-  width: 0.5rem;
-  height: 0.5rem;
-  border-radius: 50%;
-  background: var(--md-ink-muted);
-}
-
-.dot[data-status='running'] {
-  background: var(--mantine-color-blue-6);
-}
-
-.dot[data-status='completed'] {
-  background: var(--mantine-color-green-6);
-}
-
-.dot[data-status='failed'] {
-  background: var(--mantine-color-red-6);
-}
-
-.dot[data-status='interrupted'] {
-  background: var(--mantine-color-orange-6);
 }
 
 
@@ -305,7 +270,16 @@
 }
 
 .queueProgress {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
   padding: 2px var(--mantine-spacing-xs) 4px;
+}
+
+.stepLabel {
+  color: var(--md-ink-muted);
+  font-size: var(--mantine-font-size-xs);
+  overflow-wrap: anywhere;
 }
 
 .rowCancel {

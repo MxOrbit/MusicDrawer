@@ -9,7 +9,7 @@ use tokio::task::spawn_blocking;
 use super::{Application, Assignment, Input, MusicRun, State, Validation, wait};
 use crate::{
     application::{album_planning::normalized, queue},
-    domain::jobs::{Job, JobPhase},
+    domain::jobs::Job,
     infrastructure::discovery::{ScanPath, ScanRoot},
 };
 
@@ -201,9 +201,6 @@ async fn wait_for_path(
     target: &str,
     album: bool,
 ) -> Result<()> {
-    let _checking = app
-        .telemetry
-        .archive_phase(&job.id, JobPhase::CheckingConflicts);
     let cycle = {
         let mut state = shared.lock().unwrap();
         let Some(blocker) = state.blocker(job, original, target, album) else {

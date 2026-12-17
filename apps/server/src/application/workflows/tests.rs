@@ -6,7 +6,8 @@ mod fixture {
 
 use crate::application::queued;
 use crate::domain::jobs::{
-    CancelPreview, Job, JobKind, JobRecovery, JobStatus, JobTrigger, WorkflowStep,
+    CancelPreview, Job, JobKind, JobRecovery, JobStatus, JobTrigger, RunResult, RunState,
+    WorkflowStep,
 };
 use anyhow::{Result, ensure};
 use axum::http::{Method, StatusCode};
@@ -31,12 +32,9 @@ impl Fixture {
 }
 
 fn step(key: &str, kind: &str, directory: &str, options: Value) -> Result<WorkflowStep> {
-    let job = serde_json::from_value(json!({
-        "id": uuid::Uuid::new_v4().to_string(), "kind": kind, "directory": directory,
-        "archive_music": options, "trigger": "manual", "can_resume": false, "revision": 0,
-        "created_at": jiff::Timestamp::now().as_millisecond(), "status": "queued",
-        "updated": 0, "unchanged": 0, "skipped": 0, "failed": 0, "missing_tags": 0,
-    }))?;
+    let kind = serde_json::from_value(json!(kind))?;
+    let mut job = queued(kind, directory.into())?;
+    job.archive_music = serde_json::from_value(options)?;
     Ok(WorkflowStep {
         key: key.into(),
         job,
@@ -86,10 +84,10 @@ async fn workflow_completion_reuses_the_committed_scan_after_a_dispatch_rollback
         "the scan receipt commits while its dispatch completion rolls back",
         || async {
             let current = summary(&f, &run).await?;
-            if current.steps[0].job.status != JobStatus::Completed {
+            if current.steps[0].job.run_status.result != Some(RunResult::Succeeded) {
                 return Ok(None);
             }
-            assert_eq!(current.steps[1].job.status, JobStatus::Queued);
+            assert_eq!(current.steps[1].job.run_status.state, RunState::Queued);
             let state: String = sqlx::query_scalar("SELECT state FROM task_work WHERE job_id = $1")
                 .bind(&first_id)
                 .fetch_one(&f.sql)
@@ -99,7 +97,7 @@ async fn workflow_completion_reuses_the_committed_scan_after_a_dispatch_rollback
         },
     )
     .await?;
-    assert_eq!(f.status(&run).await?.status, JobStatus::Running);
+    assert_eq!(f.status(&run).await?.run_status.state, RunState::Queued);
     // This file would be counted if the scan executed again after its receipt.
     f.wav("Inbox/too-late.wav", TITLE, None, None)?;
     sqlx::query("DROP TRIGGER reject_inbox_result")
@@ -109,7 +107,10 @@ async fn workflow_completion_reuses_the_committed_scan_after_a_dispatch_rollback
     let current = summary(&f, &run).await?;
     assert_eq!(current.steps[0].job.processed(), 1);
     assert_eq!(current.steps[0].attempts.len(), 1);
-    assert_eq!(current.steps[1].job.status, JobStatus::Completed);
+    assert_eq!(
+        current.steps[1].job.run_status.result,
+        Some(RunResult::Succeeded)
+    );
     assert_eq!(current.steps[1].attempts.len(), 1);
     Ok(())
 }
@@ -142,18 +143,25 @@ async fn freezes_and_releases_workflow_reservations_and_deduplicates_actual_step
     // Keep Later locked so both readers must finish before the run can end.
     let progress = eventually("the workflow reaches the locked final scan", || async {
         let current = summary(&f, &run).await?;
-        Ok((current.steps[3].job.status == JobStatus::Running).then_some(current))
+        Ok(matches!(
+            current.steps[3].job.run_status.state,
+            RunState::Running | RunState::Waiting
+        )
+        .then_some(current))
     })
     .await?;
     assert!(
         progress.steps[..3]
             .iter()
-            .all(|step| step.job.status == JobStatus::Completed)
+            .all(|step| step.job.run_status.result == Some(RunResult::Succeeded))
     );
     assert!(f.root.join("Archive/first.wav").is_file());
     assert!(!f.root.join("Inbox/first.wav").exists());
     assert_eq!(progress.involved_files, 1);
-    assert_eq!(f.status(&run).await?.status, JobStatus::Running);
+    eventually("the held final step parks the workflow", || async {
+        Ok((f.status(&run).await?.run_status.state == RunState::Waiting).then_some(()))
+    })
+    .await?;
     let history: Vec<Job> = f.get("/api/jobs?limit=100").await?;
     assert!(
         history
@@ -216,10 +224,13 @@ async fn confirmed_run_cancel_preserves_completed_steps_and_restarts_only_the_in
     assert_eq!(cancelled.recovery, Some(JobRecovery::Restart));
     assert!(cancelled.can_resume);
     let stopped = summary(&f, &run).await?;
-    assert_eq!(stopped.steps[0].job.status, JobStatus::Completed);
+    assert_eq!(
+        stopped.steps[0].job.run_status.result,
+        Some(RunResult::Succeeded)
+    );
     assert!(stopped.steps[1].cancelled_with_run);
-    assert_eq!(stopped.steps[1].job.status, JobStatus::Cancelled);
-    assert_eq!(stopped.steps[2].job.status, JobStatus::Queued);
+    assert_eq!(stopped.steps[1].job.run_status.state, RunState::Cancelled);
+    assert_eq!(stopped.steps[2].job.run_status.state, RunState::Queued);
     assert!(stopped.steps[2].attempts.is_empty());
     let _: Job = f
         .request(
@@ -231,10 +242,9 @@ async fn confirmed_run_cancel_preserves_completed_steps_and_restarts_only_the_in
         .await?;
     eventually("the stopped step begins a second attempt", || async {
         let state = summary(&f, &run).await?;
-        Ok(
-            (state.steps[1].job.status == JobStatus::Running && state.steps[1].attempts.len() == 2)
-                .then_some(()),
-        )
+        Ok((state.steps[1].job.run_status.state == RunState::Running
+            && state.steps[1].attempts.len() == 2)
+            .then_some(()))
     })
     .await?;
     let _: Value = f
@@ -254,7 +264,7 @@ async fn confirmed_run_cancel_preserves_completed_steps_and_restarts_only_the_in
         continued
             .steps
             .iter()
-            .all(|step| step.job.status == JobStatus::Completed)
+            .all(|step| step.job.run_status.result == Some(RunResult::Succeeded))
     );
     Ok(())
 }
@@ -294,7 +304,7 @@ async fn later_selected_step_follows_the_verified_move_and_leaves_a_same_path_re
         "initial archive publishes the original stable file",
         || async {
             let state = summary(&f, &run).await?;
-            Ok((state.steps[0].job.status == JobStatus::Completed).then_some(()))
+            Ok((state.steps[0].job.run_status.result == Some(RunResult::Succeeded)).then_some(()))
         },
     )
     .await?;
@@ -340,7 +350,8 @@ async fn a_stale_step_preview_does_not_cancel_the_new_step_and_step_cancel_keeps
             eventually("the requested scan is in flight", || async {
                 let state = summary(f, run).await?;
                 let current = &state.steps[index];
-                if current.job.status != JobStatus::Running || current.attempts.is_empty() {
+                if current.job.run_status.state != RunState::Running || current.attempts.is_empty()
+                {
                     return Ok(None);
                 }
                 Ok(Some(f.get::<CancelPreview>(preview).await?))
@@ -366,10 +377,16 @@ async fn a_stale_step_preview_does_not_cancel_the_new_step_and_step_cancel_keeps
     .await?;
     f.finished(&run, JobStatus::PartiallyCompleted).await?;
     let state = summary(&f, &run).await?;
-    assert_eq!(state.steps[0].job.status, JobStatus::Completed);
-    assert_eq!(state.steps[1].job.status, JobStatus::Cancelled);
+    assert_eq!(
+        state.steps[0].job.run_status.result,
+        Some(RunResult::Succeeded)
+    );
+    assert_eq!(state.steps[1].job.run_status.state, RunState::Cancelled);
     assert!(!state.steps[1].cancelled_with_run);
-    assert_eq!(state.steps[2].job.status, JobStatus::Completed);
+    assert_eq!(
+        state.steps[2].job.run_status.result,
+        Some(RunResult::Succeeded)
+    );
     Ok(())
 }
 
@@ -427,17 +444,17 @@ async fn file_failures_survive_step_cancellation_but_run_cancellation_takes_prio
         fixture.finished(&run, expected).await?;
         let state = summary(&fixture, &run).await?;
         let first = &state.steps[0];
-        assert_eq!(first.job.status, JobStatus::Cancelled);
+        assert_eq!(first.job.run_status.state, RunState::Cancelled);
         assert_eq!(first.job.failed, 1);
         assert_eq!(first.cancelled_with_run, scope == "run");
         assert_eq!(first.job.recovery, Some(JobRecovery::Restart));
         assert!(first.job.can_resume);
         let second = &state.steps[1];
         if scope == "run" {
-            assert_eq!(second.job.status, JobStatus::Queued);
+            assert_eq!(second.job.run_status.state, RunState::Queued);
             assert!(second.attempts.is_empty());
         } else {
-            assert_eq!(second.job.status, JobStatus::Completed);
+            assert_eq!(second.job.run_status.result, Some(RunResult::Succeeded));
             assert_eq!(second.job.failed, 0);
             assert_eq!(second.job.updated + second.job.unchanged > 0, with_success);
         }
@@ -463,7 +480,7 @@ async fn cancelling_a_step_keeps_its_scope_until_an_applied_move_is_recorded() -
         .await?;
     f.wait_blockers(&reader, &[&run]).await?;
     let state = summary(&f, &run).await?;
-    assert_eq!(state.steps[1].job.status, JobStatus::Queued);
+    assert_eq!(state.steps[1].job.run_status.state, RunState::Queued);
     sqlx::query("DROP TRIGGER hold_move_receipt")
         .execute(&f.sql)
         .await?;
@@ -559,8 +576,13 @@ fn unreadable_published_receipt_after_restart_keeps_the_step_interrupted_and_its
                 .is_some_and(|reason| reason.message.contains("Inbox/raw.wav"))
         );
         let state = summary(&f, &run).await?;
-        assert_eq!(state.steps[0].job.status, JobStatus::Interrupted);
-        assert_eq!(state.steps[1].job.status, JobStatus::Queued);
+        assert_eq!(state.steps[0].job.run_status.state, RunState::Finished);
+        assert_eq!(
+            state.steps[0].job.run_status.result,
+            Some(RunResult::Failed)
+        );
+        assert!(state.steps[0].job.run_status.reminders.needs_review > 0);
+        assert_eq!(state.steps[1].job.run_status.state, RunState::Queued);
         assert!(state.steps[1].attempts.is_empty());
         let reader = f
             .submit(json!({"kind":"scan","directory":"Destination"}))

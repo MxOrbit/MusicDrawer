@@ -38,3 +38,19 @@
 }
 
 
+.retryScope {
+  font-size: var(--mantine-font-size-sm);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.retryScope summary {
+  cursor: pointer;
+  padding-block: var(--mantine-spacing-xs);
+}
+
+.retryScope ol {
+  margin: 0 0 var(--mantine-spacing-xs);
+  padding-inline-start: 2.75rem;
+}
+

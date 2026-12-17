@@ -8,7 +8,7 @@ use unicode_normalization::UnicodeNormalization;
 use utoipa::ToSchema;
 
 use super::{
-    jobs::{Job, JobKind, JobProgress, JobStatus},
+    jobs::{Job, JobKind, JobStatus, RunStatus, StageProgress},
     music_unit::{language_base, stem},
     organization::{MusicArchiveOptions, album_root_for},
     sources::FileScope,
@@ -32,9 +32,12 @@ pub(crate) struct QueueNode {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub listener_directory: Option<String>,
     pub kind: JobKind,
+    #[serde(flatten)]
+    pub run_status: RunStatus,
+    #[serde(skip)]
+    #[schema(ignore)]
     pub status: JobStatus,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub progress: Option<JobProgress>,
+    pub stages: Vec<StageProgress>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub step: Option<QueueStep>,
     /// Job whose adapter owns the workflow's current progress and waits.

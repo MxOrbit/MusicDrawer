@@ -17,7 +17,7 @@ export function LibraryDeletionResults({ job }: { job: Job }) {
   const client = useQueryClient();
   const [page, setPage] = useState(1);
   const active = isJobActive(job);
-  const marker = `${job.status}/${job.revision}`;
+  const marker = `${job.state}/${job.result}/${job.revision}`;
   const seen = useRef(marker);
   const items = useQuery({
     queryKey: [...jobKeys.allItems(job.id), 'library-deletion', page],

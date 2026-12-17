@@ -3,8 +3,13 @@ import { IconFolder, IconPlus } from '@tabler/icons-react';
 import { useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router';
 import { useTranslation } from 'react-i18next';
-import type { AutomationPlan, Job, ListenerView, PlanTrigger, Schedule, Source, SourceView } from '../../api/types';
+import { isJobActive, type AutomationPlan, type Job, type ListenerView, type PlanTrigger, type Schedule, type Source, type SourceView } from '../../api/types';
+import { RunWaitNotice } from '../jobs/JobRunStatus';
+import { runStatusLabel } from '../jobs/labels';
+import { RunProgress } from '../jobs/RunProgress';
+import { RunStatusBadges } from '../jobs/StatusBadge';
 import { useListeners } from '../listeners/useListeners';
+import { JobStateLine } from '../queue/JobStateLine';
 import { AffectedRunsNotice, type AutomationNotice } from './AffectedRunsNotice';
 import { FileTriggerSummary } from './FileTriggerSummary';
 import { FolderScope } from './FolderScope';
@@ -200,9 +205,12 @@ function DirectoryListener({ listener, headingId }: { listener: ListenerView; he
         </Anchor>
       </Group>
       {issue ? <Text size="sm"><bdi>{incident.message}</bdi></Text> : null}
-      {batch ? <Anchor component={Link} to={`/jobs/${encodeURIComponent(batch.job.id)}`} size="sm" w="fit-content" aria-describedby={headingId}>
-        {t(current ? 'sources.listener.currentBatch' : 'sources.listener.latestBatch', { status: t(`jobStatus.${batch.job.status}`) })}
-      </Anchor> : null}
+      {batch ? <>
+        <Anchor component={Link} to={`/jobs/${encodeURIComponent(batch.job.id)}`} size="sm" w="fit-content" aria-describedby={headingId}>
+          {t(current ? 'sources.listener.currentBatch' : 'sources.listener.latestBatch', { status: runStatusLabel(t, batch.job) })}
+        </Anchor>
+        <JobStateLine job={batch.job} compact />
+      </> : null}
     </Stack>
   );
 }
@@ -248,9 +256,18 @@ function PlanSummary({ source, plan }: { source: SourceView; plan: AutomationPla
               reason={pauseReason(source.config.enabled, plan.enabled, trigger.enabled)} />)}
           </ul>
         ) : <Text size="xs" c="var(--md-ink-muted)">{t('plans.noTriggers')}</Text>}
-        {latest ? <Anchor component={Link} to={`/jobs/${encodeURIComponent(latest.job_id)}`} size="sm" w="fit-content" aria-describedby={headingId}>
-          {t('plans.latest', { status: t(`jobStatus.${latest.status}`) })}
-        </Anchor> : <Text size="xs" c="var(--md-ink-muted)">{t('plans.noRuns')}</Text>}
+        {latest ? (
+          <Stack gap={4}>
+            <Group gap="xs">
+              <Anchor component={Link} to={`/jobs/${encodeURIComponent(latest.job_id)}`} size="sm" aria-describedby={headingId}>
+                {t('plans.latest')}
+              </Anchor>
+              <RunStatusBadges run={latest} compact />
+            </Group>
+            {isJobActive(latest) ? <RunProgress stages={latest.stages} compact /> : null}
+            <RunWaitNotice run={latest} compact />
+          </Stack>
+        ) : <Text size="xs" c="var(--md-ink-muted)">{t('plans.noRuns')}</Text>}
       </Stack>
     </li>
   );

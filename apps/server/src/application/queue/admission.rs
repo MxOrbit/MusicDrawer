@@ -32,11 +32,7 @@ impl Application {
             };
             let status = node.active_step_status.unwrap_or(node.status);
             let kind = node.step.as_ref().map_or(node.kind, |step| step.kind);
-            if !node.cleanup_operation {
-                node.progress = self
-                    .job_progress(id, status)
-                    .map(|progress| progress.with_item_count(kind, node.processed));
-            }
+            node.stages = self.stages(id, kind, status, node.processed, None).await?;
             if status != JobStatus::Running {
                 continue;
             }
@@ -71,6 +67,14 @@ impl Application {
                     count,
                     paths: Vec::new(),
                 });
+            }
+        }
+        for node in &mut nodes {
+            if let Some(status) = self
+                .projected_run_status(&node.id, node.active_step_id.as_deref(), &node.stages)
+                .await?
+            {
+                node.run_status = status;
             }
         }
         Ok(nodes)
@@ -129,8 +133,9 @@ fn plan(entries: Vec<AdmissionEntry>) -> Vec<QueueNode> {
             listener_source_id: listener.map(|origin| origin.source_id.clone()),
             listener_directory: listener.map(|_| job.directory),
             kind: job.kind,
+            run_status: job.status.into(),
             status: job.status,
-            progress: None,
+            stages: Vec::new(),
             step,
             active_step_id,
             active_step_status,
@@ -383,7 +388,7 @@ mod tests {
         let node = &nodes[0];
         assert_eq!(node.id, run.id);
         assert_eq!(node.active_step_id.as_ref(), Some(&child.id));
-        let progress = node.progress.unwrap();
+        let progress = &node.stages[0];
         assert_eq!(
             (progress.phase, progress.completed, progress.total),
             (JobPhase::Enumerating, Some(16), None)

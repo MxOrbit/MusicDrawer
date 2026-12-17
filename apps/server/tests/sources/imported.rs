@@ -1,5 +1,6 @@
 use super::*;
 use musicdrawer::domain::jobs::JobRecovery;
+use musicdrawer::domain::jobs::RunResult;
 use rustix::fs::{FlockOperation, flock};
 
 fn imported_config() -> Value {
@@ -63,7 +64,7 @@ async fn imported_plan_freezes_file_identity_across_path_replacements() -> Resul
     flock(&locked, FlockOperation::Unlock)?;
 
     let imported = finish(&app, id).await?;
-    assert_eq!(imported.status, JobStatus::Completed);
+    assert_eq!(imported.run_status.result, Some(RunResult::Succeeded));
     assert_eq!((imported.unchanged, imported.skipped), (1, 1));
     let rows = items(&app, &imported).await?;
     assert_eq!(rows.len(), 2);

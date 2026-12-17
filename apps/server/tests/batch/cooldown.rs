@@ -5,6 +5,7 @@ use std::sync::{
 
 use axum::{Json, http::header, response::IntoResponse, routing::get};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use musicdrawer::domain::jobs::{RunResult, RunState};
 use musicdrawer::{
     domain::stats::{JobStatistics, Provider},
     infrastructure::audio,
@@ -108,7 +109,7 @@ async fn cooldown_does_not_block_discovery_or_selection_pages() -> Result<()> {
         });
         if explicit {
             let seed = submit(&app, "scan").await?;
-            assert_eq!(seed.status, JobStatus::Completed);
+            assert_eq!(seed.run_status.result, Some(RunResult::Succeeded));
             let ids = library_ids(&app, json!({"directory":"Inbox"})).await?;
             assert_eq!(ids.len(), inputs.len());
             body["selection"] = json!({"mode":"files","ids":ids});
@@ -155,7 +156,7 @@ async fn cooldown_does_not_block_discovery_or_selection_pages() -> Result<()> {
         .await?;
         assert_eq!(code, StatusCode::ACCEPTED);
         let after = timeout(Duration::from_secs(5), finish(&app, &job.id)).await??;
-        assert_eq!(after.status, JobStatus::Cancelled);
+        assert_eq!(after.run_status.state, RunState::Cancelled);
         assert_eq!(fs::read(root.join(&inputs[0]))?, original);
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
         assert_eq!(fallback.load(Ordering::SeqCst), 0);

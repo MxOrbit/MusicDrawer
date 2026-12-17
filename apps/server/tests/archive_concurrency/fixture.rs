@@ -20,6 +20,7 @@ use lofty::{
     prelude::{Accessor, TagExt},
     tag::{ItemKey, Tag, TagType},
 };
+use musicdrawer::domain::jobs::RunStatus;
 use musicdrawer::{
     application::Application,
     domain::{
@@ -164,10 +165,15 @@ impl Fixture {
     pub async fn finish(&self, id: &str, expected: JobStatus) -> Result<Job> {
         let job = eventually("terminal job status", || async {
             let job = self.job(id).await?;
-            Ok(job.status.is_terminal().then_some(job))
+            Ok(job.run_status.state.is_terminal().then_some(job))
         })
         .await?;
-        ensure!(job.status == expected, "expected {expected:?}: {job:?}");
+        let expected_run = RunStatus::from(expected);
+        ensure!(
+            (job.run_status.state, job.run_status.result)
+                == (expected_run.state, expected_run.result),
+            "expected {expected:?}: {job:?}"
+        );
         Ok(job)
     }
 }

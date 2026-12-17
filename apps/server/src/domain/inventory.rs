@@ -36,12 +36,16 @@ pub enum JobOutcome {
     Unreadable,
     Skipped,
     Failed,
+    /// An archive decision withheld because other inputs failed.
+    Blocked,
+    /// The stored failure needs manual review. It still contributes once to the job's failures.
+    NeedsReview,
     NoData,
     MissingTags,
 }
 
 impl JobOutcome {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::Discovered,
         Self::Updated,
         Self::Moved,
@@ -51,6 +55,8 @@ impl JobOutcome {
         Self::Unreadable,
         Self::Skipped,
         Self::Failed,
+        Self::Blocked,
+        Self::NeedsReview,
         Self::NoData,
         Self::MissingTags,
     ];
@@ -66,6 +72,8 @@ impl JobOutcome {
             Self::Unreadable => "unreadable",
             Self::Skipped => "skipped",
             Self::Failed => "failed",
+            Self::Blocked => "blocked",
+            Self::NeedsReview => "needs_review",
             Self::NoData => "no_data",
             Self::MissingTags => "missing_tags",
         }
@@ -158,6 +166,23 @@ pub struct SelectionReview {
     pub hidden_ids: Vec<String>,
     pub unavailable_ids: Vec<String>,
 }
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum RetrySelectionError {
+    JobNotFound,
+    SelectionChanged,
+}
+
+impl std::fmt::Display for RetrySelectionError {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(match self {
+            Self::JobNotFound => "retry source job not found in this music root",
+            Self::SelectionChanged => "selected files are no longer eligible to retry together",
+        })
+    }
+}
+
+impl std::error::Error for RetrySelectionError {}
 
 /// A CAS guard captured before beginning an observation or a mutation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

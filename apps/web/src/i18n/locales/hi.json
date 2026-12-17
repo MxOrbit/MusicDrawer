@@ -400,7 +400,10 @@
     "partially_failed": "आंशिक रूप से नाकाम",
     "failed": "नाकाम",
     "cancelled": "रद्द किया गया",
-    "interrupted": "बाधित"
+    "interrupted": "बाधित",
+    "waiting": "प्रतीक्षा में",
+    "recovering": "बहाल हो रहा है",
+    "finished": "समाप्त"
   },
   "itemStatus": {
     "updated": "अपडेट हुई",
@@ -771,7 +774,7 @@
     "name": "योजना का नाम",
     "nameRequired": "1 से 128 अक्षरों वाला ऐसा योजना नाम दर्ज करें जिसमें नियंत्रण अक्षर न हों।",
     "enabled": "योजना चालू करें",
-    "latest": "नवीनतम रन · {{status}}",
+    "latest": "नवीनतम रन",
     "noRuns": "अभी कोई रन नहीं",
     "missingReference": "संदर्भित फ़ोल्डर, योजना या चरण अब उपलब्ध नहीं है।",
     "steps": "चरण",
@@ -927,7 +930,12 @@
     "jobStarted": "«{{kind}}» कार्य शुरू हुआ",
     "viewJob": "देखें",
     "more": "और",
-    "loadingMatching": "मेल खाती फ़ाइलें खोजी जा रही हैं…"
+    "loadingMatching": "मेल खाती फ़ाइलें खोजी जा रही हैं…",
+    "retryChanged": "फिर कोशिश का दायरा बदल गया। चुनी गई फ़ाइलों की समीक्षा करके फिर कोशिश करें।",
+    "retryInvalid": "नाकाम फ़ाइलें चुनें और किसी भी रुकी हुई फ़ाइल के लिए उसे रोकने वाली नाकाम फ़ाइलें भी शामिल करें।",
+    "retryFailed": "चुनी गई फ़ाइलों का सत्यापन नहीं हो सका।",
+    "retrySelected": "चुनी गई फ़ाइलों के लिए फिर कोशिश करें",
+    "validatingRetry": "चुनी गई फ़ाइलों की जाँच हो रही है…"
   },
   "tagging": {
     "matchMode": "मेल का तरीका",
@@ -1391,13 +1399,12 @@
       "finalizing": "समापन किया जा रहा है",
       "cancelling": "रद्द किया जा रहा है"
     },
-    "waiting": "प्रतीक्षा में",
-    "fraction": "{{completed}} / {{total}} · {{percent}}",
     "total_one": "{{count, number}} प्रोसेस करना है",
     "total_other": "{{count, number}} प्रोसेस करने हैं",
-    "count_one": "{{count, number}} मिला",
-    "count_other": "{{count, number}} मिले",
-    "step": "{{total, number}} में से चरण {{ordinal, number}} · {{kind}}"
+    "step": "{{total, number}} में से चरण {{ordinal, number}} · {{kind}}",
+    "confirmed": "पुष्ट: {{quantity}}",
+    "elapsed": "{{time}} सक्रिय",
+    "rate": "{{rate, number}} प्रति सेकंड"
   },
   "workflow": {
     "steps": "कार्यप्रवाह के चरण",
@@ -1444,7 +1451,9 @@
     "attemptReason": {
       "initial": "पहला प्रयास",
       "service_restarted": "सेवा फिर से शुरू हुई",
-      "user_continued": "उपयोगकर्ता द्वारा जारी"
+      "user_continued": "उपयोगकर्ता द्वारा जारी",
+      "task_retry": "स्वचालित पुनः प्रयास",
+      "task_resumed": "प्रतीक्षा के बाद फिर शुरू हुआ"
     }
   },
   "fileList": {
@@ -1497,7 +1506,11 @@
     "scopeWithHidden_one": "चुनी गई {{count, number}} फ़ाइल · मौजूदा फ़िल्टर से {{hidden, number}} छिपी",
     "scopeWithHidden_other": "चुनी गई {{count, number}} फ़ाइलें · मौजूदा फ़िल्टर से {{hidden, number}} छिपी",
     "skippedUnavailable_one": "{{count, number}} फ़ाइल अब उपलब्ध नहीं है और छोड़ दी जाएगी।",
-    "skippedUnavailable_other": "{{count, number}} फ़ाइलें अब उपलब्ध नहीं हैं और छोड़ दी जाएँगी।"
+    "skippedUnavailable_other": "{{count, number}} फ़ाइलें अब उपलब्ध नहीं हैं और छोड़ दी जाएँगी।",
+    "reviewRetryScope": "चुनी गई फ़ाइलों की समीक्षा करें",
+    "retryScopePrevious": "पिछली फ़ाइलें",
+    "retryScopePage": "{{total}} में से {{start}}–{{end}}",
+    "retryScopeNext": "अगली फ़ाइलें"
   },
   "actionTitle": {
     "scan": "फ़ाइलें स्कैन करें",
@@ -1514,7 +1527,10 @@
     "noneSelectedHint": "कोई परिणाम प्रकार चुना नहीं गया है, इसलिए कोई परिणाम नहीं दिख रहा।",
     "showAll": "सभी परिणाम दिखाएँ",
     "reset": "डिफ़ॉल्ट पर लौटें",
-    "wholeJob": "गिनती पूरे कार्य की है, मौजूदा खोज या टैग फ़िल्टर की नहीं।"
+    "wholeJob": "गिनती पूरे कार्य की है, मौजूदा खोज या टैग फ़िल्टर की नहीं।",
+    "blocked": "संबंधित फ़ाइलों के कारण रुका हुआ",
+    "needsReview": "मैन्युअल समीक्षा ज़रूरी",
+    "byIssue": "समस्या के अनुसार फ़िल्टर करें"
   },
   "observation": {
     "discovered": "नया",
@@ -1564,7 +1580,14 @@
     "contributedFields": "स्रोत से लिए गए फ़ील्ड: {{fields}}",
     "writtenFields": "लिखे गए फ़ील्ड: {{fields}}",
     "fieldFromProvider": "{{field}} ({{provider}})",
-    "usageUnavailable": "खोज की संख्या दर्ज नहीं हुई।"
+    "usageUnavailable": "खोज की संख्या दर्ज नहीं हुई।",
+    "export": "निदान जानकारी निर्यात करें",
+    "exporting": "निदान जानकारी तैयार हो रही है… {{formatted}} परिणाम",
+    "exportChanged": "निर्यात के दौरान परिणाम बदल गए। फिर कोशिश करें।",
+    "exportFailed": "निदान जानकारी निर्यात नहीं की जा सकी। फिर कोशिश करें।",
+    "conflictingPaths": "टकराने वाले पथ",
+    "blockedBy": "रुकावट पैदा करने वाले परिणाम",
+    "runAttempts": "कार्य चलाने के प्रयास"
   },
   "history": {
     "heading": "कार्य इतिहास",
@@ -1579,7 +1602,9 @@
     "allTriggers": "सभी स्रोत",
     "active": "सक्रिय",
     "finished": "समाप्त",
-    "empty": "कोई कार्य मेल नहीं खाता।"
+    "empty": "कोई कार्य मेल नहीं खाता।",
+    "result": "परिणाम",
+    "allResults": "सभी परिणाम"
   },
   "album": {
     "back": "लाइब्रेरी पर वापस जाएँ",
@@ -1681,5 +1706,34 @@
     "seek": "प्लेबैक स्थिति",
     "show": "दिखाएँ",
     "close": "प्लेबैक रोकें"
+  },
+  "jobResult": {
+    "succeeded": "सभी सफल",
+    "failed": "सभी नाकाम"
+  },
+  "jobReminders": {
+    "needsReview": "मैन्युअल समीक्षा ज़रूरी: {{count, number}}",
+    "relatedIncomplete": "संबंधित फ़ाइलों के कारण रुकावट: {{count, number}}"
+  },
+  "runRetry": {
+    "attempt": "प्रयास {{attempt, number}} / {{max, number}}",
+    "nextAt": "अगला प्रयास {{time}}",
+    "reason": {
+      "file_io": "फ़ाइल की अस्थायी त्रुटि",
+      "database_connection": "डेटाबेस कनेक्शन",
+      "database_deadlock": "डेटाबेस लेन-देन में टकराव",
+      "network": "नेटवर्क त्रुटि",
+      "upstream": "स्रोत सेवा की त्रुटि",
+      "unknown": "अवर्गीकृत त्रुटि",
+      "file_changed": "फ़ाइल बदल गई"
+    }
+  },
+  "runWait": {
+    "reason": {
+      "contention": "संसाधन उपयोग में है",
+      "unavailable": "संसाधन उपलब्ध नहीं है",
+      "rate_limited": "अनुरोध दर सीमित है"
+    },
+    "nextAt": "अगली जाँच {{time}}"
   }
 }

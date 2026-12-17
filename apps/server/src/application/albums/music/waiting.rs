@@ -223,7 +223,6 @@ impl Application {
             options,
             BTreeMap::new(),
             BTreeMap::new(),
-            &self.telemetry,
         );
         let groups = preview.selection_groups(job, &ordered);
         let partitions = preview.publication_partitions(job, &groups);

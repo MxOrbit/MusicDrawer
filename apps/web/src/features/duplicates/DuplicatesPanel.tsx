@@ -1,7 +1,7 @@
 import { Alert, Button, Checkbox, Group, Loader, SegmentedControl, Stack, Text, Title } from '@mantine/core';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { isJobActive, type Job } from '../../api/types';
+import { isJobActive, isJobInterrupted, type Job } from '../../api/types';
 import { useQueryParam } from '../../app/useQueryParam';
 import { AutomaticDecisionNotice } from '../organization/AutomaticDecisionNotice';
 import classes from './Duplicates.module.css';
@@ -16,7 +16,8 @@ export function DuplicatesPanel({ job, unavailableFingerprints }: { job: Job; un
   const timedOut = timeoutParam === 'true';
   const includesWeak = job.duplicates?.include_weak === true;
   const filter = includesWeak ? parseMatchFilter(filterParam) : 'all';
-  const finished = job.status === 'completed' || job.status === 'partially_failed';
+  const interrupted = isJobInterrupted(job);
+  const finished = !interrupted && (job.result === 'succeeded' || job.result === 'partially_failed');
   const groups = useDuplicateGroups(job.id, filter, timedOut, finished);
   const loaded = useMemo(() => {
     const all = (groups.data?.pages ?? []).flat();
@@ -64,7 +65,7 @@ export function DuplicatesPanel({ job, unavailableFingerprints }: { job: Job; un
 
       {!finished ? (
         <Text c="dimmed" size="sm" role="status">
-          {t(isJobActive(job) ? 'duplicates.scanRunning' : job.status === 'failed' ? 'duplicates.scanFailed' : 'duplicates.scanIncomplete')}
+          {t(isJobActive(job) ? 'duplicates.scanRunning' : job.result === 'failed' && !interrupted ? 'duplicates.scanFailed' : 'duplicates.scanIncomplete')}
         </Text>
       ) : groups.isPending ? (
         <Group justify="center" p="xl">

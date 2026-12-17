@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useMutationState, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { useApi } from '../../api/ApiProvider';
-import { isJobActive } from '../../api/types';
+import { isCleanupOperationActive } from '../../api/cleanup';
 import { jobKeys } from '../jobs/queries';
 
 const OPERATIONS_PAGE_SIZE = 20;
@@ -30,7 +30,7 @@ export function useCleanupOperations(jobId: string, enabled: boolean, queueActiv
       page.items.length > 0 && offset + page.items.length < page.total ? offset + page.items.length : undefined,
     enabled,
     retry: false,
-    refetchInterval: (query) => queueActive || query.state.data?.pages.some((page) => page.items.some(isJobActive))
+    refetchInterval: (query) => queueActive || query.state.data?.pages.some((page) => page.items.some(isCleanupOperationActive))
       ? CLEANUP_POLL_MS : 15_000,
   });
 

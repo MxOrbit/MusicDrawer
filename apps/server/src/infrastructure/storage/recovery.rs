@@ -240,6 +240,7 @@ macro_rules! reset_job_progress {
         }
         for statement in [
             "DELETE FROM job_items WHERE job_id = $1",
+            "DELETE FROM job_stage_progress WHERE job_id = $1",
             "DELETE FROM job_file_statistics WHERE job_id = $1",
             "DELETE FROM job_processed_albums WHERE job_id = $1",
             "DELETE FROM duplicate_groups WHERE job_id = $1 AND state = 'open'",

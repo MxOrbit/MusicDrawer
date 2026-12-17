@@ -56,7 +56,8 @@ function InspectorFrame({ request }: { request: InspectorRequest }) {
   const { title, subtitle } = useHeading(request);
   const [footer, setFooter] = useState<HTMLElement | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const focusForm = request.mode === 'action' && (request.kind === 'archive_music' || request.kind === 'cleanup_scan');
+  const focusForm = request.mode === 'action'
+    && (request.kind === 'archive_music' || request.kind === 'cleanup_scan' || request.target.kind === 'retry_items');
   const focusFile = request.mode === 'file' && request.focusOnOpen ? request.fileId : null;
 
   useEffect(() => {

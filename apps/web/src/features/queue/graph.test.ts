@@ -4,9 +4,9 @@ import { blockerRows, indexQueue } from './graph';
 
 describe('queue graph', () => {
   it('keeps wire order and traces shared predecessors without retaining removed nodes', () => {
-    const node = (id: string, blockers: string[], status: 'queued' | 'running' | 'cancelled' = 'queued') =>
-      makeQueueNode(makeJob({ id, status }), { blockers: blockers.map((id) => ({ id, path: 'Albums', blocking_path: '' })) });
-    const first = node('c', [], 'running');
+    const node = (id: string, blockers: string[], state: 'queued' | 'waiting' | 'cancelled' = 'queued') =>
+      makeQueueNode(makeJob({ id, state }), { blockers: blockers.map((id) => ({ id, path: 'Albums', blocking_path: '' })) });
+    const first = node('c', [], 'waiting');
     const cancelled = node('x', [], 'cancelled');
     const left = node('a', ['c', 'x']);
     const right = node('b', ['c']);

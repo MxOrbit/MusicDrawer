@@ -2,6 +2,35 @@ import { archiveSelectionReasons, musicArchive } from '../features/musicArchive/
 import { rules } from '../features/rules/en.ts';
 
 export const en = {
+  runWait: {
+    reason: {
+      contention: 'Resource in use',
+      unavailable: 'Resource unavailable',
+      rate_limited: 'Rate limited',
+    },
+    nextAt: 'Next check {{time}}',
+  },
+  runRetry: {
+    attempt: 'Attempt {{attempt, number}} of {{max, number}}',
+    nextAt: 'Next attempt {{time}}',
+    reason: {
+      file_io: 'Temporary file error',
+      database_connection: 'Database connection',
+      database_deadlock: 'Database transaction conflict',
+      network: 'Network error',
+      upstream: 'Source service error',
+      unknown: 'Unclassified error',
+      file_changed: 'File changed',
+    },
+  },
+  jobReminders: {
+    needsReview: '{{count, number}} need manual review',
+    relatedIncomplete: '{{count, number}} blocked by related files',
+  },
+  jobResult: {
+    succeeded: 'All succeeded',
+    failed: 'All failed',
+  },
   app: {
     name: 'MusicDrawer',
     skipToContent: 'Skip to content',
@@ -225,6 +254,9 @@ export const en = {
     failed: 'Failed',
     cancelled: 'Cancelled',
     interrupted: 'Interrupted',
+    waiting: 'Waiting',
+    recovering: 'Recovering',
+    finished: 'Finished',
   },
   itemStatus: {
     updated: 'Updated',
@@ -590,7 +622,7 @@ export const en = {
     name: 'Plan name',
     nameRequired: 'Enter a plan name from 1 to 128 characters without control characters.',
     enabled: 'Enable plan',
-    latest: 'Latest run · {{status}}',
+    latest: 'Latest run',
     noRuns: 'No runs yet',
     missingReference: 'The referenced folder, plan or step is no longer available.',
     steps: 'Steps',
@@ -747,6 +779,11 @@ export const en = {
     viewJob: 'View',
     more: 'More',
     loadingMatching: 'Finding matching files…',
+    retryChanged: 'The retry scope changed. Review the selected files and try again.',
+    retryInvalid: 'Select failed files and include the failed causes of any blocked files.',
+    retryFailed: 'Could not validate the selected files.',
+    retrySelected: 'Retry selected files',
+    validatingRetry: 'Checking the selected files…',
   },
   tagging: {
     matchMode: 'Match mode',
@@ -1211,13 +1248,12 @@ export const en = {
       finalizing: 'Finishing',
       cancelling: 'Cancelling',
     },
-    waiting: 'Waiting',
-    fraction: '{{completed}} / {{total}} · {{percent}}',
     total_one: '{{count, number}} to process',
     total_other: '{{count, number}} to process',
-    count_one: '{{count, number}} found',
-    count_other: '{{count, number}} found',
     step: 'Step {{ordinal, number}} of {{total, number}} · {{kind}}',
+    confirmed: '{{quantity}} confirmed',
+    elapsed: '{{time}} active',
+    rate: '{{rate, number}} per second',
   },
   workflow: {
     steps: 'Workflow steps',
@@ -1265,6 +1301,8 @@ export const en = {
       initial: 'Initial attempt',
       service_restarted: 'Service restarted',
       user_continued: 'Continued by user',
+      task_retry: 'Automatic retry',
+      task_resumed: 'Resumed after waiting',
     },
   },
   fileList: {
@@ -1318,6 +1356,10 @@ export const en = {
     scopeWithHidden_other: '{{count, number}} selected files · {{hidden, number}} hidden by current filters',
     skippedUnavailable_one: '{{count, number}} file is no longer available and will be skipped.',
     skippedUnavailable_other: '{{count, number}} files are no longer available and will be skipped.',
+    reviewRetryScope: 'Review selected files',
+    retryScopePrevious: 'Previous files',
+    retryScopePage: '{{start}}–{{end}} of {{total}}',
+    retryScopeNext: 'Next files',
   },
   actionTitle: {
     scan: 'Scan files',
@@ -1335,6 +1377,9 @@ export const en = {
     showAll: 'Show all results',
     reset: 'Reset to default',
     wholeJob: 'Counts cover the whole job, not the current search or tag filters.',
+    blocked: 'Blocked by related files',
+    needsReview: 'Needs manual review',
+    byIssue: 'Filter by issue',
   },
   observation: {
     discovered: 'New',
@@ -1385,6 +1430,13 @@ export const en = {
     writtenFields: 'Written fields: {{fields}}',
     fieldFromProvider: '{{field}} ({{provider}})',
     usageUnavailable: 'Lookup counts were not recorded.',
+    export: 'Export diagnostics',
+    exporting: 'Preparing diagnostics… {{formatted}} results',
+    exportChanged: 'The results changed during export. Try again.',
+    exportFailed: 'Could not export diagnostics. Try again.',
+    conflictingPaths: 'Conflicting paths',
+    blockedBy: 'Blocking results',
+    runAttempts: 'Run attempts',
   },
   history: {
     heading: 'Job history',
@@ -1400,6 +1452,8 @@ export const en = {
     active: 'Active',
     finished: 'Finished',
     empty: 'No jobs match.',
+    result: 'Result',
+    allResults: 'All results',
   },
   album: {
     back: 'Back to library',

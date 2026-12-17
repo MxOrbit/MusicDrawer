@@ -17,6 +17,7 @@ use lofty::{
     prelude::{Accessor, TagExt},
     tag::{ItemKey, Tag, TagType},
 };
+use musicdrawer::domain::jobs::RunResult;
 use musicdrawer::{
     domain::{
         inventory::FileRecord,
@@ -210,7 +211,7 @@ async fn album_confirm_removes_the_selected_physical_copy_and_updates_search() -
     assert_eq!(left.kind, JobKind::LibraryDelete);
     let terminal = until("library deletion to settle", || async {
         let snapshot = app.job(&left.id).await?;
-        Ok(snapshot.status.is_terminal().then_some(snapshot))
+        Ok(snapshot.run_status.state.is_terminal().then_some(snapshot))
     })
     .await?;
     assert_eq!(confirm(&app, &request).await?.id, left.id);
@@ -218,7 +219,11 @@ async fn album_confirm_removes_the_selected_physical_copy_and_updates_search() -
     let items: Value = app
         .get(&format!("/api/library/deletions/{}/items", left.id))
         .await?;
-    assert_eq!(terminal.status, JobStatus::Completed, "{items:#}");
+    assert_eq!(
+        terminal.run_status.result,
+        Some(RunResult::Succeeded),
+        "{items:#}"
+    );
     assert_eq!(paths(&items["items"]), paths(&review["items"]));
     assert!(
         items["items"]

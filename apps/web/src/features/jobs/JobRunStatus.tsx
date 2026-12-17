@@ -3,12 +3,11 @@ import type { TFunction } from 'i18next';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { components } from '../../api/schema';
-import type { Job } from '../../api/types';
-import { useFormatters } from '../../i18n/format';
+import type { Job, JobRun } from '../../api/types';
+import { useFormatters, type Formatters } from '../../i18n/format';
 import { OriginLabel } from '../sources/OriginLabel';
 import { catalogName } from '../tagging/catalogs';
-import { selectedTagFieldLabel } from './labels';
-import { RunProgress } from './RunProgress';
+import { reasonLabel, selectedTagFieldLabel } from './labels';
 import classes from './JobRunStatus.module.css';
 
 type JobStatistics = components['schemas']['JobStatistics'];
@@ -31,8 +30,35 @@ export function JobOriginText({ job, compact = false }: { job: Job; compact?: bo
     : <OriginLabel origin={job.origin} directory={job.directory} />;
 }
 
-export function JobProgress({ job, compact = false }: { job: Job; compact?: boolean }) {
-  return <RunProgress progress={job.progress} status={job.status} compact={compact} />;
+export function retryNoticeText(t: TFunction, format: Formatters, retry: NonNullable<JobRun['retry']>): string {
+  const parts = [
+    t('runRetry.attempt', { attempt: retry.attempt, max: retry.max_attempts }),
+    t(`runRetry.reason.${retry.reason}`, { defaultValue: reasonLabel(t, retry.reason) }),
+  ];
+  if (retry.next_at != null) parts.push(t('runRetry.nextAt', { time: format.dateTime(retry.next_at) }));
+  return parts.join(' · ');
+}
+
+export function resourceWaitText(t: TFunction, format: Formatters, wait: NonNullable<JobRun['wait']>): string {
+  const parts = [t(`runWait.reason.${wait.reason}`)];
+  if (wait.detail) parts.push(wait.detail);
+  if (wait.next_at != null) parts.push(t('runWait.nextAt', { time: format.dateTime(wait.next_at) }));
+  return parts.join(' · ');
+}
+
+export function RunWaitNotice({ run, compact = false }: { run: Pick<JobRun, 'retry' | 'wait'>; compact?: boolean }) {
+  const { t } = useTranslation();
+  const format = useFormatters();
+  const { retry, wait } = run;
+  const size = compact ? 'xs' : 'sm';
+  return <>
+    {retry == null ? null : (
+      <Text size={size} c="dimmed" className={classes.waitNotice}>{retryNoticeText(t, format, retry)}</Text>
+    )}
+    {wait == null ? null : (
+      <Text size={size} c="dimmed" className={classes.waitNotice}>{resourceWaitText(t, format, wait)}</Text>
+    )}
+  </>;
 }
 
 export function PathSamples({ paths, count, notes }: { paths: string[]; count: number; notes?: ReadonlyMap<string, ReactNode> }) {

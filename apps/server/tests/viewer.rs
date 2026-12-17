@@ -19,9 +19,10 @@ use lofty::{
     prelude::{Accessor, TagExt},
     tag::{ItemKey, Tag, TagType},
 };
+use musicdrawer::domain::jobs::RunResult;
 use musicdrawer::{
     application::Application,
-    domain::jobs::{Job, JobStatus},
+    domain::jobs::Job,
     http::router,
     infrastructure::{providers::Providers, storage::Store},
 };
@@ -105,8 +106,11 @@ impl Library {
                         StatusCode::OK,
                     )
                     .await?;
-                if observed.status.is_terminal() {
-                    ensure!(observed.status == JobStatus::Completed, "{observed:?}");
+                if observed.run_status.state.is_terminal() {
+                    ensure!(
+                        observed.run_status.result == Some(RunResult::Succeeded),
+                        "{observed:?}"
+                    );
                     return Ok(());
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;

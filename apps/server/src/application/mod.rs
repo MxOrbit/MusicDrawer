@@ -15,10 +15,12 @@ pub(crate) use refinement::RefinementError;
 pub(crate) mod listeners;
 pub(crate) mod queue;
 mod relocation;
+mod run_status;
 mod shutdown;
 mod sidecars;
 mod source_links;
 mod sources;
+mod stages;
 mod tagging;
 mod tagging_match;
 pub mod telemetry;
@@ -151,13 +153,14 @@ impl Application {
         &self,
         job: Job,
         ids: Option<&[String]>,
+        retry_source: Option<&str>,
         preferences: PreferenceUpdate,
     ) -> Result<Job> {
         let root = self.inventory_root_key()?;
         match ids {
             Some(ids) => {
                 self.store
-                    .create_inventory_job_with_preferences(&job, root, ids, preferences)
+                    .create_selected_job(&job, root, ids, retry_source, preferences.into())
                     .await?
             }
             None => {
@@ -330,6 +333,8 @@ impl Application {
 
     async fn run_selection(&self, job: &Job, selection: &TagSelection) -> Result<()> {
         let TagSelection::Paths { paths: selected } = selection;
+        self.telemetry
+            .set_progress(&job.id, JobPhase::Executing, None, job.selected_count);
         self.process_paths(job, |paths| async move {
             for path in selected {
                 if paths.send(path.clone()).await.is_err() {
@@ -401,7 +406,6 @@ impl Application {
         while let Some(entry) = queue::interruptible(rx.recv()).await? {
             match entry {
                 Ok(input) => {
-                    self.telemetry.advance_progress(&job.id, 1);
                     collect(&input.0);
                     page.push(input);
                 }
@@ -411,6 +415,7 @@ impl Application {
                 self.store
                     .freeze_manual_inputs(&job.id, &key, &page)
                     .await?;
+                self.telemetry.advance_progress(&job.id, page.len() as i64);
                 page.clear();
             }
         }
@@ -428,6 +433,7 @@ impl Application {
             self.store
                 .freeze_manual_inputs(&job.id, &key, &page)
                 .await?;
+            self.telemetry.advance_progress(&job.id, page.len() as i64);
         }
         queue::check_cancelled()?;
         Ok(true)
@@ -591,9 +597,10 @@ pub(crate) fn queued(kind: JobKind, directory: String) -> Result<Job> {
         trigger: JobTrigger::Manual,
         can_resume: false,
         recovery: None,
-        progress: None,
+        stages: Vec::new(),
         revision: 0,
         created_at: now_millis()?,
+        run_status: JobStatus::Queued.into(),
         status: JobStatus::Queued,
         reason: None,
         failure: None,

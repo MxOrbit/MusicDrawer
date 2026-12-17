@@ -1,3 +1,4 @@
+use musicdrawer::domain::jobs::RunState;
 use std::os::unix::fs::{FileExt, MetadataExt};
 
 use super::*;
@@ -108,7 +109,7 @@ impl Staged {
                     .snapshot(&self.job.id)
                     .await?
                     .context("job")?;
-                if current.status == JobStatus::Cancelled {
+                if current.run_status.state == RunState::Cancelled {
                     return anyhow::Ok(());
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;

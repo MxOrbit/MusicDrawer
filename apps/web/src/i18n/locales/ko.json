@@ -400,7 +400,10 @@
     "partially_failed": "부분 실패",
     "failed": "실패",
     "cancelled": "취소됨",
-    "interrupted": "중단됨"
+    "interrupted": "중단됨",
+    "waiting": "대기 중",
+    "recovering": "복구 중",
+    "finished": "종료됨"
   },
   "itemStatus": {
     "updated": "업데이트됨",
@@ -771,7 +774,7 @@
     "name": "계획 이름",
     "nameRequired": "제어 문자 없이 1~128자의 계획 이름을 입력하세요.",
     "enabled": "계획 사용",
-    "latest": "최근 실행 · {{status}}",
+    "latest": "최근 실행",
     "noRuns": "아직 실행 기록이 없습니다",
     "missingReference": "참조된 폴더, 계획 또는 단계를 더 이상 사용할 수 없습니다.",
     "steps": "단계",
@@ -927,7 +930,12 @@
     "jobStarted": "{{kind}} 작업을 시작했습니다",
     "viewJob": "보기",
     "more": "더보기",
-    "loadingMatching": "일치하는 파일을 찾는 중…"
+    "loadingMatching": "일치하는 파일을 찾는 중…",
+    "retryChanged": "재시도 범위가 변경되었습니다. 선택한 파일을 확인한 뒤 다시 시도하세요.",
+    "retryInvalid": "실패한 파일을 선택하고, 차단된 파일이 있으면 그 원인이 된 실패 파일도 함께 선택하세요.",
+    "retryFailed": "선택한 파일을 검증할 수 없습니다.",
+    "retrySelected": "선택한 파일 다시 시도",
+    "validatingRetry": "선택한 파일 확인 중…"
   },
   "tagging": {
     "matchMode": "일치 기준",
@@ -1391,13 +1399,12 @@
       "finalizing": "마무리 중",
       "cancelling": "취소 중"
     },
-    "waiting": "대기 중",
-    "fraction": "{{completed}} / {{total}} · {{percent}}",
     "total_one": "처리할 항목 {{count, number}}개",
     "total_other": "처리할 항목 {{count, number}}개",
-    "count_one": "{{count, number}}개 발견",
-    "count_other": "{{count, number}}개 발견",
-    "step": "{{total, number}}단계 중 {{ordinal, number}}단계 · {{kind}}"
+    "step": "{{total, number}}단계 중 {{ordinal, number}}단계 · {{kind}}",
+    "confirmed": "{{quantity}} 확인됨",
+    "elapsed": "활성 시간 {{time}}",
+    "rate": "초당 {{rate, number}}"
   },
   "workflow": {
     "steps": "워크플로 단계",
@@ -1444,7 +1451,9 @@
     "attemptReason": {
       "initial": "첫 시도",
       "service_restarted": "서비스 재시작",
-      "user_continued": "사용자가 계속함"
+      "user_continued": "사용자가 계속함",
+      "task_retry": "자동 재시도",
+      "task_resumed": "대기 후 재개"
     }
   },
   "fileList": {
@@ -1497,7 +1506,11 @@
     "scopeWithHidden_one": "선택한 파일 {{count, number}}개 · 현재 필터로 {{hidden, number}}개 숨김",
     "scopeWithHidden_other": "선택한 파일 {{count, number}}개 · 현재 필터로 {{hidden, number}}개 숨김",
     "skippedUnavailable_one": "{{count, number}}개 파일은 더 이상 사용할 수 없어 건너뜁니다.",
-    "skippedUnavailable_other": "{{count, number}}개 파일은 더 이상 사용할 수 없어 건너뜁니다."
+    "skippedUnavailable_other": "{{count, number}}개 파일은 더 이상 사용할 수 없어 건너뜁니다.",
+    "reviewRetryScope": "선택한 파일 확인",
+    "retryScopePrevious": "이전 파일",
+    "retryScopePage": "{{total}}개 중 {{start}}–{{end}}",
+    "retryScopeNext": "다음 파일"
   },
   "actionTitle": {
     "scan": "파일 스캔",
@@ -1514,7 +1527,10 @@
     "noneSelectedHint": "선택한 결과 유형이 없어 표시할 결과가 없습니다.",
     "showAll": "모든 결과 표시",
     "reset": "기본값으로 되돌리기",
-    "wholeJob": "개수는 현재 검색이나 태그 필터가 아니라 작업 전체 기준입니다."
+    "wholeJob": "개수는 현재 검색이나 태그 필터가 아니라 작업 전체 기준입니다.",
+    "blocked": "관련 파일로 인해 차단됨",
+    "needsReview": "수동 검토 필요",
+    "byIssue": "문제로 필터"
   },
   "observation": {
     "discovered": "신규",
@@ -1564,7 +1580,14 @@
     "contributedFields": "채택한 필드: {{fields}}",
     "writtenFields": "기록한 필드: {{fields}}",
     "fieldFromProvider": "{{field}} ({{provider}})",
-    "usageUnavailable": "조회 횟수가 기록되지 않았습니다."
+    "usageUnavailable": "조회 횟수가 기록되지 않았습니다.",
+    "export": "진단 정보 내보내기",
+    "exporting": "진단 정보 준비 중… 결과 {{formatted}}개",
+    "exportChanged": "내보내는 동안 결과가 변경되었습니다. 다시 시도하세요.",
+    "exportFailed": "진단 정보를 내보낼 수 없습니다. 다시 시도하세요.",
+    "conflictingPaths": "충돌하는 경로",
+    "blockedBy": "차단을 일으킨 결과",
+    "runAttempts": "실행 시도 기록"
   },
   "history": {
     "heading": "작업 기록",
@@ -1579,7 +1602,9 @@
     "allTriggers": "모든 시작 방식",
     "active": "진행 중",
     "finished": "완료됨",
-    "empty": "일치하는 작업이 없습니다."
+    "empty": "일치하는 작업이 없습니다.",
+    "result": "결과",
+    "allResults": "모든 결과"
   },
   "album": {
     "back": "라이브러리로 돌아가기",
@@ -1681,5 +1706,34 @@
     "seek": "재생 위치",
     "show": "보기",
     "close": "재생 중지"
+  },
+  "jobResult": {
+    "succeeded": "모두 성공",
+    "failed": "모두 실패"
+  },
+  "jobReminders": {
+    "needsReview": "수동 검토 필요 {{count, number}}개",
+    "relatedIncomplete": "관련 파일로 인한 차단 {{count, number}}개"
+  },
+  "runRetry": {
+    "attempt": "총 {{max, number}}회 중 {{attempt, number}}회째 시도",
+    "nextAt": "다음 시도 {{time}}",
+    "reason": {
+      "file_io": "일시적 파일 오류",
+      "database_connection": "데이터베이스 연결",
+      "database_deadlock": "데이터베이스 트랜잭션 충돌",
+      "network": "네트워크 오류",
+      "upstream": "소스 서비스 오류",
+      "unknown": "분류되지 않은 오류",
+      "file_changed": "파일 변경됨"
+    }
+  },
+  "runWait": {
+    "reason": {
+      "contention": "리소스 사용 중",
+      "unavailable": "리소스 사용 불가",
+      "rate_limited": "요청 빈도 제한"
+    },
+    "nextAt": "다음 확인 {{time}}"
   }
 }

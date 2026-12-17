@@ -9,7 +9,7 @@ use tokio::{sync::mpsc, time::sleep};
 use crate::{
     application::{
         queue::interruptible,
-        telemetry::{Telemetry, now_ms},
+        telemetry::{StageActivity, Telemetry, now_ms},
     },
     domain::jobs::JobPhase,
 };
@@ -30,6 +30,7 @@ pub(in crate::application) struct ReadSchedule<'a, T> {
     saved: HashMap<String, i64>,
     input_open: bool,
     telemetry: &'a Telemetry,
+    reading: Option<StageActivity<'a>>,
     job_id: &'a str,
     discovered: i64,
     processed: i64,
@@ -51,6 +52,7 @@ impl<'a, T> ReadSchedule<'a, T> {
             saved,
             input_open: true,
             telemetry,
+            reading: None,
             job_id,
             discovered: 0,
             processed: 0,
@@ -62,14 +64,20 @@ impl<'a, T> ReadSchedule<'a, T> {
         self.discovered += 1;
         if self.known_total.is_none() {
             self.telemetry.advance_progress(self.job_id, 1);
+            if self.reading.is_none() {
+                self.reading = self
+                    .telemetry
+                    .active_stage(self.job_id, JobPhase::Executing);
+                self.telemetry
+                    .count_stage(self.job_id, JobPhase::Executing, self.processed);
+            }
         }
     }
 
     pub(in crate::application) fn processed(&mut self) {
         self.processed += 1;
-        if !self.input_open || self.known_total.is_some() {
-            self.telemetry.advance_progress(self.job_id, 1);
-        }
+        self.telemetry
+            .count_stage(self.job_id, JobPhase::Executing, self.processed);
     }
 
     pub(in crate::application) fn restore(&mut self, path: &str, input: T) -> Option<T> {
@@ -114,6 +122,7 @@ impl<'a, T> ReadSchedule<'a, T> {
                                     Some(self.processed),
                                     Some(self.discovered),
                                 );
+                                self.reading.take();
                             }
                         }
                     }
@@ -159,10 +168,13 @@ mod tests {
             let next = schedule.next(&mut receive);
             tokio::pin!(next);
             assert!(next.as_mut().now_or_never().is_none());
-            let progress = telemetry.job_progress("scan").unwrap();
+            let stages = telemetry.job_stages("scan", None);
+            let progress = &stages[0];
             assert_eq!(progress.phase, JobPhase::Enumerating);
             assert_eq!((progress.completed, progress.total), (Some(2), None));
-            assert!(!progress.paused);
+            assert_eq!(progress.state, crate::domain::jobs::StageState::Active);
+            assert_eq!(stages[1].phase, JobPhase::Executing);
+            assert_eq!(stages[1].completed, Some(1));
         }
 
         drop(send);
@@ -170,12 +182,21 @@ mod tests {
             let next = schedule.next(&mut receive);
             tokio::pin!(next);
             assert!(next.as_mut().now_or_never().is_none());
-            let progress = telemetry.job_progress("scan").unwrap();
+            let stages = telemetry.job_stages("scan", None);
+            let progress = stages
+                .iter()
+                .find(|stage| stage.phase == JobPhase::Executing)
+                .unwrap();
             assert_eq!(progress.phase, JobPhase::Executing);
             assert_eq!((progress.completed, progress.total), (Some(1), Some(2)));
-            assert!(progress.paused);
+            assert_eq!(progress.state, crate::domain::jobs::StageState::Waiting);
         }
-        assert!(!telemetry.job_progress("scan").unwrap().paused);
+        assert!(
+            telemetry
+                .job_stages("scan", None)
+                .iter()
+                .any(|stage| stage.state == crate::domain::jobs::StageState::Active)
+        );
         Ok(())
     }
 }

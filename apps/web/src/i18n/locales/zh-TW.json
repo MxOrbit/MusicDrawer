@@ -400,7 +400,10 @@
     "partially_failed": "部分失敗",
     "failed": "失敗",
     "cancelled": "已取消",
-    "interrupted": "已中斷"
+    "interrupted": "已中斷",
+    "waiting": "等待中",
+    "recovering": "復原中",
+    "finished": "已結束"
   },
   "itemStatus": {
     "updated": "已更新",
@@ -771,7 +774,7 @@
     "name": "計畫名稱",
     "nameRequired": "請輸入 1 至 128 個字元且不含控制字元的計畫名稱。",
     "enabled": "啟用計畫",
-    "latest": "最近執行 · {{status}}",
+    "latest": "最近執行",
     "noRuns": "尚無執行紀錄",
     "missingReference": "參照的資料夾、計畫或步驟已無法使用。",
     "steps": "步驟",
@@ -927,7 +930,12 @@
     "jobStarted": "已開始{{kind}}",
     "viewJob": "檢視",
     "more": "更多",
-    "loadingMatching": "正在尋找符合的檔案…"
+    "loadingMatching": "正在尋找符合的檔案…",
+    "retryChanged": "重試範圍已變更。請核對所選檔案後重試。",
+    "retryInvalid": "請選取失敗的檔案。若有受阻檔案，也請一併選取導致其受阻的失敗檔案。",
+    "retryFailed": "無法驗證所選檔案。",
+    "retrySelected": "重試所選檔案",
+    "validatingRetry": "正在檢查所選檔案…"
   },
   "tagging": {
     "matchMode": "比對模式",
@@ -1391,13 +1399,12 @@
       "finalizing": "正在收尾",
       "cancelling": "正在取消"
     },
-    "waiting": "等待中",
-    "fraction": "{{completed}} / {{total}} · {{percent}}",
     "total_one": "{{count, number}} 項待處理",
     "total_other": "{{count, number}} 項待處理",
-    "count_one": "已找到 {{count, number}} 項",
-    "count_other": "已找到 {{count, number}} 項",
-    "step": "第 {{ordinal, number}} 步，共 {{total, number}} 步 · {{kind}}"
+    "step": "第 {{ordinal, number}} 步，共 {{total, number}} 步 · {{kind}}",
+    "confirmed": "已確認 {{quantity}}",
+    "elapsed": "活躍時長 {{time}}",
+    "rate": "每秒 {{rate, number}}"
   },
   "workflow": {
     "steps": "工作流程步驟",
@@ -1444,7 +1451,9 @@
     "attemptReason": {
       "initial": "初次嘗試",
       "service_restarted": "服務已重新啟動",
-      "user_continued": "使用者繼續"
+      "user_continued": "使用者繼續",
+      "task_retry": "自動重試",
+      "task_resumed": "等待後恢復"
     }
   },
   "fileList": {
@@ -1497,7 +1506,11 @@
     "scopeWithHidden_one": "已選取 {{count, number}} 個檔案 · 其中 {{hidden, number}} 個被目前篩選條件隱藏",
     "scopeWithHidden_other": "已選取 {{count, number}} 個檔案 · 其中 {{hidden, number}} 個被目前篩選條件隱藏",
     "skippedUnavailable_one": "{{count, number}} 個檔案已無法使用，將被略過。",
-    "skippedUnavailable_other": "{{count, number}} 個檔案已無法使用，將被略過。"
+    "skippedUnavailable_other": "{{count, number}} 個檔案已無法使用，將被略過。",
+    "reviewRetryScope": "核對所選檔案",
+    "retryScopePrevious": "上一組檔案",
+    "retryScopePage": "第 {{start}}–{{end}} 項，共 {{total}} 項",
+    "retryScopeNext": "下一組檔案"
   },
   "actionTitle": {
     "scan": "掃描檔案",
@@ -1514,7 +1527,10 @@
     "noneSelectedHint": "未選擇任何結果類型，因此不顯示任何結果。",
     "showAll": "顯示所有結果",
     "reset": "還原預設",
-    "wholeJob": "數量統計整個工作，不受目前搜尋或標籤篩選影響。"
+    "wholeJob": "數量統計整個工作，不受目前搜尋或標籤篩選影響。",
+    "blocked": "關聯受阻",
+    "needsReview": "待人工處理",
+    "byIssue": "依問題篩選"
   },
   "observation": {
     "discovered": "新增",
@@ -1564,7 +1580,14 @@
     "contributedFields": "採用的欄位：{{fields}}",
     "writtenFields": "已寫入欄位：{{fields}}",
     "fieldFromProvider": "{{field}}（{{provider}}）",
-    "usageUnavailable": "未記錄查詢次數。"
+    "usageUnavailable": "未記錄查詢次數。",
+    "export": "匯出診斷資訊",
+    "exporting": "正在準備診斷資訊… {{formatted}} 筆結果",
+    "exportChanged": "匯出期間結果已變更。請重試。",
+    "exportFailed": "無法匯出診斷資訊。請重試。",
+    "conflictingPaths": "衝突路徑",
+    "blockedBy": "導致受阻的結果",
+    "runAttempts": "執行嘗試記錄"
   },
   "history": {
     "heading": "工作歷史",
@@ -1579,7 +1602,9 @@
     "allTriggers": "全部來源",
     "active": "進行中",
     "finished": "已結束",
-    "empty": "沒有符合條件的工作。"
+    "empty": "沒有符合條件的工作。",
+    "result": "結果",
+    "allResults": "全部結果"
   },
   "album": {
     "back": "返回音樂庫",
@@ -1681,5 +1706,34 @@
     "seek": "播放位置",
     "show": "顯示",
     "close": "停止播放"
+  },
+  "jobResult": {
+    "succeeded": "全部成功",
+    "failed": "全部失敗"
+  },
+  "jobReminders": {
+    "needsReview": "{{count, number}} 項待人工處理",
+    "relatedIncomplete": "{{count, number}} 項關聯受阻"
+  },
+  "runRetry": {
+    "attempt": "第 {{attempt, number}} 次嘗試（共 {{max, number}} 次）",
+    "nextAt": "下次嘗試 {{time}}",
+    "reason": {
+      "file_io": "暫時性檔案錯誤",
+      "database_connection": "資料庫連線",
+      "database_deadlock": "資料庫交易衝突",
+      "network": "網路錯誤",
+      "upstream": "來源服務錯誤",
+      "unknown": "未分類錯誤",
+      "file_changed": "檔案已變更"
+    }
+  },
+  "runWait": {
+    "reason": {
+      "contention": "資源使用中",
+      "unavailable": "資源暫時無法使用",
+      "rate_limited": "請求受限"
+    },
+    "nextAt": "下次檢查 {{time}}"
   }
 }

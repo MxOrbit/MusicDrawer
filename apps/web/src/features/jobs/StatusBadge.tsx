@@ -1,8 +1,11 @@
-import { Badge } from '@mantine/core';
+import { Badge, Group } from '@mantine/core';
 import { useTranslation } from 'react-i18next';
-import type { ItemStatus, JobKind, JobStatus } from '../../api/types';
+import type { CleanupOperation } from '../../api/cleanup';
+import type { ItemStatus, JobKind, JobResult, JobRun, JobState } from '../../api/types';
+import { runResultLabel } from './labels';
+import classes from './JobRunStatus.module.css';
 
-const JOB_STATUS_COLORS: Record<JobStatus, string> = {
+const OPERATION_STATUS_COLORS: Record<CleanupOperation['status'], string> = {
   interrupted: 'orange',
   queued: 'gray',
   running: 'blue',
@@ -13,12 +16,45 @@ const JOB_STATUS_COLORS: Record<JobStatus, string> = {
   cancelled: 'gray',
 };
 
-export function StatusBadge({ status }: { status: JobStatus }) {
+export function StatusBadge({ status }: { status: CleanupOperation['status'] }) {
   const { t } = useTranslation();
   return (
-    <Badge variant="light" color={JOB_STATUS_COLORS[status]} size="sm">
+    <Badge variant="light" color={OPERATION_STATUS_COLORS[status]} size="sm">
       {t(`jobStatus.${status}`)}
     </Badge>
+  );
+}
+
+const RUN_STATE_COLORS: Record<JobState, string> = {
+  queued: 'gray',
+  running: 'blue',
+  waiting: 'yellow',
+  recovering: 'violet',
+  finished: 'gray',
+  cancelled: 'gray',
+};
+
+const RUN_RESULT_COLORS: Record<JobResult, string> = {
+  succeeded: 'green',
+  partially_failed: 'orange',
+  failed: 'red',
+  partially_completed: 'gray',
+};
+
+export function RunStatusBadges({ run, compact = false }: { run: Pick<JobRun, 'state' | 'result' | 'reminders'>; compact?: boolean }) {
+  const { t } = useTranslation();
+  const size = compact ? 'xs' : 'sm';
+  const { state, result, reminders } = run;
+  const badge = (text: string, color: string) => (
+    <Badge className={classes.runBadge} variant="light" size={size} color={color}>{text}</Badge>
+  );
+  return (
+    <Group gap={4} className={classes.runBadges}>
+      {badge(t(`jobStatus.${state}`), RUN_STATE_COLORS[state])}
+      {result === null ? null : badge(runResultLabel(t, result), RUN_RESULT_COLORS[result])}
+      {reminders.needs_review > 0 ? badge(t('jobReminders.needsReview', { count: reminders.needs_review }), 'yellow') : null}
+      {reminders.related_incomplete > 0 ? badge(t('jobReminders.relatedIncomplete', { count: reminders.related_incomplete }), 'orange') : null}
+    </Group>
   );
 }
 

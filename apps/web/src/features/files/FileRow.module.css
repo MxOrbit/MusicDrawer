@@ -203,6 +203,18 @@ button.name:focus-visible {
   font-weight: 600;
 }
 
+.resultBadge {
+  max-width: 100%;
+  height: auto;
+  min-height: var(--badge-height);
+  padding-block: 2px;
+}
+
+.resultBadgeLabel {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .reason {
   font-size: var(--mantine-font-size-xs);
 }

@@ -5,6 +5,7 @@ import {
   IconCopy,
   IconDiscountCheck,
   IconEdit,
+  IconRefresh,
   IconTag,
   IconTrash,
   IconX,
@@ -15,15 +16,17 @@ import { useTranslation } from 'react-i18next';
 import { useLocation, useSearchParams } from 'react-router';
 import { useApi } from '../../api/ApiProvider';
 import type { ListQuery } from '../../api/query';
-import type { FileJobKind, Job, JobKind } from '../../api/types';
+import { ApiError } from '../../api/errors';
+import { isJobActive, type FileJobKind, type Job, type JobKind } from '../../api/types';
 import { useViewState, useViewStore } from '../console/viewStore';
 import type { InspectorRequest, ActionTarget } from '../shell/inspectorRequest';
 import { useShell } from '../shell/ShellContext';
 import { useCopyPaths } from './copy';
+import { DiagnosticExport } from './DiagnosticExport';
 import { FileList, type MatchingCheckbox } from './FileList';
 import { FilterBar } from './FilterBar';
 import classes from './FileBrowser.module.css';
-import { isSelectable, isTombstone, jobListQuery, listQuery, type ListRow } from './model';
+import { isSelectable, isTombstone, jobListQuery, jobRow, listQuery, rowPath, type ListRow } from './model';
 import { jobFileKeys, libraryKeys, useListRows, useSelectedRows, useSelectionReview, type FileSource } from './queries';
 import { useSelection } from './selection';
 import { SelectionBar, type BarAction } from './SelectionBar';
@@ -78,13 +81,14 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   const selectedRows = useSelectedRows(source, selection.ids, selectedOnly && hasSelection);
   const activeQuery = selectedOnly ? selectedRows : listing;
   const { rows, isError: failed, isPlaceholderData: stale } = activeQuery;
-  const [selecting, setSelecting] = useState(false);
+  const [selecting, setSelecting] = useState<'matching' | 'retry' | null>(null);
   const [searchPending, setSearchPending] = useState(false);
   const [confirmed, setConfirmed] = useState<{ selected: readonly string[]; scope: string; matches: readonly string[] } | null>(null);
   // One line of feedback for the latest action. A new action replaces what the previous one said.
   const [notice, setMessage] = useState<string | { scope: string; text: string }>('');
   const { copy, dialog: copyDialog } = useCopyPaths(setMessage);
   const controller = useRef<AbortController | null>(null);
+  const latestRequest = useRef(request);
   const lastToggled = useRef<string | null>(null);
   const jobKind: JobKind | null = job?.kind ?? null;
 
@@ -92,17 +96,21 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
     if (controller.current === null) return;
     controller.current.abort();
     controller.current = null;
-    setSelecting(false);
+    setSelecting(null);
   }, []);
 
   const scopeKey = JSON.stringify([view, source, query, selectedOnly]);
   const message = typeof notice === 'string' ? notice : notice.scope === scopeKey ? notice.text : '';
   useLayoutEffect(() => abortMatching, [scopeKey, selection.ids, outcomePending, searchPending, abortMatching]);
+  useLayoutEffect(() => () => controller.current?.abort(), []);
+  useLayoutEffect(() => {
+    latestRequest.current = request;
+  }, [request]);
 
   useLayoutEffect(() => {
     if (request?.mode !== 'action' || request.target.kind !== 'files') return;
     const captured = request.target.selection;
-    if (captured && (captured !== selection.ids || selecting)) close();
+    if (captured && (captured !== selection.ids || selecting === 'matching')) close();
   }, [request, selection.ids, selecting, close]);
 
   useEffect(() => {
@@ -253,7 +261,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
     const own = new AbortController();
     const before = store.read(view).selected;
     controller.current = own;
-    setSelecting(true);
+    setSelecting('matching');
     setMessage('');
     try {
       const snapshot = source.kind === 'library'
@@ -268,7 +276,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
     } finally {
       if (controller.current === own) {
         controller.current = null;
-        setSelecting(false);
+        setSelecting(null);
       }
     }
   }
@@ -301,7 +309,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
     const own = new AbortController();
     const selected = selection.ids;
     controller.current = own;
-    setSelecting(true);
+    setSelecting('matching');
     setMessage('');
     try {
       const snapshot = await api.selectJobFiles(source.jobId, query, selected, own.signal);
@@ -313,7 +321,59 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
     } finally {
       if (controller.current === own) {
         controller.current = null;
-        setSelecting(false);
+        setSelecting(null);
+      }
+    }
+  }
+
+  const retryKind = source.kind === 'job' && job && !isJobActive(job)
+    && (job.kind === 'tag' || job.kind === 'archive_music' || job.kind === 'find_duplicates') ? job.kind : null;
+  const containsNonRetryable = rows.some((row) => row.fileId !== null && selection.selected.has(row.fileId)
+    && row.result !== null && (row.result.outcome !== 'failed' && row.result.outcome !== 'blocked'));
+
+  async function retrySelection(trigger: HTMLElement) {
+    if (source.kind !== 'job' || retryKind === null || controller.current !== null) return;
+    const selected = store.read(view).selected;
+    if (selected.length === 0 || containsNonRetryable) return;
+    const ids = [...selected];
+    const own = new AbortController();
+    const stillCurrent = () => !own.signal.aborted && store.read(view).selected === selected && latestRequest.current === request;
+    controller.current = own;
+    setSelecting('retry');
+    setMessage('');
+    try {
+      const validated = await api.validateRetrySelection(source.jobId, ids, own.signal);
+      if (!stillCurrent()) return;
+      if (validated.ids.length !== ids.length || ids.some((id, index) => validated.ids[index] !== id)) {
+        throw new ApiError(409, 'selection_changed', 'Retry scope changed');
+      }
+      const byId = new Map<string, string>();
+      for (const file of await api.lookupJobFiles(source.jobId, ids, own.signal)) {
+        const row = jobRow(file);
+        if (row.fileId !== null && isSelectable(row) && row.current?.id === row.fileId
+          && (row.result?.outcome === 'failed' || row.result?.outcome === 'blocked')) {
+          byId.set(row.fileId, rowPath(row));
+        }
+      }
+      if (!stillCurrent()) return;
+      const files = ids.flatMap((id) => {
+        const path = byId.get(id);
+        return path === undefined ? [] : [{ id, path }];
+      });
+      if (files.length !== ids.length) throw new ApiError(409, 'selection_changed', 'Retry scope changed');
+      open({ mode: 'action', kind: retryKind, target: { kind: 'retry_items', jobId: source.jobId, files } }, trigger);
+    } catch (error) {
+      if (!stillCurrent()) return;
+      const message = error instanceof ApiError && error.status === 409
+        ? t('selection.retryChanged', { defaultValue: 'The retry scope changed. Review the selected files and try again.' })
+        : error instanceof ApiError && error.code === 'invalid_selection'
+          ? t('selection.retryInvalid', { defaultValue: 'Select failed files and include the failed causes of any blocked files.' })
+          : t('selection.retryFailed', { defaultValue: 'Could not validate the selected files.' });
+      setMessage({ scope: scopeKey, text: message });
+    } finally {
+      if (controller.current === own) {
+        controller.current = null;
+        setSelecting(null);
       }
     }
   }
@@ -331,9 +391,17 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   }
 
   const files = selection.ids.length;
-  const busy = selecting;
+  const busy = selecting !== null;
   const editorScope = { hidden, unavailable };
   const actions: BarAction[] = [
+    ...(retryKind !== null && !containsNonRetryable ? [{
+      id: 'retry',
+      label: t('selection.retrySelected', { defaultValue: 'Retry selected files' }),
+      icon: IconRefresh,
+      pinned: true,
+      disabled: busy || searchPending || outcomePending || stale,
+      run: (trigger: HTMLElement) => void retrySelection(trigger),
+    }] : []),
     {
       id: 'edit',
       label: files === 1 ? t('selection.editTags') : t('selection.editTagsMany'),
@@ -368,13 +436,13 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
         checked: allMatching,
         indeterminate: confirmedMatches === null && !allMatching && hasSelection && (!review.current || selectedMatching > 0),
         label: t('fileList.selectMatching'),
-        disabled: selecting
+        disabled: busy
           || searchPending
           || outcomePending
           || stale
           || (review.current && matching === 0),
       };
-  const active = job !== undefined && (job.status === 'queued' || job.status === 'running');
+  const active = job !== undefined && isJobActive(job);
 
   return (
     <section className={classes.panel} aria-label={t('fileList.label')}>
@@ -399,12 +467,27 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
         />
       </div>
       <div className={classes.body}>
-        {summary}
+        {summary || source.kind === 'job' ? (
+          <Group gap="xs">
+            {summary}
+            {source.kind === 'job' ? (
+              <DiagnosticExport
+                key={source.jobId}
+                jobId={source.jobId}
+                query={query}
+                selectedIds={selectedOnly ? selection.ids : undefined}
+                disabled={searchPending || outcomePending || (selectedOnly && !hasSelection)}
+              />
+            ) : null}
+          </Group>
+        ) : null}
         <div className={classes.loadLine}>
           {selecting ? (
             <>
               <Loader size="xs" />
-              <Text size="sm" role="status">{t('selection.loadingMatching')}</Text>
+              <Text size="sm" role="status">{selecting === 'retry'
+                ? t('selection.validatingRetry', { defaultValue: 'Checking the selected files…' })
+                : t('selection.loadingMatching')}</Text>
               <Button size="compact-sm" variant="subtle" onClick={abortMatching}>{t('selection.cancel')}</Button>
             </>
           ) : (

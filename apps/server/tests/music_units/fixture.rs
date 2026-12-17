@@ -21,12 +21,10 @@ use lofty::{
     prelude::{Accessor, TagExt},
     tag::{ItemKey, Tag, TagType},
 };
+use musicdrawer::domain::jobs::RunResult;
 use musicdrawer::{
     application::Application,
-    domain::{
-        inventory::FileRecord,
-        jobs::{Job, JobStatus},
-    },
+    domain::{inventory::FileRecord, jobs::Job},
     http::router,
     infrastructure::{providers::Providers, storage::Store},
 };
@@ -125,8 +123,11 @@ impl Library {
         tokio::time::timeout(Duration::from_secs(15), async {
             loop {
                 let job: Job = self.get(&url).await?;
-                if job.status.is_terminal() {
-                    ensure!(job.status == JobStatus::Completed, "{url}: {job:?}");
+                if job.run_status.state.is_terminal() {
+                    ensure!(
+                        job.run_status.result == Some(RunResult::Succeeded),
+                        "{url}: {job:?}"
+                    );
                     return Ok(job);
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;

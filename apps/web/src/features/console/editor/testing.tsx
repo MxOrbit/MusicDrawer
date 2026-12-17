@@ -15,11 +15,17 @@ export function loadEditorMessages(): void {
 export const RELEASE_ID = '3b8a4c1e-9f0d-4e2a-8b6c-1d2e3f4a5b6c';
 
 export function makeJob(overrides: Partial<Job> = {}): Job {
+  const state = overrides.state ?? 'queued';
   return {
     id: 'job-1',
     kind: 'refine',
     directory: '',
-    status: 'queued',
+    state,
+    result: state === 'finished' ? 'succeeded' : null,
+    stages: [],
+    reminders: { needs_review: 0, related_incomplete: 0 },
+    retry: null,
+    wait: null,
     reason: null,
     created_at: 0,
     updated: 0,

@@ -11,12 +11,13 @@ use lofty::{
     id3::v2::Id3v2Tag,
     prelude::{Accessor, TagExt},
 };
+use musicdrawer::domain::jobs::RunResult;
 use musicdrawer::{
     application::Application,
     domain::{
         diagnostics::{AlbumAction, JobFileDetails},
         inventory::{FileAvailability, FileRecord, JobFile},
-        jobs::{ItemStatus, Job, JobKind, JobStatus},
+        jobs::{ItemStatus, Job, JobKind},
         organization::{ArchiveMode, ReleaseMode},
         sources::Source,
         stats::JobStatistics,
@@ -233,8 +234,11 @@ impl Fixture {
         let job = tokio::time::timeout(Duration::from_secs(15), async {
             loop {
                 let job: Job = self.get(&route).await?;
-                if job.status.is_terminal() {
-                    ensure!(job.status == JobStatus::Completed, "{job:?}");
+                if job.run_status.state.is_terminal() {
+                    ensure!(
+                        job.run_status.result == Some(RunResult::Succeeded),
+                        "{job:?}"
+                    );
                     return Ok(job);
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;

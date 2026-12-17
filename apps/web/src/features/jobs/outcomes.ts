@@ -13,12 +13,17 @@ export const JOB_OUTCOMES: readonly JobOutcome[] = [
   'unreadable',
   'skipped',
   'failed',
+  'blocked',
+  'needs_review',
   'no_data',
   'missing_tags',
 ];
 
 /** What a job shows until the user chooses result types. Unchanged results need no attention. */
 export const DEFAULT_OUTCOMES: readonly JobOutcome[] = JOB_OUTCOMES.filter((outcome) => outcome !== 'unchanged');
+
+export const ISSUE_OUTCOMES = ['failed', 'blocked', 'needs_review'] as const;
+export type IssueOutcome = (typeof ISSUE_OUTCOMES)[number];
 
 const SCAN_OUTCOMES: readonly JobOutcome[] = [
   'discovered',
@@ -71,6 +76,8 @@ export const OUTCOME_COLORS: Record<JobOutcome, string> = {
   unreadable: 'orange',
   skipped: 'yellow',
   failed: 'red',
+  blocked: 'orange',
+  needs_review: 'yellow',
   no_data: 'gray',
   missing_tags: 'gray',
 };
@@ -101,6 +108,10 @@ export function outcomeLabel(t: TFunction, kind: JobKind, outcome: JobOutcome): 
       return t(`itemStatus.${itemStatusLabelKey(kind, outcome)}`);
     case 'no_data':
       return t('outcome.noData');
+    case 'blocked':
+      return t('outcome.blocked', { defaultValue: 'Blocked by related files' });
+    case 'needs_review':
+      return t('outcome.needsReview', { defaultValue: 'Needs manual review' });
     case 'missing_tags':
       return t('reasons.missing_tags');
     default:

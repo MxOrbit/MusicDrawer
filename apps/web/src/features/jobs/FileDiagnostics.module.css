@@ -125,3 +125,14 @@
   text-align: start;
   overflow-wrap: anywhere;
 }
+
+.disclosure {
+  min-width: 0;
+  font-size: var(--mantine-font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.disclosure summary {
+  cursor: pointer;
+  padding: var(--mantine-spacing-xs) 0;
+}

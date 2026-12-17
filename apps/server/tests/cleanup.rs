@@ -20,6 +20,7 @@ use lofty::{
     id3::v2::{Frame, Id3v2Tag, UnsynchronizedTextFrame},
     tag::TagExt,
 };
+use musicdrawer::domain::jobs::{RunResult, RunState};
 use musicdrawer::{
     application::Application,
     domain::{
@@ -90,14 +91,14 @@ async fn exhausted_cleanup_finalization_can_continue_from_its_confirmed_targets(
             let (status, body) = fixture.get(&path).await?;
             assert_eq!(status, StatusCode::OK);
             let observed: Job = serde_json::from_value(body)?;
-            if observed.status.is_terminal() {
+            if observed.run_status.state.is_terminal() {
                 return anyhow::Ok(observed);
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await??;
-    assert_eq!(failed.status, JobStatus::Failed);
+    assert_eq!(failed.run_status.result, Some(RunResult::PartiallyFailed));
     assert_eq!(failed.reason.as_deref(), Some("retry_exhausted"));
     assert!(failed.can_resume);
     assert!(!fixture.root.join(orphan).exists());
@@ -497,8 +498,11 @@ impl Fixture {
                 let (status, value) = self.get(&format!("/api/jobs/{id}")).await?;
                 ensure!(status == StatusCode::OK, "get job: {status} {value}");
                 let job: Job = serde_json::from_value(value)?;
-                if job.status.is_terminal() {
-                    ensure!(job.status == JobStatus::Completed, "job failed: {job:?}");
+                if job.run_status.state.is_terminal() {
+                    ensure!(
+                        job.run_status.result == Some(RunResult::Succeeded),
+                        "job failed: {job:?}"
+                    );
                     return Ok(job);
                 }
                 tokio::time::sleep(Duration::from_millis(15)).await;
@@ -856,7 +860,7 @@ async fn cleanup_scan_is_read_only_and_reports_albums_lyrics_and_links() -> Resu
     let before = tree_snapshot(&f.root)?;
     let job = f.cleanup("Inbox", None).await?;
     assert_eq!(job.kind, JobKind::CleanupScan);
-    assert_eq!(job.status, JobStatus::Completed);
+    assert_eq!(job.run_status.result, Some(RunResult::Succeeded));
     assert_eq!(
         job.cleanup_scan
             .as_ref()
@@ -1464,7 +1468,7 @@ async fn cleanup_discovery_cancellation_preserves_results_and_stops_automatic_cl
         loop {
             let (status, body) = f.get(&format!("/api/jobs/{}", job.id)).await?;
             assert_eq!(status, StatusCode::OK);
-            if serde_json::from_value::<Job>(body)?.status == JobStatus::Cancelled {
+            if serde_json::from_value::<Job>(body)?.run_status.state == RunState::Cancelled {
                 return anyhow::Ok(());
             }
             tokio::time::sleep(Duration::from_millis(15)).await;
@@ -1948,7 +1952,7 @@ async fn cleanup_automatic_and_two_manual_operations_share_one_scan_and_exact_to
             })),
         )
         .await?;
-    assert_eq!(job.status, JobStatus::Completed);
+    assert_eq!(job.run_status.result, Some(RunResult::Succeeded));
     let options = job
         .cleanup_scan
         .as_ref()
@@ -2293,7 +2297,7 @@ async fn cleanup_automatic_and_two_manual_operations_share_one_scan_and_exact_to
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].id, job.id);
     assert_eq!(history[0].kind, JobKind::CleanupScan);
-    assert_eq!(history[0].status, JobStatus::Completed);
+    assert_eq!(history[0].run_status.result, Some(RunResult::Succeeded));
     Ok(())
 }
 
@@ -3170,7 +3174,7 @@ async fn cleanup_parks_one_target_while_siblings_and_an_unselected_scan_finish()
         .iter()
         .find(|node| node["id"] == overlapping.id)
         .context("overlapping scan left the queue while the target was locked")?;
-    assert_eq!(overlapping_node["status"], "queued");
+    assert_eq!(overlapping_node["state"], "queued");
     assert_eq!(
         overlapping_node["blockers"],
         json!([{"id": operation.id, "path": "in/a", "blocking_path": paths[0]}])

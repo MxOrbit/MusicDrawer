@@ -7,21 +7,21 @@ import { jobKeys } from './queries';
 const ACTIVE_POLL_MS = 3_000;
 const workflowKey = (id: string) => [...jobKeys.detail(id), 'workflow'] as const;
 const attemptsKey = (id: string) => [...jobKeys.detail(id), 'attempts'] as const;
-type JobState = Pick<Job, 'id' | 'status'>;
+type JobState = Pick<Job, 'id' | 'state'>;
 
-function useRefreshOnStatus(job: JobState, keyFor: typeof workflowKey | typeof attemptsKey, enabled = true) {
+function useRefreshOnState(job: JobState, keyFor: typeof workflowKey | typeof attemptsKey, enabled = true) {
   const queryClient = useQueryClient();
-  const previous = useRef(job.status);
+  const previous = useRef(job.state);
   useEffect(() => {
-    if (previous.current === job.status) return;
-    previous.current = job.status;
+    if (previous.current === job.state) return;
+    previous.current = job.state;
     if (enabled) void queryClient.invalidateQueries({ queryKey: keyFor(job.id), exact: true });
-  }, [enabled, job.id, job.status, keyFor, queryClient]);
+  }, [enabled, job.id, job.state, keyFor, queryClient]);
 }
 
 export function useWorkflowSummary(job: JobState, enabled = true) {
   const api = useApi();
-  useRefreshOnStatus(job, workflowKey, enabled);
+  useRefreshOnState(job, workflowKey, enabled);
   return useQuery({
     queryKey: workflowKey(job.id),
     queryFn: ({ signal }) => api.getWorkflowSummary(job.id, signal),
@@ -31,9 +31,9 @@ export function useWorkflowSummary(job: JobState, enabled = true) {
   });
 }
 
-export function useJobAttempts(job: Job) {
+export function useJobAttempts(job: JobState) {
   const api = useApi();
-  useRefreshOnStatus(job, attemptsKey);
+  useRefreshOnState(job, attemptsKey);
   return useQuery({
     queryKey: attemptsKey(job.id),
     queryFn: ({ signal }) => api.getJobAttempts(job.id, signal),

@@ -5,8 +5,10 @@ import { useTranslation } from 'react-i18next';
 import { Link, useParams } from 'react-router';
 import type { Job, ListenerBatch } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
-import { StatusBadge } from '../jobs/StatusBadge';
+import { runStatusLabel } from '../jobs/labels';
+import { RunStatusBadges } from '../jobs/StatusBadge';
 import page from '../pages/Page.module.css';
+import { JobStateLine } from '../queue/JobStateLine';
 import { JobQueueDetails, QueuePath } from '../queue/QueueWaits';
 import { useListenerBatches, useListeners } from './useListeners';
 import classes from './ListenerPage.module.css';
@@ -67,7 +69,7 @@ function BatchRow({ batch }: { batch: ListenerBatch }) {
         <Link className={classes.plan} to={`/jobs/${encodeURIComponent(job.id)}`}>
           {job.origin?.plan_name} · {format.dateTime(job.created_at)}
         </Link>
-        <StatusBadge status={job.status} />
+        <RunStatusBadges run={job} />
         <Text size="sm">{job.origin?.file_event
           ? t('listenerDetail.matches', { total: input_count })
           : t('listenerDetail.input', { count: input_count })}</Text>
@@ -79,6 +81,7 @@ function BatchRow({ batch }: { batch: ListenerBatch }) {
         {scan_id ? <Link className={page.back} to={`/jobs/${encodeURIComponent(scan_id)}`}>{t('listenerDetail.fromScan')}</Link> : null}
       </Group>
       <FileEventSummary job={job} />
+      <JobStateLine job={job} compact />
       <JobQueueDetails jobId={job.id} />
     </li>
   );
@@ -104,7 +107,7 @@ export function ListenerPage() {
           <Group gap="xs">
             {listener.incident ? null : <Text size="sm">{t(listener.enabled ? 'sources.listener.ready' : 'sources.listener.paused')}</Text>}
             {listener.current ? <Link className={page.jobLink} to={`/jobs/${listener.current.job.id}`}>
-              {t('sources.listener.currentBatch', { status: t(`jobStatus.${listener.current.job.status}`) })}
+              {t('sources.listener.currentBatch', { status: runStatusLabel(t, listener.current.job) })}
             </Link> : null}
             {listener.backlog > 0 ? <Text ff="monospace" size="sm">{t('sources.listener.backlog', { count: listener.backlog })}</Text> : null}
           </Group>

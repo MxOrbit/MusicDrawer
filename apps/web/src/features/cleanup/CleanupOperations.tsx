@@ -3,9 +3,9 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../../api/ApiProvider';
-import type { CleanupOperation } from '../../api/cleanup';
+import { isCleanupOperationActive, type CleanupOperation } from '../../api/cleanup';
 import { ApiError } from '../../api/errors';
-import { isJobActive, type QueueNode } from '../../api/types';
+import type { QueueNode } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { errorLabel } from '../jobs/labels';
 import { StatusBadge } from '../jobs/StatusBadge';
@@ -26,7 +26,7 @@ function OperationItems({ jobId, operation }: { jobId: string; operation: Cleanu
   const items = useQuery({
     queryKey: [...cleanupKeys.job(jobId), 'operation-items', operation.id, page],
     queryFn: ({ signal }) => api.listCleanupOperationItems(jobId, operation.id, { offset: (page - 1) * ITEMS_PAGE_SIZE, limit: ITEMS_PAGE_SIZE }, signal),
-    refetchInterval: isJobActive(operation) ? CLEANUP_POLL_MS : false,
+    refetchInterval: isCleanupOperationActive(operation) ? CLEANUP_POLL_MS : false,
     retry: false,
   });
   const { refetch } = items;
@@ -51,7 +51,7 @@ function OperationItems({ jobId, operation }: { jobId: string; operation: Cleanu
           <li key={`${target.candidate_id}/${target.member_id ?? ''}`}>
             <Text size="sm" ff="monospace"><bdi>{path || t('directoryPicker.root')}</bdi></Text>
             {result ? <CleanupItemResult result={result} path={path} /> : (
-              <Text size="xs" c="dimmed">{t(isJobActive(operation) ? 'cleanup.status.pending' : 'cleanup.itemNotProcessed')}</Text>
+              <Text size="xs" c="dimmed">{t(isCleanupOperationActive(operation) ? 'cleanup.status.pending' : 'cleanup.itemNotProcessed')}</Text>
             )}
           </li>
         ))}
@@ -63,7 +63,7 @@ function OperationItems({ jobId, operation }: { jobId: string; operation: Cleanu
 function CancelOperation({ jobId, operation }: { jobId: string; operation: CleanupOperation }) {
   const { t } = useTranslation();
   const cancel = useCancelCleanupOperation(jobId, operation.id);
-  if (!isJobActive(operation)) return null;
+  if (!isCleanupOperationActive(operation)) return null;
   if (operation.cancel_requested || cancel.pending || cancel.requested) {
     return <Text size="xs" role="status">{t('queue.cancelling')}</Text>;
   }
@@ -91,7 +91,7 @@ export function CleanupOperationDetails({ jobId, operation, automatic = false, n
   const format = useFormatters();
   const detailsId = useId();
   const [expanded, setExpanded] = useState(false);
-  const active = isJobActive(operation);
+  const active = isCleanupOperationActive(operation);
   const progress = t('cleanup.operationProgress', { processed: operation.processed, total: operation.total });
   const partial = !active && operation.cleaned < operation.total
     && (operation.cleaned > 0 || operation.freed_bytes > 0 || (operation.processed > 0 && operation.processed < operation.total));

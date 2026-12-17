@@ -420,9 +420,11 @@ async fn wait_for_deletion(f: &Fixture, job: &str) -> Result<String> {
         loop {
             let (_, queue) = f.request("GET", "/api/queue", None).await?;
             if let Some(node) = queue.as_array().context("queue")?.iter().find(|node| {
-                node["deletion"] == true && node["job_id"] == job && node["file_waiting"] == 1
+                node["deletion"] == true
+                    && node["job_id"] == job
+                    && node["file_waiting"] == 1
+                    && node["state"] == "waiting"
             }) {
-                assert_eq!(node["status"], "queued");
                 return Ok(node["id"]
                     .as_str()
                     .context("delete operation ID")?

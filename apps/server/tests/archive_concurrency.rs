@@ -281,7 +281,7 @@ async fn the_ready_album_gets_the_base_while_a_path_dependency_waits() -> Result
         || async {
             let current = fixture.job(&job.id).await?;
             ensure!(
-                !current.status.is_terminal(),
+                !current.run_status.state.is_terminal(),
                 "job ended before releasing the slow lookup: {current:?}"
             );
             let moves = fixture.items(&job.id).await?;

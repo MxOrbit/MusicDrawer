@@ -110,7 +110,7 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
     },
 
     async getJob(id: string, signal?: AbortSignal): Promise<Job> {
-      return unwrap(await client.GET('/api/jobs/{id}', { params: { path: { id } }, signal }));
+      return unwrap(await client.GET('/api/jobs/{id}', { params: { path: { id } }, signal, cache: 'no-store' }));
     },
 
     async getJobStats(id: string, signal?: AbortSignal) {
@@ -364,6 +364,26 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       return unwrap(
         await client.GET('/api/jobs/{id}/items', { params: { path: { id: jobId }, query: { ...queryFields(query), offset, limit } }, signal }),
       );
+    },
+
+    async listJobDiagnostics(id: string, query: ListQuery, offset: number, limit: number, signal?: AbortSignal) {
+      const response = await client.GET('/api/jobs/{id}/diagnostics', {
+        params: { path: { id }, query: { ...queryFields(query), offset, limit } },
+        signal,
+        cache: 'no-store',
+      });
+      const rows = unwrap(response);
+      const snapshot = response.response.headers.get('X-Diagnostics-Snapshot');
+      if (snapshot == null) throw new Error('Missing diagnostics snapshot');
+      return { rows, snapshot };
+    },
+
+    async validateRetrySelection(id: string, ids: readonly string[], signal?: AbortSignal): Promise<{ ids: string[] }> {
+      return unwrap(await client.POST('/api/jobs/{id}/retry-selection', {
+        params: { path: { id } },
+        body: { ids: [...ids] },
+        signal,
+      }));
     },
 
     /** Why one result of a job came out as it did. The row is the `id` of the job file. */

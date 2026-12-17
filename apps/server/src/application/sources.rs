@@ -25,7 +25,7 @@ use super::{
 use crate::{
     domain::{
         diagnostics::FileErrorStage,
-        jobs::{Job, JobItem},
+        jobs::{Job, JobItem, JobPhase},
         organization::MusicArchiveOptions,
         sources::{Source, contains_path},
     },
@@ -534,6 +534,8 @@ impl Application {
     }
 
     pub(super) async fn run_source_directory(&self, job: &Job) -> Result<()> {
+        self.telemetry
+            .set_progress(&job.id, JobPhase::ComputingScope, None, None);
         if let Err(error) = self.capture_source_versions(job).await? {
             let error = error.context(format!("discover source directory {:?}", job.directory));
             return self
@@ -545,6 +547,8 @@ impl Application {
                 )
                 .await;
         }
+        self.telemetry
+            .set_progress(&job.id, JobPhase::Executing, None, job.selected_count);
         self.process_paths(job, |paths| async move {
             let mut after = None;
             loop {

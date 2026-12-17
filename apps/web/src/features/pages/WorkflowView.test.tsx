@@ -20,11 +20,11 @@ beforeEach(async () => {
   await appI18n.changeLanguage('en');
 });
 
-function step(ordinal: number, kind: Job['kind'], status: Job['status'], overrides: Partial<Job> = {}): WorkflowStepSummary {
+function step(ordinal: number, kind: Job['kind'], state: Job['state'], overrides: Partial<Job> = {}): WorkflowStepSummary {
   return {
     ordinal,
     key: kind,
-    job: makeJob({ id: `step-${ordinal}`, kind, status, ...overrides }),
+    job: makeJob({ id: `step-${ordinal}`, kind, state, ...overrides }),
     attempts: [],
     cancelled_with_run: false,
   };
@@ -32,7 +32,7 @@ function step(ordinal: number, kind: Job['kind'], status: Job['status'], overrid
 
 function assemble(steps: WorkflowStepSummary[], run: Partial<Job> = {}, settings: Partial<FakeApiState> = {}) {
   const summary = { steps, involved_files: 1 };
-  const parent = makeJob({ id: runId, kind: 'workflow', status: 'running', ...run });
+  const parent = makeJob({ id: runId, kind: 'workflow', state: 'running', ...run });
   const fake = createFakeApi({ jobs: [parent], items: {}, workflows: { [runId]: summary }, ...settings });
   let queryClient: QueryClient;
 
@@ -71,7 +71,7 @@ async function cancelMenu(user: ReturnType<typeof userEvent.setup>, scope: 'step
 }
 
 it('follows the current child and pins explicit keyboard and compact step selections', async () => {
-  const scan = step(1, 'scan', 'completed', { unchanged: 1 });
+  const scan = step(1, 'scan', 'finished', { unchanged: 1 });
   const tag = step(2, 'tag', 'running', { failed: 1 });
   const archive = step(3, 'archive_music', 'queued');
   const { summary, itemRequests, start, refresh } = assemble([scan, tag, archive], {}, {
@@ -99,7 +99,11 @@ it('follows the current child and pins explicit keyboard and compact step select
   await user.type(search, 'track-0002');
   await waitFor(() => expect(itemRequests.at(-1)?.query.q).toBe('track-0002'));
 
-  summary.steps = [scan, { ...tag, job: { ...tag.job, status: 'completed' } }, { ...archive, job: { ...archive.job, status: 'running' } }];
+  summary.steps = [
+    scan,
+    { ...tag, job: { ...tag.job, state: 'finished', result: 'succeeded' } },
+    { ...archive, job: { ...archive.job, state: 'running' } },
+  ];
   await refresh();
   expect(link).toHaveAttribute('aria-current', 'step');
   expect(results().getByRole('searchbox', { name: t('files.search') })).toHaveValue('track-0002');
@@ -126,17 +130,19 @@ it('follows the current child and pins explicit keyboard and compact step select
 });
 
 it('opens the selected child’s settings, attempts and statistics from a terminal run', async () => {
-  const scan = step(1, 'scan', 'completed');
+  const scan = step(1, 'scan', 'finished');
   const tag = step(2, 'tag', 'cancelled', { failed: 1, recovery: 'restart' });
   const archive = step(3, 'archive_music', 'queued');
   const { start, api } = assemble([scan, { ...tag, cancelled_with_run: true }, archive], {
-    status: 'cancelled', can_resume: true, recovery: 'restart',
+    state: 'cancelled', can_resume: true, recovery: 'restart',
   }, {
     attempts: {
       [tag.job.id]: [
         { number: 1, reason: 'initial', started_at: 1000 },
         { number: 2, reason: 'service_restarted', started_at: 2000 },
-        { number: 3, reason: 'user_continued', started_at: null },
+        { number: 3, reason: 'task_retry', started_at: 3000 },
+        { number: 4, reason: 'task_resumed', started_at: 4000 },
+        { number: 5, reason: 'user_continued', started_at: null },
       ],
     },
   });
@@ -149,6 +155,8 @@ it('opens the selected child’s settings, attempts and statistics from a termin
   await user.click(results().getByRole('button', { name: t('workflow.stepDetails') }));
   const panel = within(await screen.findByRole('complementary', { name: t('inspector.label') }));
   expect(await panel.findByText(t('workflow.attemptReason.service_restarted'))).toBeInTheDocument();
+  expect(await panel.findByText('Automatic retry')).toBeInTheDocument();
+  expect(await panel.findByText('Resumed after waiting')).toBeInTheDocument();
   expect(await panel.findByText(t('workflow.attemptReason.user_continued'))).toBeInTheDocument();
   expect(panel.getByText(t('workflow.attemptPending'))).toBeInTheDocument();
   expect(panel.getByText(t('jobControl.statistics'))).toBeInTheDocument();
@@ -160,7 +168,7 @@ it('opens the selected child’s settings, attempts and statistics from a termin
 });
 
 it('rechecks a conflicted step cancellation and confirms the new scope consequences', async () => {
-  const tag = step(1, 'tag', 'running');
+  const tag = step(1, 'tag', 'waiting');
   const scan = step(2, 'scan', 'queued');
   const archive = step(3, 'archive_music', 'queued');
   const { start, api, parent, summary } = assemble([tag, scan, archive]);
@@ -170,17 +178,17 @@ it('rechecks a conflicted step cancellation and confirms the new scope consequen
   const cancel = vi.spyOn(api, 'cancelJob')
     .mockImplementationOnce(async () => {
       summary.steps = [
-        { ...tag, job: { ...tag.job, status: 'completed' } },
-        { ...scan, job: { ...scan.job, status: 'running' } },
+        { ...tag, job: { ...tag.job, state: 'finished', result: 'succeeded' } },
+        { ...scan, job: { ...scan.job, state: 'running' } },
         archive,
       ];
       throw new ApiError(409, 'cancel_preview_changed', 'Preview changed');
     })
     .mockImplementationOnce(async () => {
       summary.steps = [
-        { ...tag, job: { ...tag.job, status: 'completed' } },
-        { ...scan, job: { ...scan.job, status: 'cancelled' } },
-        { ...archive, job: { ...archive.job, status: 'running' } },
+        { ...tag, job: { ...tag.job, state: 'finished', result: 'succeeded' } },
+        { ...scan, job: { ...scan.job, state: 'cancelled' } },
+        { ...archive, job: { ...archive.job, state: 'running' } },
       ];
       return parent;
     });
@@ -225,12 +233,13 @@ it('previews a compact whole-run cancellation and names both the interrupted and
 });
 
 it('uses selected child file IDs and the current tagging preferences for a new job', async () => {
-  const tag = step(1, 'tag', 'failed', {
+  const tag = step(1, 'tag', 'finished', {
+    result: 'failed',
     failed: 1,
     tagging: { ...defaultTaggingOptions(['discogs']), overwrite: true },
   });
   const row = makeJobFile(6, {}, { status: 'failed', reason: 'tag_failed' });
-  const { start, created } = assemble([tag, step(2, 'scan', 'completed')], { status: 'partially_failed' }, {
+  const { start, created } = assemble([tag, step(2, 'scan', 'finished')], { state: 'finished', result: 'partially_failed' }, {
     items: { [tag.job.id]: [row] },
     taggingPreference: ['musicbrainz'],
   });

@@ -142,9 +142,12 @@ impl Library {
             loop {
                 let (status, snapshot) = self.get(&format!("/api/jobs/{id}")).await?;
                 assert_eq!(status, StatusCode::OK, "{snapshot}");
-                match snapshot["status"].as_str() {
-                    Some(status) if status == target => return Ok::<_, anyhow::Error>(()),
-                    Some("queued" | "running") => {
+                match snapshot["state"].as_str() {
+                    Some("finished") if snapshot["result"] == target => {
+                        return Ok::<_, anyhow::Error>(());
+                    }
+                    Some(state) if state == target => return Ok(()),
+                    Some("queued" | "running" | "waiting" | "recovering") => {
                         tokio::time::sleep(Duration::from_millis(20)).await
                     }
                     _ => anyhow::bail!("job did not reach {target}: {snapshot}"),
@@ -156,7 +159,7 @@ impl Library {
     }
 
     async fn scan(&self, directory: &str) -> Result<String> {
-        self.scan_with_status(directory, "completed").await
+        self.scan_with_status(directory, "succeeded").await
     }
 
     async fn scan_with_status(&self, directory: &str, status: &str) -> Result<String> {
@@ -519,7 +522,7 @@ async fn overlapping_read_jobs_park_a_locked_file_and_process_a_later_sibling() 
     flock(&lock, FlockOperation::Unlock)?;
     for id in [&scan, &duplicates] {
         library
-            .wait_for_status(id, "completed", Duration::from_secs(5))
+            .wait_for_status(id, "succeeded", Duration::from_secs(5))
             .await?;
         let rows = library.items(id, "include_unchanged=true").await?;
         assert_eq!(
@@ -576,7 +579,7 @@ async fn both_read_jobs_skip_continuously_locked_files_on_timeout_and_can_retry(
     let duplicates = library.start_read_job("find_duplicates", "").await?;
     for id in [&scan, &duplicates] {
         library
-            .wait_for_status(id, "completed", Duration::from_secs(5))
+            .wait_for_status(id, "succeeded", Duration::from_secs(5))
             .await?;
         let rows = library.items(id, "reason=file_busy_timeout").await?;
         assert_eq!(rows.len(), 1);

@@ -72,6 +72,12 @@ impl RetryBudget {
         self.counts.iter().sum()
     }
 
+    /// Maximum cumulative extra attempts if subsequent failures have this class.
+    pub fn limit_for(&self, class: RetryClass) -> u8 {
+        let used = self.total();
+        used + (MAX_TOTAL_EXTRA - used).min(class.max_extra() - self.used(class))
+    }
+
     /// Schedules an extra attempt at a deadline in Unix milliseconds.
     ///
     /// The class count selects the next base delay. Jitter in milliseconds is
@@ -88,7 +94,7 @@ impl RetryBudget {
         now: Timestamp,
         jitter_sample: u64,
     ) -> Option<Timestamp> {
-        if self.total() >= MAX_TOTAL_EXTRA {
+        if self.total() == self.limit_for(class) {
             return None;
         }
 

@@ -158,9 +158,9 @@ test('a manual scan feeds one three-step batch and its last page starts an indep
   await expect(summary).toBeOK();
   const { steps } = await summary.json() as WorkflowSummary;
   expect(steps).toMatchObject([
-    { key: 'inventory', job: { kind: 'scan', status: 'completed' } },
-    { key: 'fill', job: { kind: 'tag', status: 'completed', origin: { mode: 'imported' }, tagging: { match_mode: 'relaxed' } } },
-    { key: 'copy', job: { kind: 'archive_music', status: 'completed', archive_music: { mode: 'database' } } },
+    { key: 'inventory', job: { kind: 'scan', state: 'finished', result: 'succeeded' } },
+    { key: 'fill', job: { kind: 'tag', state: 'finished', result: 'succeeded', origin: { mode: 'imported' }, tagging: { match_mode: 'relaxed' } } },
+    { key: 'copy', job: { kind: 'archive_music', state: 'finished', result: 'succeeded', archive_music: { mode: 'database' } } },
   ]);
   expect(readdirSync(musicPath(destination)).sort()).toEqual(expected);
   await scanFolder(request, directory);
@@ -299,7 +299,7 @@ test.describe('German listener reminders', () => {
       await expect(batchLink).toBeVisible();
       await expect(hideBatch).toBeVisible();
       expect(await listener(request, source)).toMatchObject({
-        incident: null, visible_until: null, latest: { job: { id: batch!.job.id, status: 'partially_failed', failed: 1 } },
+        incident: null, visible_until: null, latest: { job: { id: batch!.job.id, state: 'finished', result: 'partially_failed', failed: 1 } },
       });
       const offline = musicPath(`${directory}-offline`);
       renameSync(musicPath(directory), offline);

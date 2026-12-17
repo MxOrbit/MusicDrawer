@@ -743,7 +743,7 @@ async fn failed_target_read_keeps_an_unrelated_exact_scan_mapping_available() ->
         let job = app.submit(archive("Inbox", rules)).await?;
         let job = until("scan with an unreadable target to finish", || async {
             let current = app.job(&job.id).await?;
-            Ok(current.status.is_terminal().then_some(current))
+            Ok(current.run_status.state.is_terminal().then_some(current))
         })
         .await?;
         let rows = app.rows(&job).await?;

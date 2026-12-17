@@ -527,7 +527,7 @@ describe('duplicate results', () => {
 
   it('waits for the scan to finish before it asks for results', async () => {
     const { duplicateRequests } = renderApp('/jobs/job-1', {
-      jobs: [{ ...duplicateJob(false), status: 'running' }],
+      jobs: [{ ...duplicateJob(false), state: 'running', result: null }],
       items: { 'job-1': [] },
       duplicates: { 'job-1': [threeCopies()] },
     });
@@ -536,9 +536,12 @@ describe('duplicate results', () => {
     expect(duplicateRequests).toEqual([]);
   });
 
-  it.each(['cancelled', 'interrupted'] as const)('reports an incomplete %s scan without a running message', async (status) => {
+  it.each([
+    ['cancelled', { state: 'cancelled', result: null }],
+    ['interrupted', { state: 'finished', result: 'failed', reason: 'recovery_unavailable' }],
+  ] as const)('reports an incomplete %s scan without a running message', async (_label, outcome) => {
     const { duplicateRequests } = renderApp('/jobs/job-1', {
-      jobs: [{ ...duplicateJob(false), status }],
+      jobs: [{ ...duplicateJob(false), ...outcome }],
       items: {},
     });
     expect(await screen.findByText('The scan ended before completion. No duplicate groups are available.')).toBeVisible();

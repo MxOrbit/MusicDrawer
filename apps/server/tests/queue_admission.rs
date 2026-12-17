@@ -12,6 +12,7 @@ use lofty::{
     prelude::{Accessor, TagExt},
     tag::ItemKey,
 };
+use musicdrawer::domain::jobs::RunState;
 use musicdrawer::domain::{
     inventory::FileScanResult,
     jobs::{Job, JobStatus},
@@ -147,7 +148,10 @@ async fn blockers_form_fifo_chain_and_cancelling_middle_releases_only_its_depend
     f.finished(&middle, JobStatus::Cancelled).await?;
     f.finished(&last, JobStatus::Completed).await?;
     assert_eq!(f.items(&last).await?[0].result.path, "Library/readable.wav");
-    assert_eq!(f.status(&first).await?.status, JobStatus::Running);
+    eventually("the first job still waits on its locked file", || async {
+        Ok((f.status(&first).await?.run_status.state == RunState::Waiting).then_some(()))
+    })
+    .await?;
     assert!(f.root.join("A/stalled.wav").is_file());
     assert_eq!(f.catalog.requests(), 1);
     f.cancel(&first).await?;
@@ -664,7 +668,7 @@ async fn a_claim_rollback_blocks_only_conflicting_runs() -> Result<()> {
     let conflicting = f.submit(tag_request("Stuck", &["date"])).await?;
     let free = f.submit(json!({"kind":"scan","directory":"Free"})).await?;
     f.finished(&free, JobStatus::Completed).await?;
-    assert_eq!(f.status(&stuck).await?.status, JobStatus::Queued);
+    assert_eq!(f.status(&stuck).await?.run_status.state, RunState::Queued);
     assert!(f.store.job_attempts(&stuck.id).await?.is_empty());
     f.wait_blockers(&conflicting, &[&stuck]).await?;
 
@@ -693,7 +697,10 @@ async fn strict_duplicate_scan_can_finish_while_same_scope_library_scan_is_retry
     let scan = f.submit(json!({"kind":"scan","directory":"Inbox"})).await?;
     eventually("library scan to hit the injected result retry", || async {
         let observed = f.status(&scan).await?;
-        Ok((observed.status == JobStatus::Running && observed.failure.is_some()).then_some(()))
+        Ok(
+            (observed.run_status.state == RunState::Waiting && observed.run_status.retry.is_some())
+                .then_some(()),
+        )
     })
     .await?;
     let duplicates = f
@@ -701,7 +708,9 @@ async fn strict_duplicate_scan_can_finish_while_same_scope_library_scan_is_retry
         .await?;
     let tag = f.submit(tag_request("Inbox", &["date"])).await?;
     f.finished(&duplicates, JobStatus::Completed).await?;
-    assert_eq!(f.status(&scan).await?.status, JobStatus::Running);
+    let scan_status = f.status(&scan).await?.run_status;
+    assert!(!scan_status.state.is_terminal());
+    assert!(scan_status.retry.is_some());
     assert_eq!(f.items(&duplicates).await?.len(), 2);
     assert_eq!(f.catalog.requests(), 0);
     f.wait_blockers(&tag, &[&scan]).await?;

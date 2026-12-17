@@ -6,6 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use musicdrawer::domain::jobs::{RunResult, RunState, RunStatus};
 use musicdrawer::{
     application::Application,
     domain::{
@@ -66,7 +67,7 @@ struct Step {
 struct QueueRow {
     job_id: String,
     listener_source_id: Option<String>,
-    status: JobStatus,
+    state: RunState,
     file_waiting: i64,
 }
 
@@ -193,10 +194,14 @@ impl Fixture {
         let path = format!("/api/jobs/{id}");
         let job: Job = eventually(&format!("job {id} to finish"), || async {
             let job: Job = self.get(&path).await?;
-            Ok(job.status.is_terminal().then_some(job))
+            Ok(job.run_status.state.is_terminal().then_some(job))
         })
         .await?;
-        assert_eq!(job.status, status, "{job:?}");
+        let expected_run = RunStatus::from(status);
+        assert_eq!(job.run_status.state, expected_run.state, "{job:?}");
+        if status != JobStatus::Cancelled {
+            assert_eq!(job.run_status.result, expected_run.result, "{job:?}");
+        }
         Ok(job)
     }
 
@@ -223,13 +228,17 @@ impl Fixture {
             let rows = self.batches(source, 0, 100).await?;
             assert!(rows.len() <= count, "unexpected listener batches: {rows:?}");
             for row in &rows {
-                if row.job.status.is_terminal() {
-                    assert_eq!(row.job.status, JobStatus::Completed, "{row:?}");
+                if row.job.run_status.state.is_terminal() {
+                    assert_eq!(
+                        row.job.run_status.result,
+                        Some(RunResult::Succeeded),
+                        "{row:?}"
+                    );
                 }
             }
-            let finished = rows
-                .iter()
-                .all(|row| row.job.status == JobStatus::Completed && row.ended_at.is_some());
+            let finished = rows.iter().all(|row| {
+                row.job.run_status.result == Some(RunResult::Succeeded) && row.ended_at.is_some()
+            });
             Ok((rows.len() == count && finished).then_some(rows))
         })
         .await
@@ -246,7 +255,9 @@ impl Fixture {
                 projected.next().is_none(),
                 "duplicate listener queue entries"
             );
-            Ok(row.filter(|row| row.status == JobStatus::Running && row.file_waiting > 0))
+            Ok(row.filter(|row| {
+                matches!(row.state, RunState::Running | RunState::Waiting) && row.file_waiting > 0
+            }))
         })
         .await
     }
@@ -739,7 +750,11 @@ async fn batch_scan_expands_later_tag_and_archive_steps_without_publishing_again
         ]
     );
     for step in &detail.steps {
-        assert_eq!(step.job.status, JobStatus::Completed, "{step:?}");
+        assert_eq!(
+            step.job.run_status.result,
+            Some(RunResult::Succeeded),
+            "{step:?}"
+        );
         assert_eq!(step.attempts.len(), 1, "{step:?}");
     }
     let scanned = fixture.items(&detail.steps[0].job).await?;
@@ -791,9 +806,12 @@ async fn pause_preserves_the_queued_archive_settings_and_resume_only_accepts_new
     assert_eq!(current.job.id, running.job_id);
     assert!(current.ended_at.is_none());
     assert_batch(&current, &source, &scan, "organize", "added", 1);
-    let detail = fixture.workflow(&running.job_id).await?;
-    assert_eq!(detail.steps[0].job.status, JobStatus::Running);
-    assert_eq!(detail.steps[1].job.status, JobStatus::Queued);
+    let detail = eventually("the listener scan waits for its locked file", || async {
+        let detail = fixture.workflow(&running.job_id).await?;
+        Ok((detail.steps[0].job.run_status.state == RunState::Waiting).then_some(detail))
+    })
+    .await?;
+    assert_eq!(detail.steps[1].job.run_status.state, RunState::Queued);
 
     config["enabled"] = json!(false);
     config["plans"][0]["steps"][1] =
@@ -883,7 +901,8 @@ async fn cancelling_the_current_batch_leaves_the_listener_ready_for_the_next_sca
     let cancelled = fixture.batches(&source, 0, 1).await?;
     assert_eq!(cancelled.len(), 1);
     assert_eq!(cancelled[0].job.id, *id);
-    assert_eq!(cancelled[0].job.status, JobStatus::Cancelled);
+    assert_eq!(cancelled[0].job.run_status.state, RunState::Cancelled);
+    assert!(cancelled[0].ended_at.is_some());
     assert_batch(&cancelled[0], &source, &scan, "organize", "added", 1);
     let listener = fixture.listener(&source).await?;
     assert!(listener.enabled);
@@ -899,10 +918,14 @@ async fn cancelling_the_current_batch_leaves_the_listener_ready_for_the_next_sca
     let next = fixture.scan("Inbox/Incoming").await?;
     let batches = eventually("a completed batch after cancellation", || async {
         let rows = fixture.batches(&source, 0, 100).await?;
-        Ok((rows.len() == 2 && rows[0].job.status.is_terminal()).then_some(rows))
+        Ok((rows.len() == 2 && rows[0].job.run_status.state.is_terminal()).then_some(rows))
     })
     .await?;
-    assert_eq!(batches[0].job.status, JobStatus::Completed, "{batches:?}");
+    assert_eq!(
+        batches[0].job.run_status.result,
+        Some(RunResult::Succeeded),
+        "{batches:?}"
+    );
     assert_batch(&batches[0], &source, &next, "organize", "added", 1);
     assert_eq!(batches[1].job.id, *id);
     assert!(fixture.root.join("Inbox/Incoming/Second.wav").is_file());

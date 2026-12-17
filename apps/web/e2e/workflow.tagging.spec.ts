@@ -96,7 +96,7 @@ test('tags a whole folder with the chosen match mode', async ({ page, request })
 
 test('tags every missing-tag file of an in-place archive job from the job page', async ({ page, request }) => {
   const jobs = (await (await request.get('/api/jobs')).json()) as ApiJob[];
-  const existing = jobs.find((job) => job.kind === 'archive_music' && job.directory === FIXTURE_DIRECTORY && job.status === 'partially_failed');
+  const existing = jobs.find((job) => job.kind === 'archive_music' && job.directory === FIXTURE_DIRECTORY && job.result === 'partially_failed');
   const archive = existing ?? await archiveInPlace(request, FIXTURE_DIRECTORY);
   await expectJobCounts(request, archive.id, { missing_tags: EXPECTED_RENAME.missingTags }, 'partially_failed');
   await openJob(page, archive.id);

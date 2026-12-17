@@ -208,7 +208,8 @@ export function RunZone({ result, kind, block = false, showOutputs = true }: { r
   return (
     <div className={classes.run} data-block={block || undefined} data-outcome={result.outcome}>
       <span className={classes.runCaption}>{t('fileList.thisRun')}</span>
-      <Badge variant="light" color={OUTCOME_COLORS[result.outcome]} size="sm">
+      <Badge variant="light" color={OUTCOME_COLORS[result.outcome]} size="sm"
+        classNames={{ root: classes.resultBadge, label: classes.resultBadgeLabel }}>
         {outcomeLabel(t, kind, result.outcome)}
       </Badge>
       {[...reasonLabels].map((label) => <span className={classes.reason} key={label}>{label}</span>)}

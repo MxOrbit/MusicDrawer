@@ -4,6 +4,10 @@
   min-width: 0;
 }
 
+.runStatus {
+  min-width: 7rem;
+}
+
 .listeners {
   list-style: none;
   margin: 0;

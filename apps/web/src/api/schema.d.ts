@@ -230,6 +230,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/{id}/diagnostics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a page of result rows and their recorded file diagnostics from the same snapshot. */
+        get: operations["job_diagnostics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/{id}/duplicates": {
         parameters: {
             query?: never;
@@ -402,6 +419,23 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["resume"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{id}/retry-selection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check the complete selection before opening a new task form. */
+        post: operations["job_retry_selection"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1038,6 +1072,13 @@ export interface components {
             track_filename_template: string | null;
             track_skip_missing_filename?: boolean | null;
         };
+        ArchiveRootCause: {
+            /** @description Inventory ID for selecting the file or retrieving its recorded result. */
+            file_id?: string | null;
+            path: string;
+            /** @description Job result row ID for the details endpoint. */
+            row_id?: string | null;
+        };
         /** @description The caller chooses the input scope and mode for each run. */
         ArchiveRuleOptions: {
             albums?: null | components["schemas"]["AlbumRule"];
@@ -1512,7 +1553,7 @@ export interface components {
         InventoryChange: "discovered" | "updated" | "moved" | "removed" | "replaced" | "unchanged" | "unreadable";
         /** @enum {string} */
         ItemStatus: "updated" | "unchanged" | "skipped" | "failed";
-        Job: {
+        Job: components["schemas"]["RunStatus"] & {
             archive_music?: null | components["schemas"]["MusicArchiveOptions"];
             can_resume: boolean;
             cleanup_scan?: null | components["schemas"]["CleanupOptions"];
@@ -1531,7 +1572,6 @@ export interface components {
             /** Format: int64 */
             missing_tags: number;
             origin?: null | components["schemas"]["JobOrigin"];
-            progress?: null | components["schemas"]["JobProgress"];
             reason?: string | null;
             recovery?: null | components["schemas"]["JobRecovery"];
             /**
@@ -1543,7 +1583,7 @@ export interface components {
             selected_count?: number | null;
             /** Format: int64 */
             skipped: number;
-            status: components["schemas"]["JobStatus"];
+            stages: components["schemas"]["StageProgress"][];
             tagging?: components["schemas"]["TaggingOptions"];
             trigger: components["schemas"]["JobTrigger"];
             /** Format: int64 */
@@ -1557,6 +1597,10 @@ export interface components {
             reason: string;
             /** Format: int64 */
             started_at?: number | null;
+        };
+        JobDiagnostic: {
+            details: components["schemas"]["JobFileDetails"];
+            file: components["schemas"]["JobFile"];
         };
         JobFile: {
             current?: null | components["schemas"]["FileRecord"];
@@ -1572,6 +1616,8 @@ export interface components {
             archive_conflicting_paths?: string[];
             /** @description Verified deletion checkpoints for this losing copy or for the copies this file won against. */
             archive_deletion_previews?: components["schemas"]["ArchiveDeletionPreview"][];
+            /** @description Archive dependency paths and their result rows in this job, when known. */
+            archive_root_causes?: components["schemas"]["ArchiveRootCause"][];
             archive_selection?: null | components["schemas"]["ArchiveSelectionReport"];
             attachments?: components["schemas"]["AttachmentResult"][];
             collision_kept?: boolean;
@@ -1609,7 +1655,7 @@ export interface components {
             trigger_id: string;
         };
         /** @enum {string} */
-        JobOutcome: "discovered" | "updated" | "moved" | "removed" | "replaced" | "unchanged" | "unreadable" | "skipped" | "failed" | "no_data" | "missing_tags";
+        JobOutcome: "discovered" | "updated" | "moved" | "removed" | "replaced" | "unchanged" | "unreadable" | "skipped" | "failed" | "blocked" | "needs_review" | "no_data" | "missing_tags";
         JobOutcomeCount: {
             /** Format: int64 */
             count: number;
@@ -1617,14 +1663,6 @@ export interface components {
         };
         /** @enum {string} */
         JobPhase: "enumerating" | "computing_scope" | "planning_archive" | "checking_conflicts" | "executing" | "finalizing" | "cancelling";
-        JobProgress: {
-            /** Format: int64 */
-            completed: number | null;
-            paused: boolean;
-            phase: components["schemas"]["JobPhase"];
-            /** Format: int64 */
-            total: number | null;
-        };
         /** @enum {string} */
         JobRecovery: "resume" | "restart" | "unavailable";
         JobSelection: {
@@ -1635,6 +1673,11 @@ export interface components {
             job_id: string;
             /** @enum {string} */
             mode: "missing_tags";
+        } | {
+            ids: string[];
+            job_id: string;
+            /** @enum {string} */
+            mode: "retry_items";
         };
         /** @description Times ending in `_at` are Unix milliseconds. Durations are milliseconds. */
         JobStatistics: {
@@ -1811,10 +1854,10 @@ export interface components {
         };
         /** @enum {string} */
         OutputConflict: "skip" | "keep_both";
-        PlanResult: {
+        PlanResult: components["schemas"]["RunStatus"] & {
             job_id: string;
             plan_id: string;
-            status: components["schemas"]["JobStatus"];
+            stages: components["schemas"]["StageProgress"][];
         };
         PlanStep: {
             id: string;
@@ -1904,7 +1947,7 @@ export interface components {
             path: string;
         };
         /** @description A flat graph keeps shared predecessors and their live waits in one place. */
-        QueueNode: {
+        QueueNode: components["schemas"]["RunStatus"] & {
             blockers: components["schemas"]["QueueBlocker"][];
             /** @description A queued manual cleanup shown under its original scan. */
             cleanup_operation: boolean;
@@ -1917,9 +1960,8 @@ export interface components {
             kind: components["schemas"]["JobKind"];
             listener_directory?: string | null;
             listener_source_id?: string | null;
-            progress?: null | components["schemas"]["JobProgress"];
             provider_waiting: components["schemas"]["ProviderWaiting"][];
-            status: components["schemas"]["JobStatus"];
+            stages: components["schemas"]["StageProgress"][];
             step?: null | components["schemas"]["QueueStep"];
             work_waiting: components["schemas"]["WorkWaiting"][];
         };
@@ -2030,6 +2072,10 @@ export interface components {
             /** Format: int64 */
             updated: number;
         };
+        RetrySelection: {
+            /** @description The exact, nonempty set of selected inventory file IDs. */
+            ids: string[];
+        };
         RuleConfig: {
             /** @enum {string} */
             kind: "tag";
@@ -2051,6 +2097,52 @@ export interface components {
         RunImpact: {
             affected_runs: string[];
         };
+        RunReminders: {
+            /** Format: int64 */
+            needs_review: number;
+            /** Format: int64 */
+            related_incomplete: number;
+        };
+        /** @enum {string} */
+        RunResult: "succeeded" | "partially_failed" | "failed" | "partially_completed";
+        RunRetry: {
+            /**
+             * Format: int32
+             * @description Attempt number, including the initial execution.
+             */
+            attempt: number;
+            /**
+             * Format: int32
+             * @description Attempt limit for the current error class and the remaining shared budget.
+             */
+            max_attempts: number;
+            /**
+             * Format: int64
+             * @description Milliseconds since the Unix epoch (UTC).
+             */
+            next_at: number | null;
+            reason: string;
+        };
+        /** @enum {string} */
+        RunState: "queued" | "running" | "waiting" | "recovering" | "finished" | "cancelled";
+        RunStatus: {
+            reminders: components["schemas"]["RunReminders"];
+            result: null | components["schemas"]["RunResult"];
+            retry: null | components["schemas"]["RunRetry"];
+            state: components["schemas"]["RunState"];
+            wait: null | components["schemas"]["RunWait"];
+        };
+        RunWait: {
+            detail: string;
+            /**
+             * Format: int64
+             * @description Timer wake in UTC Unix milliseconds. Signal-based waits use null.
+             */
+            next_at: number | null;
+            reason: components["schemas"]["RunWaitReason"];
+        };
+        /** @enum {string} */
+        RunWaitReason: "contention" | "unavailable" | "rate_limited";
         SavedRule: components["schemas"]["TaskRule"] & {
             affected_runs: string[];
         };
@@ -2185,6 +2277,20 @@ export interface components {
         SourceView: components["schemas"]["Source"] & {
             latest_runs: components["schemas"]["PlanResult"][];
         };
+        StageProgress: {
+            /** Format: int64 */
+            completed: number | null;
+            /** Format: int64 */
+            elapsed_ms: number;
+            phase: components["schemas"]["JobPhase"];
+            state: components["schemas"]["StageState"];
+            /** Format: int64 */
+            total: number | null;
+            /** Format: double */
+            units_per_second: number | null;
+        };
+        /** @enum {string} */
+        StageState: "active" | "waiting" | "finished";
         /** @description Cumulative across files. Several files may be in a stage simultaneously. */
         StageTimings: {
             /** Format: int64 */
@@ -2484,6 +2590,14 @@ export interface operations {
                 };
             };
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2998,6 +3112,69 @@ export interface operations {
             };
         };
     };
+    job_diagnostics: {
+        parameters: {
+            query?: {
+                /** @description Directory relative to the music root. Empty selects the root. */
+                directory?: string;
+                /** @description Case-insensitive substring of the filename or path. Library searches also match track titles and album names. */
+                q?: string;
+                title?: string;
+                artist?: string;
+                album?: string;
+                album_artist?: string;
+                date?: string;
+                disc?: number;
+                track?: number;
+                /** @description Restrict job results by the reason recorded during the run. */
+                reason?: string;
+                /** @description Restrict job results by their status during the run. */
+                status?: components["schemas"]["ItemStatus"];
+                /** @description Restrict library-scan results by their observed change. */
+                observation?: components["schemas"]["InventoryChange"];
+                /** @description Comma-separated job outcomes. A row can match any selected outcome. An empty value matches none. */
+                outcomes?: string;
+                /** @description Include normally hidden no-op job results. */
+                include_unchanged?: boolean;
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    /** @description Opaque revision for comparing pages of the same job export */
+                    "X-Diagnostics-Snapshot"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobDiagnostic"][];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     list_duplicates: {
         parameters: {
             query?: {
@@ -3435,6 +3612,55 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Job"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    job_retry_selection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RetrySelection"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetrySelection"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             404: {

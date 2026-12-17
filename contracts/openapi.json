@@ -162,6 +162,16 @@
               }
             }
           },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "409": {
             "description": "",
             "content": {
@@ -1016,6 +1026,211 @@
         }
       }
     },
+    "/api/jobs/{id}/diagnostics": {
+      "get": {
+        "tags": [
+          "job_diagnostics"
+        ],
+        "summary": "Read a page of result rows and their recorded file diagnostics from the same snapshot.",
+        "operationId": "job_diagnostics",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "directory",
+            "in": "query",
+            "description": "Directory relative to the music root. Empty selects the root.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Case-insensitive substring of the filename or path. Library searches also match track titles and album names.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "title",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "artist",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "album",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "album_artist",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "disc",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "track",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "description": "Restrict job results by the reason recorded during the run.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Restrict job results by their status during the run.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ItemStatus"
+            }
+          },
+          {
+            "name": "observation",
+            "in": "query",
+            "description": "Restrict library-scan results by their observed change.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/InventoryChange"
+            }
+          },
+          {
+            "name": "outcomes",
+            "in": "query",
+            "description": "Comma-separated job outcomes. A row can match any selected outcome. An empty value matches none.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "include_unchanged",
+            "in": "query",
+            "description": "Include normally hidden no-op job results.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "headers": {
+              "X-Diagnostics-Snapshot": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Opaque revision for comparing pages of the same job export"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/JobDiagnostic"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/{id}/duplicates": {
       "get": {
         "tags": [
@@ -1797,6 +2012,77 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{id}/retry-selection": {
+      "post": {
+        "tags": [
+          "job_diagnostics"
+        ],
+        "summary": "Check the complete selection before opening a new task form.",
+        "operationId": "job_retry_selection",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetrySelection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetrySelection"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -4470,6 +4756,31 @@
           }
         }
       },
+      "ArchiveRootCause": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "file_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Inventory ID for selecting the file or retrieving its recorded result."
+          },
+          "path": {
+            "type": "string"
+          },
+          "row_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Job result row ID for the details endpoint."
+          }
+        }
+      },
       "ArchiveRuleOptions": {
         "type": "object",
         "description": "The caller chooses the input scope and mode for each run.",
@@ -6465,159 +6776,159 @@
         ]
       },
       "Job": {
-        "type": "object",
-        "required": [
-          "id",
-          "kind",
-          "directory",
-          "trigger",
-          "can_resume",
-          "revision",
-          "created_at",
-          "status",
-          "updated",
-          "unchanged",
-          "skipped",
-          "failed",
-          "missing_tags"
-        ],
-        "properties": {
-          "archive_music": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/MusicArchiveOptions"
-              }
-            ]
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/RunStatus"
           },
-          "can_resume": {
-            "type": "boolean"
-          },
-          "cleanup_scan": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/CleanupOptions"
-              }
-            ]
-          },
-          "created_at": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Milliseconds since the Unix epoch (UTC)."
-          },
-          "directory": {
-            "type": "string"
-          },
-          "duplicates": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/DuplicateOptions"
-              }
-            ]
-          },
-          "failed": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "failure": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/FileError",
-                "description": "Cause of a failed run, or the latest run-level error while it retries."
-              }
-            ]
-          },
-          "id": {
-            "type": "string"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/JobKind"
-          },
-          "missing_tags": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "origin": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/JobOrigin"
-              }
-            ]
-          },
-          "progress": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/JobProgress"
-              }
-            ]
-          },
-          "reason": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "recovery": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/JobRecovery"
-              }
-            ]
-          },
-          "revision": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Changes when persistent job results change, even when counts stay the same."
-          },
-          "selected_count": {
-            "type": [
-              "integer",
-              "null"
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "kind",
+              "directory",
+              "trigger",
+              "can_resume",
+              "stages",
+              "revision",
+              "created_at",
+              "updated",
+              "unchanged",
+              "skipped",
+              "failed",
+              "missing_tags"
             ],
-            "format": "int64"
-          },
-          "skipped": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "status": {
-            "$ref": "#/components/schemas/JobStatus"
-          },
-          "tagging": {
-            "$ref": "#/components/schemas/TaggingOptions"
-          },
-          "trigger": {
-            "$ref": "#/components/schemas/JobTrigger"
-          },
-          "unchanged": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "updated": {
-            "type": "integer",
-            "format": "int64"
+            "properties": {
+              "archive_music": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/MusicArchiveOptions"
+                  }
+                ]
+              },
+              "can_resume": {
+                "type": "boolean"
+              },
+              "cleanup_scan": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CleanupOptions"
+                  }
+                ]
+              },
+              "created_at": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Milliseconds since the Unix epoch (UTC)."
+              },
+              "directory": {
+                "type": "string"
+              },
+              "duplicates": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DuplicateOptions"
+                  }
+                ]
+              },
+              "failed": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "failure": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/FileError",
+                    "description": "Cause of a failed run, or the latest run-level error while it retries."
+                  }
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/components/schemas/JobKind"
+              },
+              "missing_tags": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "origin": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/JobOrigin"
+                  }
+                ]
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "recovery": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/JobRecovery"
+                  }
+                ]
+              },
+              "revision": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Changes when persistent job results change, even when counts stay the same."
+              },
+              "selected_count": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64"
+              },
+              "skipped": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "stages": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/StageProgress"
+                }
+              },
+              "tagging": {
+                "$ref": "#/components/schemas/TaggingOptions"
+              },
+              "trigger": {
+                "$ref": "#/components/schemas/JobTrigger"
+              },
+              "unchanged": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "updated": {
+                "type": "integer",
+                "format": "int64"
+              }
+            }
           }
-        }
+        ]
       },
       "JobAttempt": {
         "type": "object",
@@ -6639,6 +6950,21 @@
               "null"
             ],
             "format": "int64"
+          }
+        }
+      },
+      "JobDiagnostic": {
+        "type": "object",
+        "required": [
+          "file",
+          "details"
+        ],
+        "properties": {
+          "details": {
+            "$ref": "#/components/schemas/JobFileDetails"
+          },
+          "file": {
+            "$ref": "#/components/schemas/JobFile"
           }
         }
       },
@@ -6710,6 +7036,13 @@
               "$ref": "#/components/schemas/ArchiveDeletionPreview"
             },
             "description": "Verified deletion checkpoints for this losing copy or for the copies this file won against."
+          },
+          "archive_root_causes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArchiveRootCause"
+            },
+            "description": "Archive dependency paths and their result rows in this job, when known."
           },
           "archive_selection": {
             "oneOf": [
@@ -6900,6 +7233,8 @@
           "unreadable",
           "skipped",
           "failed",
+          "blocked",
+          "needs_review",
           "no_data",
           "missing_tags"
         ]
@@ -6931,37 +7266,6 @@
           "finalizing",
           "cancelling"
         ]
-      },
-      "JobProgress": {
-        "type": "object",
-        "required": [
-          "phase",
-          "completed",
-          "total",
-          "paused"
-        ],
-        "properties": {
-          "completed": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64"
-          },
-          "paused": {
-            "type": "boolean"
-          },
-          "phase": {
-            "$ref": "#/components/schemas/JobPhase"
-          },
-          "total": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64"
-          }
-        }
       },
       "JobRecovery": {
         "type": "string",
@@ -7008,6 +7312,32 @@
                 "type": "string",
                 "enum": [
                   "missing_tags"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A selection that must still be safe to retry from this source job.",
+            "required": [
+              "job_id",
+              "ids",
+              "mode"
+            ],
+            "properties": {
+              "ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "job_id": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "retry_items"
                 ]
               }
             }
@@ -7687,23 +8017,33 @@
         ]
       },
       "PlanResult": {
-        "type": "object",
-        "required": [
-          "plan_id",
-          "job_id",
-          "status"
-        ],
-        "properties": {
-          "job_id": {
-            "type": "string"
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/RunStatus"
           },
-          "plan_id": {
-            "type": "string"
-          },
-          "status": {
-            "$ref": "#/components/schemas/JobStatus"
+          {
+            "type": "object",
+            "required": [
+              "plan_id",
+              "job_id",
+              "stages"
+            ],
+            "properties": {
+              "job_id": {
+                "type": "string"
+              },
+              "plan_id": {
+                "type": "string"
+              },
+              "stages": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/StageProgress"
+                }
+              }
+            }
           }
-        }
+        ]
       },
       "PlanStep": {
         "type": "object",
@@ -7971,96 +8311,96 @@
         }
       },
       "QueueNode": {
-        "type": "object",
-        "description": "A flat graph keeps shared predecessors and their live waits in one place.",
-        "required": [
-          "id",
-          "job_id",
-          "kind",
-          "status",
-          "deletion",
-          "cleanup_operation",
-          "blockers",
-          "provider_waiting",
-          "file_waiting",
-          "work_waiting"
-        ],
-        "properties": {
-          "blockers": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/QueueBlocker"
-            }
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/RunStatus"
           },
-          "cleanup_operation": {
-            "type": "boolean",
-            "description": "A queued manual cleanup shown under its original scan."
-          },
-          "deletion": {
-            "type": "boolean"
-          },
-          "file_waiting": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "id": {
-            "type": "string",
-            "description": "Unique queue operation. A deletion opens its original duplicate scan."
-          },
-          "job_id": {
-            "type": "string"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/JobKind"
-          },
-          "listener_directory": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "listener_source_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "progress": {
-            "oneOf": [
-              {
-                "type": "null"
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "job_id",
+              "kind",
+              "stages",
+              "deletion",
+              "cleanup_operation",
+              "blockers",
+              "provider_waiting",
+              "file_waiting",
+              "work_waiting"
+            ],
+            "properties": {
+              "blockers": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/QueueBlocker"
+                }
               },
-              {
-                "$ref": "#/components/schemas/JobProgress"
-              }
-            ]
-          },
-          "provider_waiting": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ProviderWaiting"
-            }
-          },
-          "status": {
-            "$ref": "#/components/schemas/JobStatus"
-          },
-          "step": {
-            "oneOf": [
-              {
-                "type": "null"
+              "cleanup_operation": {
+                "type": "boolean",
+                "description": "A queued manual cleanup shown under its original scan."
               },
-              {
-                "$ref": "#/components/schemas/QueueStep"
+              "deletion": {
+                "type": "boolean"
+              },
+              "file_waiting": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "id": {
+                "type": "string",
+                "description": "Unique queue operation. A deletion opens its original duplicate scan."
+              },
+              "job_id": {
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/components/schemas/JobKind"
+              },
+              "listener_directory": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "listener_source_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "provider_waiting": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ProviderWaiting"
+                }
+              },
+              "stages": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/StageProgress"
+                }
+              },
+              "step": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/QueueStep"
+                  }
+                ]
+              },
+              "work_waiting": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/WorkWaiting"
+                }
               }
-            ]
-          },
-          "work_waiting": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/WorkWaiting"
             }
           }
-        }
+        ],
+        "description": "A flat graph keeps shared predecessors and their live waits in one place."
       },
       "QueueStep": {
         "type": "object",
@@ -8482,6 +8822,22 @@
           }
         }
       },
+      "RetrySelection": {
+        "type": "object",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The exact, nonempty set of selected inventory file IDs."
+          }
+        },
+        "additionalProperties": false
+      },
       "RuleConfig": {
         "oneOf": [
           {
@@ -8572,6 +8928,157 @@
             }
           }
         }
+      },
+      "RunReminders": {
+        "type": "object",
+        "required": [
+          "needs_review",
+          "related_incomplete"
+        ],
+        "properties": {
+          "needs_review": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "related_incomplete": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "RunResult": {
+        "type": "string",
+        "enum": [
+          "succeeded",
+          "partially_failed",
+          "failed",
+          "partially_completed"
+        ]
+      },
+      "RunRetry": {
+        "type": "object",
+        "required": [
+          "attempt",
+          "max_attempts",
+          "next_at",
+          "reason"
+        ],
+        "properties": {
+          "attempt": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Attempt number, including the initial execution.",
+            "minimum": 0
+          },
+          "max_attempts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Attempt limit for the current error class and the remaining shared budget.",
+            "minimum": 0
+          },
+          "next_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Milliseconds since the Unix epoch (UTC)."
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "RunState": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "running",
+          "waiting",
+          "recovering",
+          "finished",
+          "cancelled"
+        ]
+      },
+      "RunStatus": {
+        "type": "object",
+        "required": [
+          "state",
+          "result",
+          "reminders",
+          "retry",
+          "wait"
+        ],
+        "properties": {
+          "reminders": {
+            "$ref": "#/components/schemas/RunReminders"
+          },
+          "result": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RunResult"
+              }
+            ]
+          },
+          "retry": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RunRetry"
+              }
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/RunState"
+          },
+          "wait": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RunWait"
+              }
+            ]
+          }
+        }
+      },
+      "RunWait": {
+        "type": "object",
+        "required": [
+          "reason",
+          "detail",
+          "next_at"
+        ],
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "next_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Timer wake in UTC Unix milliseconds. Signal-based waits use null."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/RunWaitReason"
+          }
+        }
+      },
+      "RunWaitReason": {
+        "type": "string",
+        "enum": [
+          "contention",
+          "unavailable",
+          "rate_limited"
+        ]
       },
       "SavedRule": {
         "allOf": [
@@ -9075,6 +9582,58 @@
               }
             }
           }
+        ]
+      },
+      "StageProgress": {
+        "type": "object",
+        "required": [
+          "phase",
+          "state",
+          "completed",
+          "total",
+          "elapsed_ms",
+          "units_per_second"
+        ],
+        "properties": {
+          "completed": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "elapsed_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/JobPhase"
+          },
+          "state": {
+            "$ref": "#/components/schemas/StageState"
+          },
+          "total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "units_per_second": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          }
+        }
+      },
+      "StageState": {
+        "type": "string",
+        "enum": [
+          "active",
+          "waiting",
+          "finished"
         ]
       },
       "StageTimings": {

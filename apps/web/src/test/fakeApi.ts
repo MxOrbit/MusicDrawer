@@ -47,6 +47,8 @@ import { defaultTaggingOptions, normalizeTagging } from '../features/tagging/opt
 
 /** The result type the server records for a result. Organizers report missing input tags, a tag job reports an empty answer. */
 export function deriveOutcome(result: Omit<FileResult, 'outcome'>, kind?: JobKind): JobOutcome {
+  if (result.reason === 'archive_dependency_failed') return 'blocked';
+  if (result.reason === 'recovery_unavailable') return 'needs_review';
   if (kind === 'scan' && result.observation) return result.observation;
   if (result.status === 'failed' || result.status === 'updated') return result.status;
   if (kind !== 'tag' && result.reason === 'missing_tags') return 'missing_tags';
@@ -56,6 +58,7 @@ export function deriveOutcome(result: Omit<FileResult, 'outcome'>, kind?: JobKin
 }
 
 export function makeJob(overrides: Partial<Job> = {}): Job {
+  const state = overrides.state ?? 'finished';
   return {
     id: 'job-1',
     kind: 'scan',
@@ -68,7 +71,12 @@ export function makeJob(overrides: Partial<Job> = {}): Job {
     can_resume: false,
     revision: 1,
     created_at: Date.UTC(2026, 11, 10, 8, 0, 0),
-    status: 'completed',
+    state,
+    result: state === 'finished' ? 'succeeded' : null,
+    reminders: { needs_review: 0, related_incomplete: 0 },
+    retry: null,
+    wait: null,
+    stages: [],
     reason: null,
     updated: 0,
     unchanged: 0,
@@ -79,13 +87,18 @@ export function makeJob(overrides: Partial<Job> = {}): Job {
   };
 }
 
-/** A file of the library as the server records it. The ID follows the index, so tests can name it. */
 export function makeQueueNode(job: Job, overrides: Partial<QueueNode> = {}): QueueNode {
+  const state = overrides.state ?? job.state;
   return {
     id: job.id,
     job_id: job.id,
     kind: job.kind,
-    status: job.status,
+    state,
+    result: state === job.state ? job.result : null,
+    reminders: job.reminders,
+    retry: job.retry,
+    wait: job.wait,
+    stages: job.stages,
     deletion: false,
     cleanup_operation: false,
     blockers: [],
@@ -96,6 +109,7 @@ export function makeQueueNode(job: Job, overrides: Partial<QueueNode> = {}): Que
   };
 }
 
+/** A file of the library as the server records it. The ID follows the index, so tests can name it. */
 export function makeFile(index: number, overrides: Partial<FileRecord> = {}): FileRecord {
   const path = overrides.path ?? `Inbox/track-${String(index).padStart(4, '0')}.flac`;
   return {
@@ -451,7 +465,7 @@ export function createFakeApi(state: FakeApiState) {
 
   function queueJob(options: Partial<Job>): Job {
     while (state.jobs.some((job) => job.id === `job-${nextJob}`)) nextJob += 1;
-    const job = makeJob({ ...options, id: `job-${nextJob++}`, status: 'queued' });
+    const job = makeJob({ ...options, id: `job-${nextJob++}`, state: 'queued' });
     state.jobs = [job, ...state.jobs];
     return job;
   }
@@ -697,7 +711,11 @@ export function createFakeApi(state: FakeApiState) {
       if (!isJobActive(job)) throw new ApiError(409, 'job_already_finished', 'Job has finished');
       cancelled.push(id);
       const recovery = request.confirmation?.recovery ?? 'resume';
-      const stopped: Job = { ...job, status: 'cancelled', reason: null, progress: undefined, recovery, can_resume: recovery !== 'unavailable' };
+      const stopped: Job = {
+        ...job, state: 'cancelled', result: null, reason: null, retry: null, wait: null,
+        stages: job.stages.map((stage) => ({ ...stage, state: 'finished' })),
+        recovery, can_resume: recovery !== 'unavailable',
+      };
       state.jobs = state.jobs.map((candidate) => candidate.id === id ? stopped : candidate);
       return stopped;
     },
@@ -712,7 +730,10 @@ export function createFakeApi(state: FakeApiState) {
         throw new ApiError(409, 'job_not_resumable', 'Job cannot be resumed');
       }
       resumed.push(id);
-      const continued: Job = { ...job, status: 'queued', can_resume: false, recovery: undefined, revision: job.revision + 1 };
+      const continued: Job = {
+        ...job, state: 'queued', result: null, reason: null, retry: null, wait: null, stages: [],
+        can_resume: false, recovery: undefined, revision: job.revision + 1,
+      };
       state.jobs = state.jobs.map((candidate) => candidate.id === id ? continued : candidate);
       return continued;
     },
@@ -806,6 +827,19 @@ export function createFakeApi(state: FakeApiState) {
       });
       getJob(jobId);
       return jobMatches(jobId, query).slice(offset, offset + limit);
+    },
+    async listJobDiagnostics(jobId, query, offset, limit) {
+      const job = getJob(jobId);
+      const rows = jobMatches(jobId, query).slice(offset, offset + limit).map((file) => {
+        const details = state.fileDetails?.[`${jobId}/${file.id}`];
+        if (details instanceof Error) throw details;
+        return { file, details: details ?? { file_errors: [], sources: [] } };
+      });
+      return { rows, snapshot: String(job.revision) };
+    },
+    async validateRetrySelection(jobId, ids) {
+      getJob(jobId);
+      return { ids: [...ids] };
     },
     async selectJobFiles(jobId, query, selectedIds) {
       selectionRequests.push({ jobId, query, selectedIds });

@@ -310,19 +310,15 @@ pub(super) async fn contract(url: &str, store: &Store, fixture: &mut Fixture) ->
         assert_eq!(members, [steps[0].job.id.clone(), steps[1].job.id.clone()]);
         tx.commit().await?;
     });
-    let latest = reopened.latest_plan_runs(&folder.id).await?;
+    let latest = reopened.latest_plan_run_ids(&folder.id).await?;
     assert_eq!(
         latest
             .iter()
-            .map(|result| (
-                result.plan_id.as_str(),
-                result.job_id.as_str(),
-                result.status
-            ))
+            .map(|(plan, job)| (plan.as_str(), job.as_str()))
             .collect::<Vec<_>>(),
         [
-            ("main", other_tick.id.as_str(), JobStatus::Queued),
-            ("secondary", manual.id.as_str(), JobStatus::Queued)
+            ("main", other_tick.id.as_str()),
+            ("secondary", manual.id.as_str())
         ]
     );
 
@@ -839,11 +835,11 @@ async fn scan_import_contract(
         assert_eq!(pending, 0);
         tx.commit().await?;
     });
-    let latest = store.latest_plan_runs(&folder.id).await?;
+    let latest = store.latest_plan_run_ids(&folder.id).await?;
     assert_eq!(latest.len(), 2);
-    assert_eq!(latest[0].job_id, batch.id);
-    assert_eq!(latest[1].status, JobStatus::Completed);
-    assert_eq!(latest[1].job_id, scan.id);
+    assert_eq!(latest[0].1, batch.id);
+    assert_eq!(latest[1].1, scan.id);
+    assert_eq!(store.snapshot(&scan.id).await?.context("latest scan")?.status, JobStatus::Completed);
     Ok(())
 }
 

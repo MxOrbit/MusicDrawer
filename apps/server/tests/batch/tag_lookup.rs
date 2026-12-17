@@ -1,5 +1,6 @@
 use anyhow::Context;
 use axum::{Json, extract::Request, response::IntoResponse};
+use musicdrawer::domain::jobs::{RunResult, RunStatus};
 use musicdrawer::{
     domain::{
         diagnostics::{FileErrorStage, JobFileDetails, LookupOutcome},
@@ -127,7 +128,12 @@ async fn run_tag(
     } else {
         JobStatus::Completed
     };
-    assert_eq!(job.status, expected, "{job:?} {result:?}");
+    let expected_run = RunStatus::from(expected);
+    assert_eq!(
+        (job.run_status.state, job.run_status.result),
+        (expected_run.state, expected_run.result),
+        "{job:?} {result:?}"
+    );
     Ok((result, details))
 }
 
@@ -226,7 +232,7 @@ async fn tag_waits_on_a_503_then_keeps_usable_fields_after_retry_exhaustion() ->
         }}),
     )
     .await?;
-    assert_eq!(independent.status, JobStatus::Completed);
+    assert_eq!(independent.run_status.result, Some(RunResult::Succeeded));
     assert_eq!(independent.unchanged, 1);
     assert_eq!(tag_stats(&app, &independent.id).await?.network_requests, 0);
     assert!(store.items(&job.id, 0, 1, None).await?.is_empty());
@@ -247,7 +253,7 @@ async fn tag_waits_on_a_503_then_keeps_usable_fields_after_retry_exhaustion() ->
     })
     .await??;
     let done = finish(&app, &job.id).await?;
-    assert_eq!(done.status, JobStatus::Completed);
+    assert_eq!(done.run_status.result, Some(RunResult::Succeeded));
     let (result, details) = tag_result(&app, &job.id).await?;
     assert_eq!(result.status, ItemStatus::Updated);
     assert_eq!(result.updated_fields, [TagField::Lyrics]);
@@ -305,7 +311,7 @@ async fn damaged_lyrics_are_reported_by_scan_duplicates_and_fill_only_tag() -> R
         json!({"kind":"tag", "tagging":{"catalogs":["musicbrainz"],"fields":["lyrics"]}}),
     ] {
         let job = submit_job(&app, body).await?;
-        assert_eq!(job.status, JobStatus::Completed);
+        assert_eq!(job.run_status.result, Some(RunResult::Succeeded));
         assert_eq!((job.skipped, job.failed), (0, 0));
         let (result, details) = tag_result(&app, &job.id).await?;
         assert_eq!(result.reason.as_deref(), Some("lyrics_unverified"));
@@ -817,7 +823,10 @@ async fn published_tag_replays_its_diagnostics_when_the_result_transaction_rolls
     sqlx::query("DROP TRIGGER fail_tag_details")
         .execute(&mut db)
         .await?;
-    assert_eq!(finish(&app, &job.id).await?.status, JobStatus::Completed);
+    assert_eq!(
+        finish(&app, &job.id).await?.run_status.result,
+        Some(RunResult::Succeeded)
+    );
     let (result, details) = tag_result(&app, &job.id).await?;
     assert_eq!(result.status, ItemStatus::Updated);
     assert_eq!(result.updated_fields, [TagField::Lyrics]);

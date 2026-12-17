@@ -4,14 +4,14 @@ import { useId, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../../api/ApiProvider';
 import { ApiError } from '../../api/errors';
-import { isJobActive, type CancelPreview, type CancelScope, type Job, type WorkflowStepSummary } from '../../api/types';
+import { isJobActive, isJobCancelling, type CancelPreview, type CancelScope, type Job, type WorkflowStepSummary } from '../../api/types';
 import { errorLabel } from './labels';
 import { useCancelJob } from './queries';
 import { workflowStepLabel } from './workflow';
 import { useWorkflowSummary } from './workflowQueries';
 
 type CancelActionsProps = {
-  job: Pick<Job, 'id' | 'kind' | 'status' | 'progress'>;
+  job: Pick<Job, 'id' | 'kind' | 'state' | 'stages'>;
   currentStep?: WorkflowStepSummary;
   steps?: readonly WorkflowStepSummary[];
   renderTrigger?: (request: () => void, busy: boolean, label: string) => ReactNode;
@@ -34,10 +34,11 @@ export function CancelActions({
   const acting = useRef(false);
   const loadSteps = workflow && steps === undefined && dialog !== null;
   const summary = useWorkflowSummary(job, loadSteps);
-  const cancelling = job.progress?.phase === 'cancelling' || currentStep?.job.progress?.phase === 'cancelling';
+  const cancelling = isJobCancelling(job) || (currentStep !== undefined && isJobCancelling(currentStep.job));
   const busy = preview.isPending || cancel.pending;
   const active = isJobActive(job);
-  const stepAllowed = currentStep?.job.status === 'running';
+  const stepState = currentStep?.job.state;
+  const stepAllowed = stepState === 'running' || stepState === 'waiting';
   const keepChanges = t('workflow.cancelKeepsChanges');
   const runLabel = t(workflow ? 'workflow.cancelRun' : 'jobControl.cancel');
 

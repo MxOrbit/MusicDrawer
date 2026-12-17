@@ -168,8 +168,9 @@ describe('library', () => {
     await user.click(screen.getByRole('button', { name: 'Scan this folder' }));
 
     await waitFor(() => expect(created).toEqual([{ kind: 'scan', directory: 'Jazz' }]));
-    expect(await screen.findByRole('link', { name: /Library scan/ })).toHaveAttribute('href', '/jobs/job-1');
-    expect(await screen.findByText('Library scan running · the list updates as files are checked')).toBeInTheDocument();
+    const scan = await screen.findByRole('link', { name: appI18n.t('library.viewScan') });
+    expect(scan).toHaveAttribute('href', '/jobs/job-1');
+    expect(scan.closest('[role="status"]')).toHaveTextContent(`${appI18n.t('jobKind.scan')} · ${appI18n.t('jobStatus.queued')}`);
   });
 
   it('shows a different message when filters match nothing', async () => {
@@ -220,7 +221,7 @@ describe('library', () => {
   });
 
   it('opens folder automation inside the shell with the queue still in the sidebar', async () => {
-    renderApp('/automation', { jobs: [makeJob({ kind: 'archive_music', status: 'running' })] });
+    renderApp('/automation', { jobs: [makeJob({ kind: 'archive_music', state: 'running' })] });
     expect(await screen.findByRole('heading', { level: 2, name: 'Folder Automation' })).toBeInTheDocument();
     expect(await within(await screen.findByRole('region', { name: 'Job queue' })).findByRole('link', { name: /Music archive/ })).toBeInTheDocument();
   });
@@ -296,7 +297,7 @@ describe('job results', () => {
     for (const reason of ['album_disambiguated', 'album_joined']) {
       await user.selectOptions(filter, reason);
       await waitFor(() => expect(screen.queryByRole('button', { name: 'View track-0002.flac' })).not.toBeInTheDocument());
-      expect(itemRequests.at(-1)?.query.reason).toBe(reason);
+      await waitFor(() => expect(itemRequests.at(-1)?.query.reason).toBe(reason));
       const row = within((await screen.findByRole('button', { name: 'View track-0001.flac' })).closest('[data-variant]') as HTMLElement);
       expect(row.getByText('Updated')).toBeInTheDocument();
       const primary = row.getByText('Added to an existing album');
@@ -600,7 +601,7 @@ describe('job results', () => {
   });
 
   it('keeps the queue in the sidebar while a job is open and marks the open job', async () => {
-    renderApp('/jobs/job-1', { jobs: [makeJob({ kind: 'archive_music', status: 'running', skipped: 1 }), makeJob({ id: 'job-2', kind: 'tag', status: 'queued' })], items: { 'job-1': [makeItem(1)] } });
+    renderApp('/jobs/job-1', { jobs: [makeJob({ kind: 'archive_music', state: 'running', skipped: 1 }), makeJob({ id: 'job-2', kind: 'tag', state: 'queued' })], items: { 'job-1': [makeItem(1)] } });
 
     const queue = await screen.findByRole('region', { name: 'Job queue' });
     expect(await within(queue).findByRole('link', { name: /Music archive/ })).toHaveAttribute('aria-current', 'page');
@@ -1043,7 +1044,7 @@ describe('jobs started from the inspector', () => {
 
   it('offers the missing-tags shortcut only after the job has finished', async () => {
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'archive_music', status: 'running', skipped: 2, missing_tags: 2 })],
+      jobs: [makeJob({ kind: 'archive_music', state: 'running', skipped: 2, missing_tags: 2 })],
       items: { 'job-1': [makeItem(1), makeItem(2)] },
     });
 
@@ -1162,12 +1163,65 @@ describe('jobs started from the inspector', () => {
 describe('queue, resume and history', () => {
   beforeEach(() => window.localStorage.clear());
 
+  it('keeps a waiting run subscribed and refreshes its stages when the stream reconnects', async () => {
+    let stream: JobEventSource | undefined;
+    class JobEventSource extends EventTarget {
+      close = vi.fn();
+      constructor(readonly url: string) {
+        super();
+        stream = this;
+      }
+    }
+    vi.stubGlobal('EventSource', JobEventSource);
+    try {
+      const job = makeJob({
+        state: 'waiting',
+        stages: [{ phase: 'executing', state: 'waiting', completed: 0, total: 10, elapsed_ms: 2_000, units_per_second: null }],
+        retry: { attempt: 2, max_attempts: 3, reason: 'network', next_at: 50_000 },
+      });
+      const { api, unmount } = renderApp('/jobs/job-1', { jobs: [job] });
+      const main = within(screen.getByRole('main'));
+      const progress = await main.findByRole('progressbar', { name: appI18n.t('runProgress.phase.executing') });
+      expect(progress).toHaveAttribute('aria-valuenow', '0');
+      expect(stream?.url).toBe('/api/jobs/job-1/events');
+      expect(main.getByText(appI18n.t('runRetry.attempt', { attempt: 2, max: 3 }), { exact: false })).toBeVisible();
+      const waiting = makeJob({
+        ...job, retry: null, wait: { reason: 'unavailable', detail: 'Storage is full', next_at: 60_000 },
+      });
+      act(() => stream!.dispatchEvent(new MessageEvent('job', { data: JSON.stringify(waiting) })));
+      expect(await main.findByText('Storage is full', { exact: false })).toBeVisible();
+      const running = makeJob({
+        ...job, state: 'running', retry: null, revision: job.revision + 1,
+        stages: [{ phase: 'executing', state: 'active', completed: 2, total: 10, elapsed_ms: 3_000, units_per_second: 1 }],
+      });
+      const detail = vi.spyOn(api, 'getJob').mockResolvedValue(running);
+      const queue = vi.spyOn(api, 'getQueue').mockResolvedValue([makeQueueNode(running)]);
+      act(() => {
+        stream!.dispatchEvent(new Event('open'));
+        stream!.dispatchEvent(new Event('open'));
+      });
+      await waitFor(() => expect(progress).toHaveAttribute('aria-valuenow', '2'));
+      expect(main.getByRole('progressbar')).toBe(progress);
+      expect(detail).toHaveBeenCalled();
+      expect(queue).toHaveBeenCalled();
+
+      const older = makeJob({ ...job, state: 'finished', result: 'failed' });
+      act(() => stream!.dispatchEvent(new MessageEvent('job', { data: JSON.stringify(older) })));
+      expect(main.getByRole('progressbar')).toBe(progress);
+      const subscribed = stream;
+      unmount();
+      expect(subscribed!.close).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('lists active jobs before finished ones and cancels from the queue row', async () => {
     const user = userEvent.setup();
     const { cancelled, api } = renderApp('/', {
       jobs: [
         makeJob({ id: 'job-old', kind: 'archive_music', created_at: 1_000, updated: 3 }),
-        makeJob({ id: 'job-run', kind: 'tag', status: 'running', created_at: 500 }),
+        makeJob({ id: 'job-run', kind: 'tag', state: 'running', created_at: 500 }),
       ],
       files: library(1),
     });
@@ -1190,16 +1244,16 @@ describe('queue, resume and history', () => {
 
   it('expands all direct blockers, follows upstream waits and removes cancelled dependencies', async () => {
     const user = userEvent.setup();
-    const libraryScan = makeJob({ id: 'library', kind: 'scan', directory: 'Music & Audio', status: 'queued' });
-    const first = makeJob({ id: 'tags', kind: 'tag', directory: 'Inbox', status: 'running' });
-    const middle = makeJob({ id: 'archive', kind: 'archive_music', directory: 'Inbox', status: 'queued' });
-    const extra = makeJob({ id: 'organize', kind: 'archive_music', directory: 'Music & Audio', status: 'running' });
-    const independent = makeJob({ id: 'podcasts', kind: 'tag', directory: 'Podcasts', status: 'running' });
+    const libraryScan = makeJob({ id: 'library', kind: 'scan', directory: 'Music & Audio', state: 'queued' });
+    const first = makeJob({ id: 'tags', kind: 'tag', directory: 'Inbox', state: 'running' });
+    const middle = makeJob({ id: 'archive', kind: 'archive_music', directory: 'Inbox', state: 'queued' });
+    const extra = makeJob({ id: 'organize', kind: 'archive_music', directory: 'Music & Audio', state: 'running' });
+    const independent = makeJob({ id: 'podcasts', kind: 'tag', directory: 'Podcasts', state: 'running' });
 
     const { cancelled } = renderApp('/jobs/library', {
       jobs: [libraryScan, independent, extra, middle, first],
       queue: (jobs) => {
-        const has = (id: string) => jobs.some((job) => job.id === id && job.status !== 'cancelled');
+        const has = (id: string) => jobs.some((job) => job.id === id && job.state !== 'cancelled');
         return [
           makeQueueNode(first, {
             provider_waiting: [{ provider: 'netease', count: 3, paths: ['Inbox/a.wav'], resume_at: Date.now() + 480_000 }],
@@ -1209,7 +1263,7 @@ describe('queue, resume and history', () => {
           ...(has(middle.id) ? [makeQueueNode(middle, { blockers: [{ id: 'tags', path: 'Inbox', blocking_path: '' }] })] : []),
           ...(has(extra.id) ? [makeQueueNode(extra)] : []),
           makeQueueNode(libraryScan, {
-            status: has(middle.id) || has(extra.id) ? 'queued' : 'running',
+            state: has(middle.id) || has(extra.id) ? 'queued' : 'running',
             blockers: [middle.id, extra.id].filter(has).map((id) => ({ id, path: 'Music & Audio', blocking_path: 'Music & Audio' })),
           }),
           makeQueueNode(independent),
@@ -1243,15 +1297,16 @@ describe('queue, resume and history', () => {
     expect(main.queryByRole('link', { name: /Music archive #archive/ })).not.toBeInTheDocument();
     await user.click(sidebar.getByRole('button', { name: 'Cancel Music archive' }));
     await waitFor(() => expect(main.queryByText(/Waiting for \d other job/)).not.toBeInTheDocument());
-    expect(main.getByText('Running', { exact: true })).toBeInTheDocument();
+    const scanRow = sidebar.getByRole('link', { name: /Library scan/ }).closest('li');
+    expect(scanRow).toHaveTextContent('Running');
     expect(main.queryByRole('region', { name: 'Wait chain' })).not.toBeInTheDocument();
     expect(cancelled).toEqual(['archive', 'organize']);
   });
 
   it('renders scheduled runs as separate history rows at their server positions', async () => {
-    const common = { kind: 'scan' as const, directory: 'Inbox', trigger: 'automatic' as const, status: 'queued' as const };
+    const common = { kind: 'scan' as const, directory: 'Inbox', trigger: 'automatic' as const, state: 'queued' as const };
     const first = makeJob({ ...common, id: 'first', created_at: 3000 });
-    const manual = makeJob({ id: 'manual', kind: 'archive_music', directory: 'Inbox', status: 'queued', created_at: 2000 });
+    const manual = makeJob({ id: 'manual', kind: 'archive_music', directory: 'Inbox', state: 'queued', created_at: 2000 });
     const later = makeJob({ ...common, id: 'later', created_at: 1000 });
     renderApp('/jobs', {
       jobs: [later, manual, first],
@@ -1264,9 +1319,9 @@ describe('queue, resume and history', () => {
   it('shows a queued duplicate deletion in its parent scan and cancels by queue ID', async () => {
     const user = userEvent.setup();
     const scan = makeJob({ id: 'scan-parent', kind: 'find_duplicates' });
-    const blocker = makeJob({ id: 'holder', kind: 'tag', status: 'running' });
+    const blocker = makeJob({ id: 'holder', kind: 'tag', state: 'running' });
     const deletion = makeQueueNode(scan, {
-      id: 'deletion-99', deletion: true, status: 'queued', blockers: [{ id: 'holder', path: 'Inbox/song.lrc', blocking_path: 'Inbox' }],
+      id: 'deletion-99', deletion: true, state: 'queued', blockers: [{ id: 'holder', path: 'Inbox/song.lrc', blocking_path: 'Inbox' }],
     });
     const cancelQueuedDeletion = vi.fn((id: string) => {
       expect(id).toBe(deletion.id);
@@ -1279,12 +1334,13 @@ describe('queue, resume and history', () => {
     const sidebar = within(screen.getByRole('region', { name: 'Job queue' }));
     const main = within(screen.getByRole('main'));
     expect(await sidebar.findByRole('link', { name: /^Delete duplicate files/ })).toHaveAttribute('href', '/jobs/scan-parent');
-    expect(await main.findByText('Delete duplicate files · Queued')).toBeInTheDocument();
+    expect(await main.findByText('Delete duplicate files', { exact: true })).toBeInTheDocument();
+    expect(main.getByText('Queued', { exact: true })).toBeInTheDocument();
     expect(main.getByRole('link', { name: /Tag files #holder/ })).toHaveAttribute('href', '/jobs/holder');
     expect(main.getByText('/Inbox/song.lrc')).toBeInTheDocument();
     expect(main.queryByRole('link', { name: '/Inbox/song.lrc' })).not.toBeInTheDocument();
     await user.click(sidebar.getByRole('button', { name: 'Cancel Delete duplicate files' }));
-    await waitFor(() => expect(main.queryByText('Delete duplicate files · Queued')).not.toBeInTheDocument());
+    await waitFor(() => expect(main.queryByText('Delete duplicate files', { exact: true })).not.toBeInTheDocument());
     expect(cancelQueuedDeletion).toHaveBeenCalledExactlyOnceWith('deletion-99');
     expect(cancelled).toEqual([]);
   });
@@ -1337,13 +1393,13 @@ describe('queue, resume and history', () => {
 
   it('uses the server’s resume order even when all jobs have the same creation time', async () => {
     const user = userEvent.setup();
-    const tied = { kind: 'tag' as const, status: 'queued' as const, created_at: 1_000 };
+    const tied = { kind: 'tag' as const, state: 'queued' as const, created_at: 1_000 };
     const a = makeJob({ ...tied, id: 'a' });
     const b = makeJob({ ...tied, id: 'b' });
-    const resumedJob = makeJob({ ...tied, id: 'resume', status: 'interrupted', can_resume: true, recovery: 'resume' });
+    const resumedJob = makeJob({ ...tied, id: 'resume', state: 'finished', result: 'failed', reason: 'recovery_unavailable', can_resume: true, recovery: 'resume' });
     renderApp('/jobs', {
       jobs: [resumedJob, a, b],
-      queue: (jobs) => [b, a, ...jobs.filter((job) => job.id === resumedJob.id && job.status === 'queued')].map((job) => makeQueueNode(job)),
+      queue: (jobs) => [b, a, ...jobs.filter((job) => job.id === resumedJob.id && job.state === 'queued')].map((job) => makeQueueNode(job)),
     });
     await user.click(await screen.findByRole('button', { name: 'Continue unfinished files' }));
     const active = within(await screen.findByRole('table', { name: 'Active' }));
@@ -1355,7 +1411,7 @@ describe('queue, resume and history', () => {
   it('offers to resume a cancelled job that can continue and shows the queued job afterwards', async () => {
     const user = userEvent.setup();
     const { resumed } = renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'tag', status: 'cancelled', can_resume: true, recovery: 'resume', updated: 2 })],
+      jobs: [makeJob({ kind: 'tag', state: 'cancelled', can_resume: true, recovery: 'resume', updated: 2 })],
       items: { 'job-1': [makeItem(1, { status: 'updated', reason: null, missing: [] })] },
     });
 
@@ -1363,12 +1419,13 @@ describe('queue, resume and history', () => {
     await user.click(screen.getByRole('button', { name: 'Continue unfinished files' }));
     await waitFor(() => expect(resumed).toEqual(['job-1']));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Continue unfinished files' })).not.toBeInTheDocument());
-    expect(await within(screen.getByRole('region', { name: 'Job queue' })).findByRole('link', { name: /Tag files.*Queued/ })).toBeInTheDocument();
+    const queue = within(screen.getByRole('region', { name: 'Job queue' }));
+    expect((await queue.findByRole('link', { name: /Tag files/ })).closest('li')).toHaveTextContent('Queued');
   });
 
   it('explains that a cancelled scan cannot resume and offers to scan again', async () => {
     const user = userEvent.setup();
-    const { created } = renderApp('/jobs/job-1', { jobs: [makeJob({ kind: 'scan', status: 'cancelled', can_resume: false, recovery: 'unavailable', directory: 'Inbox' })], items: { 'job-1': [] } });
+    const { created } = renderApp('/jobs/job-1', { jobs: [makeJob({ kind: 'scan', state: 'cancelled', can_resume: false, recovery: 'unavailable', directory: 'Inbox' })], items: { 'job-1': [] } });
 
     expect(await screen.findByText(/This job can't be resumed\./)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Continue unfinished files' })).not.toBeInTheDocument();
@@ -1381,7 +1438,7 @@ describe('queue, resume and history', () => {
   it('offers to continue a job after it exhausts its retry budget', async () => {
     const user = userEvent.setup();
     const { resumed } = renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'tag', status: 'failed', reason: 'retry_exhausted', can_resume: true, recovery: 'resume' })],
+      jobs: [makeJob({ kind: 'tag', state: 'finished', result: 'failed', reason: 'retry_exhausted', can_resume: true, recovery: 'resume' })],
     });
     expect(await screen.findByText('The retry limit was reached.')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Continue unfinished files' }));
@@ -1391,7 +1448,7 @@ describe('queue, resume and history', () => {
   it('restarts an eligible cancelled scan using its original run', async () => {
     const user = userEvent.setup();
     const { created, resumed } = renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'scan', status: 'cancelled', can_resume: true, recovery: 'restart', directory: 'Inbox' })],
+      jobs: [makeJob({ kind: 'scan', state: 'cancelled', can_resume: true, recovery: 'restart', directory: 'Inbox' })],
     });
     const restart = await screen.findByRole('button', { name: appI18n.t('workflow.restartScan') });
     expect(restart).toHaveAccessibleDescription(appI18n.t('workflow.restartScanHint'));
@@ -1403,7 +1460,7 @@ describe('queue, resume and history', () => {
   it('keeps the service-restart notice and the resume button for an interrupted job', async () => {
     const user = userEvent.setup();
     const { resumed } = renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'tag', status: 'interrupted', can_resume: true, recovery: 'resume' })],
+      jobs: [makeJob({ kind: 'tag', state: 'finished', result: 'failed', reason: 'recovery_unavailable', can_resume: true, recovery: 'resume' })],
       items: { 'job-1': [] },
     });
 
@@ -1415,7 +1472,7 @@ describe('queue, resume and history', () => {
   it('shows why a resume failed and keeps the button', async () => {
     const user = userEvent.setup();
     renderApp('/jobs/job-1', {
-      jobs: [makeJob({ kind: 'tag', status: 'cancelled', can_resume: true, recovery: 'resume' })],
+      jobs: [makeJob({ kind: 'tag', state: 'cancelled', can_resume: true, recovery: 'resume' })],
       items: { 'job-1': [] },
       resumeFailure: new ApiError(500, 'internal', 'internal'),
     });
@@ -1425,13 +1482,16 @@ describe('queue, resume and history', () => {
     expect(screen.getByRole('button', { name: 'Continue unfinished files' })).toBeInTheDocument();
   });
 
-  it('pins running jobs on the history page and filters by kind, status and trigger', async () => {
+  it('pins active jobs and filters history by lifecycle, result and trigger while retaining reminders', async () => {
     const user = userEvent.setup();
     renderApp('/jobs', {
       jobs: [
         makeJob({ id: 'job-a', kind: 'archive_music', created_at: 3_000 }),
-        makeJob({ id: 'job-b', kind: 'tag', status: 'failed', created_at: 2_000, trigger: 'automatic' }),
-        makeJob({ id: 'job-c', kind: 'scan', status: 'running', created_at: 1_000 }),
+        makeJob({
+          id: 'job-b', kind: 'tag', state: 'finished', result: 'partially_failed', created_at: 2_000, trigger: 'automatic',
+          updated: 9_950, skipped: 38, failed: 12, reminders: { needs_review: 2, related_incomplete: 8 },
+        }),
+        makeJob({ id: 'job-c', kind: 'scan', state: 'waiting', created_at: 1_000 }),
       ],
     });
 
@@ -1439,19 +1499,25 @@ describe('queue, resume and history', () => {
     expect(within(active).getByRole('link', { name: 'Library scan' })).toHaveAttribute('href', '/jobs/job-c');
     const finished = screen.getByRole('table', { name: 'Finished' });
     expect(within(finished).getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual(['/jobs/job-a', '/jobs/job-b']);
+    const affected = within(finished).getByRole('link', { name: 'Tag files' }).closest('tr');
+    expect(affected).toHaveTextContent(appI18n.t('jobStatus.finished'));
+    expect(affected).toHaveTextContent(appI18n.t('jobStatus.partially_failed'));
+    expect(affected).toHaveTextContent(appI18n.t('jobReminders.needsReview', { count: 2 }));
+    expect(affected).toHaveTextContent(appI18n.t('jobReminders.relatedIncomplete', { count: 8 }));
     expect(within(screen.getByRole('combobox', { name: 'Job' })).getAllByRole('option').map((option) => (option as HTMLOptionElement).value))
       .toEqual(['', 'scan', 'tag', 'archive_music', 'find_duplicates', 'cleanup_scan', 'library_delete', 'refine', 'workflow']);
 
     await user.selectOptions(screen.getByRole('combobox', { name: 'Started by' }), 'Scheduled');
     expect(within(await screen.findByRole('table', { name: 'Finished' })).getAllByRole('link')).toHaveLength(1);
     expect(screen.queryByRole('table', { name: 'Active' })).not.toBeInTheDocument();
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Status' }), 'Completed');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Status' }), 'finished');
+    await user.selectOptions(screen.getByRole('combobox', { name: appI18n.t('history.result') }), 'succeeded');
     expect(await screen.findByText('No jobs match.')).toBeInTheDocument();
   });
 
   it('opens the queue page from the mobile tab and from the history link', async () => {
     const user = userEvent.setup();
-    renderApp('/', { jobs: [makeJob({ status: 'running' })], files: library(1) });
+    renderApp('/', { jobs: [makeJob({ state: 'running' })], files: library(1) });
     const tabs = await screen.findByRole('navigation', { name: 'Sections' });
     await user.click(within(tabs).getByRole('link', { name: /Queue/ }));
     expect(await screen.findByRole('heading', { level: 2, name: 'Job history' })).toBeInTheDocument();

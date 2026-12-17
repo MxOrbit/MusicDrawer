@@ -5,7 +5,7 @@ import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-quer
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../../api/ApiProvider';
-import type { CleanupCandidate, CleanupEntry, CleanupFilters, CleanupStatus, CleanupSummary } from '../../api/cleanup';
+import { isCleanupOperationActive, type CleanupCandidate, type CleanupEntry, type CleanupFilters, type CleanupStatus, type CleanupSummary } from '../../api/cleanup';
 import { ApiError } from '../../api/errors';
 import { isJobActive, type Job } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
@@ -87,7 +87,7 @@ export function CleanupResults({ job }: { job: Job }) {
   const manualNodes = (graph.byJob.get(job.id) ?? []).filter((node) => node.cleanup_operation);
   const operations = useCleanupOperations(job.id, !active, manualNodes.length > 0);
   const manualOperations = operations.data?.pages.flatMap((operationPage) => operationPage.items) ?? [];
-  const poll = active || manualNodes.length > 0 || manualOperations.some(isJobActive);
+  const poll = active || manualNodes.length > 0 || manualOperations.some(isCleanupOperationActive);
   const results = useQuery({
     queryKey: [...cleanupKeys.candidates(job.id), filters, page],
     queryFn: ({ signal }) => api.listCleanupCandidates(job.id, { ...filters, offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE }, signal),
@@ -285,7 +285,7 @@ export function CleanupResults({ job }: { job: Job }) {
   return (
     <section aria-label={t('cleanup.results')} className={classes.results}>
       {automatic ? <CleanupOperationDetails jobId={job.id} operation={automatic} automatic />
-        : job.status === 'running' ? <Text size="sm" role="status">{t('cleanup.scanning')}</Text> : null}
+        : job.state === 'running' && job.stages.length === 0 ? <Text size="sm" role="status">{t('cleanup.scanning')}</Text> : null}
       {data ? <CleanupSummaryBar summary={data.summary} status={cleanup.status} onStatus={(status) => changeFilters({ status })} /> : null}
       <div className={classes.filters} role="group" aria-label={t('cleanup.filters')}>
         <TextInput type="search" size="sm" label={t('cleanup.search')} leftSection={<IconSearch size={16} aria-hidden />}

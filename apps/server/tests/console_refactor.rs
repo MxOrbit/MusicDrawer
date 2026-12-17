@@ -85,7 +85,7 @@ async fn selection_follows_a_verified_move_and_history_keeps_its_original_result
             serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 64 * 1024).await?)?;
         let stale = until("stale selection to terminate", || async {
             let snapshot = console.job(&stale.id).await?;
-            Ok(snapshot.status.is_terminal().then_some(snapshot))
+            Ok(snapshot.run_status.state.is_terminal().then_some(snapshot))
         })
         .await?;
         assert_eq!(stale.updated, 0);

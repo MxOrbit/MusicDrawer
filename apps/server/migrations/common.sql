@@ -57,6 +57,10 @@ CREATE INDEX task_work_run ON task_work (run_id);
 CREATE INDEX task_work_jobs ON task_work (job_id);
 CREATE UNIQUE INDEX task_work_in_flight ON task_work (run_id) WHERE state = 'running';
 CREATE INDEX task_work_wake ON task_work (wake_at) WHERE state = 'waiting';
+CREATE TABLE job_stage_progress (
+    job_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    stages TEXT NOT NULL
+);
 CREATE TABLE listener_batches (
     run_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
     source_id TEXT NOT NULL,

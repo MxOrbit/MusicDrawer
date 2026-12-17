@@ -70,10 +70,16 @@ export function QueueProvider({ children }: { children: ReactNode }) {
     if (jobs.data === undefined) return;
     const previous = seenJobs.current;
     seenJobs.current = jobMap;
-    const deletionFinished = previous !== null && jobs.data.some((job) =>
-      job.kind === 'library_delete' && !isJobActive(job) && previous.get(job.id)?.status !== job.status);
+    if (previous === null) return;
+    const terminalChanges = jobs.data.filter((job) => {
+      const before = previous.get(job.id);
+      return !isJobActive(job) && (before?.state !== job.state || before.result !== job.result
+        || before.reminders.needs_review !== job.reminders.needs_review
+        || before.reminders.related_incomplete !== job.reminders.related_incomplete);
+    });
+    if (terminalChanges.length > 0) void client.invalidateQueries({ queryKey: jobKeys.history });
+    const deletionFinished = terminalChanges.some((job) => job.kind === 'library_delete');
     if (deletionFinished) {
-      void client.invalidateQueries({ queryKey: jobKeys.history });
       void client.invalidateQueries({ queryKey: libraryKeys.all });
       void client.invalidateQueries({ queryKey: ['viewer'] });
     }

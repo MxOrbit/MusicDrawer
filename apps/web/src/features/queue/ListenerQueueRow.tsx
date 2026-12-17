@@ -3,11 +3,12 @@ import { IconAlertCircle, IconX } from '@tabler/icons-react';
 import { useLayoutEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
-import { isJobActive, type QueueNode } from '../../api/types';
+import { isJobActive, isJobCancelling, type QueueNode } from '../../api/types';
 import { useCancelCleanupOperation } from '../cleanup/queries';
 import { CancelActions } from '../jobs/CancelActions';
-import { RunProgress } from '../jobs/RunProgress';
-import { isListenerFailure, type ListenerQueueItem, type ListenerReminder } from './listenerQueue';
+import { RunStatusBadges } from '../jobs/StatusBadge';
+import { JobStateLine } from './JobStateLine';
+import { hasListenerReminder, isListenerFailure, type ListenerQueueItem, type ListenerReminder } from './listenerQueue';
 import { useQueue } from './QueueProvider';
 import { QueueWaits } from './QueueWaits';
 import classes from './ListenerQueueRow.module.css';
@@ -26,13 +27,15 @@ function ListenerCleanup({ node, onNavigate }: { node: QueueNode; onNavigate?: (
     <div className={classes.details}>
       <div className={classes.heading}>
         <Link className={classes.batchLink} to={`/jobs/${encodeURIComponent(node.job_id)}`} onClick={onNavigate}>
-          {label} · {t(`jobStatus.${node.status}`)}
+          {label}
         </Link>
         <ActionIcon color="red" variant="subtle" aria-label={t('queue.cancelJob', { kind: label })}
           loading={cancel.pending || cancel.requested} onClick={() => cancel.mutate()}>
           <IconX size={15} aria-hidden />
         </ActionIcon>
       </div>
+      <RunStatusBadges run={node} compact />
+      <JobStateLine node={node} compact />
       {cancel.isError ? <span role="alert">{t('jobControl.cancelFailed')}</span> : null}
       <QueueWaits node={node} compact onNavigate={onNavigate} />
     </div>
@@ -46,11 +49,10 @@ export function ListenerQueueRow({ item, selected, onNavigate }: ListenerQueueRo
   const row = useRef<HTMLLIElement>(null);
   const mainLink = useRef<HTMLAnchorElement>(null);
   const job = batch?.job;
-  const active = job && isJobActive(job);
-  const status = node?.status ?? job?.status;
-  const progress = node?.progress ?? job?.progress;
+  const run = node ?? job;
+  const active = run !== undefined && isJobActive(run);
   const step = node?.step;
-  const failure = status !== undefined && isListenerFailure(status);
+  const failure = run !== undefined && isListenerFailure(run);
   const directoryLabel = directory === '' ? t('directoryPicker.root') : `/${directory}`;
   const healthUrl = `/automation/listeners/${encodeURIComponent(sourceId)}`;
   const jobId = job?.id ?? cleanup[0]?.job_id;
@@ -83,15 +85,9 @@ export function ListenerQueueRow({ item, selected, onNavigate }: ListenerQueueRo
           <span className={classes.label}>{t('queue.listener.label')}</span>{' '}
           <bdi className={classes.directory}>{directoryLabel}</bdi>
         </Link>
-        {status ? (
-          <span className={classes.status} data-failed={failure || undefined}>
-            {failure ? <IconAlertCircle size={15} aria-hidden /> : null}
-            {t(`jobStatus.${status}`)}
-          </span>
-        ) : null}
-        {job && active && progress?.phase !== 'cancelling' ? (
+        {job && run && active && !isJobCancelling(run) ? (
           <div className={classes.cancel} key={job.id}>
-            <CancelActions job={{ id: job.id, kind: job.kind, status: status ?? job.status, progress }} renderTrigger={(request, busy) => (
+            <CancelActions job={{ id: job.id, kind: job.kind, state: run.state, stages: run.stages }} renderTrigger={(request, busy) => (
               <Tooltip label={cancelLabel} className={classes.cancelTooltip} multiline withArrow events={{ hover: true, focus: true, touch: false }}>
                 <ActionIcon variant="subtle" color="red" size="md" aria-label={cancelLabel} loading={busy} onClick={request}>
                   <IconX size={15} aria-hidden />
@@ -101,9 +97,10 @@ export function ListenerQueueRow({ item, selected, onNavigate }: ListenerQueueRo
           </div>
         ) : null}
       </div>
+      {run ? <RunStatusBadges run={run} compact /> : null}
       {batch ? (
         <div className={classes.details}>
-          {step ? <div className="live-value">{t('runProgress.step', { ordinal: step.ordinal, total: step.total, kind: t(`jobKind.${step.kind}`) })}</div>
+          {step && step.total > 1 ? <div className="live-value">{t('runProgress.step', { ordinal: step.ordinal, total: step.total, kind: t(`jobKind.${step.kind}`) })}</div>
             : batch.job.kind !== 'workflow' ? <div>{t(`jobKind.${batch.job.kind}`)}</div> : null}
           <div className={classes.counts}>
             {job?.origin?.plan_name ? <span>{job.origin.plan_name}</span> : null}
@@ -113,13 +110,14 @@ export function ListenerQueueRow({ item, selected, onNavigate }: ListenerQueueRo
           </div>
         </div>
       ) : null}
-      {failure && job ? (
+      {!active && run && job && hasListenerReminder(run) ? (
         <Button className={classes.dismiss} variant="subtle" color="gray" size="compact-sm"
-          aria-label={t('queue.listener.dismissBatch', { directory: directoryLabel })} onClick={() => closeReminder('batch', job.id)}>
+          aria-label={failure ? t('queue.listener.dismissBatch', { directory: directoryLabel }) : `${t('queue.listener.dismiss')} · ${directoryLabel}`}
+          onClick={() => closeReminder('batch', job.id)}>
           {t('queue.listener.dismiss')}
         </Button>
       ) : null}
-      {active && status ? <RunProgress progress={progress} status={status} compact /> : null}
+      {node ? <JobStateLine node={node} job={job} compact /> : job ? <JobStateLine job={job} compact /> : null}
       {incident ? (
         <div className={classes.incident}>
           <div className={classes.incidentTitle}>

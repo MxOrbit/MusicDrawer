@@ -439,6 +439,12 @@ impl Application {
     }
 
     pub(in crate::application) async fn run_refinement(&self, job: &Job) -> Result<()> {
+        self.telemetry.set_progress(
+            &job.id,
+            crate::domain::jobs::JobPhase::Executing,
+            None,
+            job.selected_count,
+        );
         self.process_paths(job, |sender| async move {
             let mut after = None;
             loop {

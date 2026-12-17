@@ -21,6 +21,7 @@ use lofty::{
     prelude::{Accessor, TagExt},
     tag::{ItemKey, Tag, TagType},
 };
+use musicdrawer::domain::jobs::RunStatus;
 use musicdrawer::{
     application::Application,
     domain::{
@@ -506,8 +507,13 @@ impl Library {
                     )
                     .await?;
                 let job: Job = serde_json::from_value(row)?;
-                if job.status.is_terminal() {
-                    ensure!(job.status == status, "expected {status:?}: {job:?}");
+                if job.run_status.state.is_terminal() {
+                    let expected_run = RunStatus::from(status);
+                    ensure!(
+                        (job.run_status.state, job.run_status.result)
+                            == (expected_run.state, expected_run.result),
+                        "expected {status:?}: {job:?}"
+                    );
                     return Ok::<_, anyhow::Error>(job);
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;

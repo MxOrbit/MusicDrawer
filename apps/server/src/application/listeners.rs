@@ -94,15 +94,16 @@ impl Application {
             .collect();
         for view in &mut views {
             if let Some(batch) = &mut view.current {
-                self.decorate_job(&mut batch.job).await?;
+                self.decorate_listener_batch(batch).await?;
             }
             if let Some(batch) = &mut view.latest {
                 if let Some(current) = &view.current
                     && current.job.id == batch.job.id
                 {
                     batch.job.clone_from(&current.job);
+                    batch.ended_at = current.ended_at;
                 } else {
-                    self.decorate_job(&mut batch.job).await?;
+                    self.decorate_listener_batch(batch).await?;
                 }
             }
         }
@@ -121,9 +122,17 @@ impl Application {
             .listener_batches(root, source, offset, limit)
             .await?;
         for batch in &mut batches {
-            self.decorate_job(&mut batch.job).await?;
+            self.decorate_listener_batch(batch).await?;
         }
         Ok(batches)
+    }
+
+    async fn decorate_listener_batch(&self, batch: &mut ListenerBatch) -> Result<()> {
+        if let Some((job, ended_at)) = self.public_job_and_end(&batch.job.id).await? {
+            batch.job = job;
+            batch.ended_at = ended_at;
+        }
+        Ok(())
     }
 
     #[cfg(test)]

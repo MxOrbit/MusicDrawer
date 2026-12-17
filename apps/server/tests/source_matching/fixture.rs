@@ -25,7 +25,7 @@ use musicdrawer::{
     domain::{
         diagnostics::{JobFileDetails, LookupOutcome},
         inventory::{FileRecord, JobFile},
-        jobs::{ItemStatus, Job, JobStatus},
+        jobs::{ItemStatus, Job, RunResult},
         refinement::{
             Catalog::{self, Musicbrainz, Netease, Qqmusic},
             EditableTags,
@@ -811,8 +811,8 @@ impl<'a> Fixture<'a> {
                 let job: Job = self
                     .request(Method::GET, &uri, StatusCode::OK, Value::Null)
                     .await?;
-                if job.status.is_terminal() {
-                    assert_eq!(job.status, JobStatus::Completed, "{job:?}");
+                if job.run_status.state.is_terminal() {
+                    assert_eq!(job.run_status.result, Some(RunResult::Succeeded), "{job:?}");
                     return Ok(job);
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;

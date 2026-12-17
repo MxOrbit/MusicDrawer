@@ -1,49 +1,66 @@
-import { Box, Text, VisuallyHidden } from '@mantine/core';
+import { Box, Text } from '@mantine/core';
 import type { CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { Job } from '../../api/types';
+import type { JobStage } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import classes from './JobRunStatus.module.css';
 
-export function RunProgress({
-  progress, status, compact = false,
-}: { progress: Job['progress']; status: Job['status']; compact?: boolean }) {
+function StageProgress({ stage, compact }: { stage: JobStage; compact: boolean }) {
   const { t } = useTranslation();
   const format = useFormatters();
-  const paused = progress?.paused === true || progress?.phase === 'cancelling' || status !== 'running';
-  const total = progress?.total ?? 0;
-  const completed = Math.max(0, progress?.completed ?? 0);
-  const counted = total > 0 && progress?.completed != null;
-  const current = Math.min(completed, total);
-  const phase = progress?.phase ? t(`runProgress.phase.${progress.phase}`)
-    : status === 'running' ? t('detail.processing') : t(`jobStatus.${status}`);
-  const displayPhase = paused && progress?.phase !== 'cancelling' && status === 'running'
-    ? t('runProgress.waiting') : phase;
-  const detail = counted && current > 0
-    ? t('runProgress.fraction', { completed: format.number(current), total: format.number(total), percent: format.percent(Math.floor(100 * current / total) / 100) })
-    : total > 0 ? t('runProgress.total', { count: total })
-      : completed > 0 ? t(progress?.phase === 'executing' ? 'queue.processed' : 'runProgress.count', { count: completed }) : undefined;
-  const text = detail ? `${displayPhase} · ${detail}` : displayPhase;
+  const { phase, state, completed, total, elapsed_ms, units_per_second } = stage;
+  const name = t(`runProgress.phase.${phase}`, { defaultValue: phase });
+  const stateLabel = t(`jobStatus.${state === 'active' ? 'running' : state}`);
+  const counted = completed != null && total != null && total > 0;
+  const current = counted ? Math.min(completed, total) : undefined;
+  const ratio = current === undefined || total === null ? undefined : current / total;
+  let count: string | null = null;
+  if (completed != null) {
+    const quantity = total == null ? format.number(completed) : `${format.number(completed)} / ${format.number(total)}`;
+    count = t('runProgress.confirmed', { quantity });
+  } else if (total != null) {
+    count = t('runProgress.total', { count: total });
+  }
+  const size = compact ? 'xs' : 'sm';
+
   return (
-    <Box className={classes.runProgress} data-compact={compact || undefined}>
-      <div
-        className={classes.progressTrack}
-        data-counted={counted || undefined}
-        data-paused={paused || undefined}
-        role="progressbar"
-        aria-label={t('history.progress')}
-        aria-valuetext={text}
-        aria-valuemin={counted ? 0 : undefined}
-        aria-valuenow={counted ? current : undefined}
-        aria-valuemax={counted ? total : undefined}
-        style={{ '--progress-ratio': counted ? current / total : 0 } as CSSProperties}
-      >
-        <div className={classes.progressFill} />
+    <li className={classes.stage} data-state={state}>
+      <div className={classes.stageHeading}>
+        <Text component="span" size={size} fw={600}>{name}</Text>
+        <Text component="span" size="xs" className={classes.stageState}>{stateLabel}</Text>
       </div>
-      <Text size={compact ? 'xs' : 'sm'} c="dimmed">
-        {displayPhase}{detail && <> · <span className="live-value">{detail}</span></>}
-      </Text>
-      {compact ? null : <VisuallyHidden role="status">{displayPhase}</VisuallyHidden>}
-    </Box>
+      <div className={`${classes.stageMetrics} live-value`}>
+        {count === null ? null : <Text component="span" size={size} fw={500}>{count}</Text>}
+        <Text component="span" size="xs" c="dimmed">{t('runProgress.elapsed', { time: format.duration(elapsed_ms) })}</Text>
+        {units_per_second == null ? null : (
+          <Text component="span" size="xs" c="dimmed">{t('runProgress.rate', { rate: units_per_second })}</Text>
+        )}
+      </div>
+      {state !== 'finished' && total !== 0 ? (
+        <Box
+          className={classes.progressTrack}
+          data-counted={counted || undefined}
+          role="progressbar"
+          aria-label={name}
+          aria-valuetext={count === null ? stateLabel : `${count} · ${stateLabel}`}
+          aria-valuemin={counted ? 0 : undefined}
+          aria-valuenow={current}
+          aria-valuemax={counted ? total : undefined}
+          style={{ '--progress-ratio': ratio } as CSSProperties}
+        >
+          <div className={classes.progressFill} />
+        </Box>
+      ) : null}
+    </li>
+  );
+}
+
+export function RunProgress({ stages, compact = false }: { stages: readonly JobStage[]; compact?: boolean }) {
+  const { t } = useTranslation();
+  if (stages.length === 0) return null;
+  return (
+    <ul className={classes.runProgress} data-compact={compact || undefined} aria-label={t('history.progress')}>
+      {stages.map((stage) => <StageProgress key={stage.phase} stage={stage} compact={compact} />)}
+    </ul>
   );
 }

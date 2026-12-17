@@ -11,6 +11,7 @@ use std::{
 use anyhow::{Context, Result};
 use axum::http::StatusCode;
 use fixture::{Console, Library, until};
+use musicdrawer::domain::jobs::RunState;
 use musicdrawer::{
     domain::jobs::{Job, JobStatus},
     infrastructure::{
@@ -268,7 +269,7 @@ fn terminal_repair_records_a_published_alias_without_creating_a_missing_lyric() 
             })
             .await?;
             let job = app.job(&id).await?;
-            assert_eq!(job.status, JobStatus::Cancelled);
+            assert_eq!(job.run_status.state, RunState::Cancelled);
             assert_eq!(fs::symlink_metadata(&audio)?.ino(), published_inode);
             assert!(fs::symlink_metadata(&lyric).is_err());
             assert!(

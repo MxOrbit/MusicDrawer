@@ -2,6 +2,7 @@ use std::fs::{self, File};
 
 use anyhow::Result;
 use axum::http::StatusCode;
+use musicdrawer::domain::jobs::RunState;
 use musicdrawer::domain::jobs::{ItemStatus, Job, JobStatus};
 use rustix::fs::{FlockOperation, flock};
 use serde_json::{Value, json};
@@ -313,8 +314,8 @@ fn an_archive_mapping_insert_failure_replays_the_published_move_after_restart() 
             "visible SQL reconciliation after physical publication",
             || async {
                 let state = app.job(&job.id).await?;
-                assert!(!state.status.is_terminal(), "{state:?}");
-                if state.status != JobStatus::Running {
+                assert!(!state.run_status.state.is_terminal(), "{state:?}");
+                if state.run_status.state != RunState::Waiting {
                     return Ok(None);
                 }
                 let stats = app.stats(&job).await?;

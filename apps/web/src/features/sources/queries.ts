@@ -16,7 +16,8 @@ export function useSources(enabled = true) {
     queryKey: sourceKey,
     queryFn: ({ signal }) => api.listSources(signal),
     enabled,
-    refetchInterval: ({ state }) => state.data?.some(({ latest_runs }) => latest_runs.some(isJobActive)) ? 2_000 : 15_000,
+    refetchInterval: ({ state }) => state.data?.some(({ latest_runs }) =>
+      latest_runs.some(isJobActive)) ? 2_000 : 15_000,
   });
 }
 

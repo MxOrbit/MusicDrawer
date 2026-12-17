@@ -1,6 +1,6 @@
 import type { TFunction } from 'i18next';
 import type { ApiError } from '../../api/errors';
-import { processedCount, type FileResult, type Job, type JobKind } from '../../api/types';
+import { processedCount, type FileResult, type Job, type JobKind, type JobResult, type JobRun } from '../../api/types';
 
 export function jobScopeLabel(t: TFunction, job: Job): string {
   if (job.selected_count != null) return t('actions.scope', { count: job.selected_count });
@@ -8,17 +8,29 @@ export function jobScopeLabel(t: TFunction, job: Job): string {
 }
 
 /** Music archiving can also have a folder result for recovered attachments. */
-export function progressLabel(t: TFunction, job: Job, sidebar = false): string {
-  if (job.kind === 'cleanup_scan') return t(job.status === 'running' ? 'cleanup.scanning' : `jobStatus.${job.status}`);
+export function progressLabel(t: TFunction, job: Job, compact: boolean): string {
   const count = processedCount(job);
   if (job.kind === 'archive_music') {
     return t('detail.resultCount', { count });
   }
-  return t(sidebar ? 'queue.processed' : 'detail.processedSoFar', { count });
+  return t(compact ? 'queue.processed' : 'detail.processedSoFar', { count });
+}
+
+export function runResultLabel(t: TFunction, result: JobResult): string {
+  return result === 'succeeded' || result === 'failed' ? t(`jobResult.${result}`) : t(`jobStatus.${result}`);
+}
+
+/** For native selects and other status summaries that can only contain text. */
+export function runStatusLabel(t: TFunction, { state, result, reminders }: Pick<JobRun, 'state' | 'result' | 'reminders'>): string {
+  const labels = [t(`jobStatus.${state}`)];
+  if (result !== null) labels.push(runResultLabel(t, result));
+  if (reminders.needs_review > 0) labels.push(t('jobReminders.needsReview', { count: reminders.needs_review }));
+  if (reminders.related_incomplete > 0) labels.push(t('jobReminders.relatedIncomplete', { count: reminders.related_incomplete }));
+  return labels.join(' · ');
 }
 
 export function reasonLabel(t: TFunction, code: string): string {
-  return t(`reasons.${code}`, { defaultValue: t('reasons.unknown', { code }) });
+  return t(`reasons.${code}`, { code, defaultValue: t('reasons.unknown', { code }) });
 }
 
 export function resultReasons(result: FileResult): string[] {

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use super::{
-    jobs::{Job, JobKind, JobStatus, WorkflowStep},
+    jobs::{Job, JobKind, RunStatus, StageProgress, WorkflowStep},
     rules::RuleConfig,
 };
 pub use events::*;
@@ -295,5 +295,7 @@ pub struct JobOrigin {
 pub struct PlanResult {
     pub plan_id: String,
     pub job_id: String,
-    pub status: JobStatus,
+    #[serde(flatten)]
+    pub run_status: RunStatus,
+    pub stages: Vec<StageProgress>,
 }

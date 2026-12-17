@@ -400,7 +400,10 @@
     "partially_failed": "Gagal sebagian",
     "failed": "Gagal",
     "cancelled": "Dibatalkan",
-    "interrupted": "Terputus"
+    "interrupted": "Terputus",
+    "waiting": "Menunggu",
+    "recovering": "Memulihkan",
+    "finished": "Berakhir"
   },
   "itemStatus": {
     "updated": "Diperbarui",
@@ -771,7 +774,7 @@
     "name": "Nama rencana",
     "nameRequired": "Masukkan nama rencana 1 hingga 128 karakter tanpa karakter kontrol.",
     "enabled": "Aktifkan rencana",
-    "latest": "Eksekusi terakhir · {{status}}",
+    "latest": "Eksekusi terakhir",
     "noRuns": "Belum ada eksekusi",
     "missingReference": "Folder, rencana, atau langkah yang dirujuk sudah tidak tersedia.",
     "steps": "Langkah",
@@ -927,7 +930,12 @@
     "jobStarted": "Tugas {{kind}} dimulai",
     "viewJob": "Lihat",
     "more": "Lainnya",
-    "loadingMatching": "Mencari file yang cocok…"
+    "loadingMatching": "Mencari file yang cocok…",
+    "retryChanged": "Cakupan percobaan ulang berubah. Tinjau berkas yang dipilih lalu coba lagi.",
+    "retryInvalid": "Pilih berkas yang gagal, serta berkas gagal yang menjadi penyebab terhalangnya berkas.",
+    "retryFailed": "Berkas yang dipilih tidak dapat divalidasi.",
+    "retrySelected": "Coba ulang berkas yang dipilih",
+    "validatingRetry": "Memeriksa berkas yang dipilih…"
   },
   "tagging": {
     "matchMode": "Mode pencocokan",
@@ -1391,13 +1399,12 @@
       "finalizing": "Menyelesaikan",
       "cancelling": "Membatalkan"
     },
-    "waiting": "Menunggu",
-    "fraction": "{{completed}} / {{total}} · {{percent}}",
     "total_one": "{{count, number}} untuk diproses",
     "total_other": "{{count, number}} untuk diproses",
-    "count_one": "{{count, number}} ditemukan",
-    "count_other": "{{count, number}} ditemukan",
-    "step": "Langkah {{ordinal, number}} dari {{total, number}} · {{kind}}"
+    "step": "Langkah {{ordinal, number}} dari {{total, number}} · {{kind}}",
+    "confirmed": "Terkonfirmasi: {{quantity}}",
+    "elapsed": "{{time}} aktif",
+    "rate": "{{rate, number}} per detik"
   },
   "workflow": {
     "steps": "Langkah alur kerja",
@@ -1444,7 +1451,9 @@
     "attemptReason": {
       "initial": "Percobaan awal",
       "service_restarted": "Layanan dimulai ulang",
-      "user_continued": "Dilanjutkan oleh pengguna"
+      "user_continued": "Dilanjutkan oleh pengguna",
+      "task_retry": "Percobaan ulang otomatis",
+      "task_resumed": "Dilanjutkan setelah menunggu"
     }
   },
   "fileList": {
@@ -1497,7 +1506,11 @@
     "scopeWithHidden_one": "{{count, number}} file terpilih · {{hidden, number}} disembunyikan filter saat ini",
     "scopeWithHidden_other": "{{count, number}} file terpilih · {{hidden, number}} disembunyikan filter saat ini",
     "skippedUnavailable_one": "{{count, number}} file tidak tersedia lagi dan akan dilewati.",
-    "skippedUnavailable_other": "{{count, number}} file tidak tersedia lagi dan akan dilewati."
+    "skippedUnavailable_other": "{{count, number}} file tidak tersedia lagi dan akan dilewati.",
+    "reviewRetryScope": "Tinjau berkas yang dipilih",
+    "retryScopePrevious": "Berkas sebelumnya",
+    "retryScopePage": "{{start}}–{{end}} dari {{total}}",
+    "retryScopeNext": "Berkas berikutnya"
   },
   "actionTitle": {
     "scan": "Pindai file",
@@ -1514,7 +1527,10 @@
     "noneSelectedHint": "Tidak ada jenis hasil yang dipilih, jadi tidak ada hasil yang ditampilkan.",
     "showAll": "Tampilkan semua hasil",
     "reset": "Kembalikan ke default",
-    "wholeJob": "Jumlah mencakup seluruh tugas, bukan pencarian atau filter tag saat ini."
+    "wholeJob": "Jumlah mencakup seluruh tugas, bukan pencarian atau filter tag saat ini.",
+    "blocked": "Terhalang oleh berkas terkait",
+    "needsReview": "Perlu ditinjau manual",
+    "byIssue": "Filter menurut masalah"
   },
   "observation": {
     "discovered": "Baru",
@@ -1564,7 +1580,14 @@
     "contributedFields": "Kolom dari sumber: {{fields}}",
     "writtenFields": "Kolom yang ditulis: {{fields}}",
     "fieldFromProvider": "{{field}} ({{provider}})",
-    "usageUnavailable": "Jumlah pencarian tidak tercatat."
+    "usageUnavailable": "Jumlah pencarian tidak tercatat.",
+    "export": "Ekspor diagnostik",
+    "exporting": "Menyiapkan diagnostik… {{formatted}} hasil",
+    "exportChanged": "Hasil berubah selama ekspor. Coba lagi.",
+    "exportFailed": "Diagnostik tidak dapat diekspor. Coba lagi.",
+    "conflictingPaths": "Jalur yang bertentangan",
+    "blockedBy": "Hasil yang menghalangi",
+    "runAttempts": "Percobaan eksekusi"
   },
   "history": {
     "heading": "Riwayat tugas",
@@ -1579,7 +1602,9 @@
     "allTriggers": "Semua sumber",
     "active": "Aktif",
     "finished": "Selesai",
-    "empty": "Tidak ada tugas yang cocok."
+    "empty": "Tidak ada tugas yang cocok.",
+    "result": "Hasil",
+    "allResults": "Semua hasil"
   },
   "album": {
     "back": "Kembali ke pustaka",
@@ -1681,5 +1706,34 @@
     "seek": "Posisi pemutaran",
     "show": "Tampilkan",
     "close": "Hentikan pemutaran"
+  },
+  "jobResult": {
+    "succeeded": "Semua berhasil",
+    "failed": "Semua gagal"
+  },
+  "jobReminders": {
+    "needsReview": "Perlu ditinjau manual: {{count, number}}",
+    "relatedIncomplete": "Terhalang oleh berkas terkait: {{count, number}}"
+  },
+  "runRetry": {
+    "attempt": "Percobaan {{attempt, number}} dari {{max, number}}",
+    "nextAt": "Percobaan berikutnya {{time}}",
+    "reason": {
+      "file_io": "Kesalahan berkas sementara",
+      "database_connection": "Koneksi basis data",
+      "database_deadlock": "Konflik transaksi basis data",
+      "network": "Kesalahan jaringan",
+      "upstream": "Kesalahan layanan sumber",
+      "unknown": "Kesalahan tak terklasifikasi",
+      "file_changed": "Berkas berubah"
+    }
+  },
+  "runWait": {
+    "reason": {
+      "contention": "Sumber daya sedang digunakan",
+      "unavailable": "Sumber daya tidak tersedia",
+      "rate_limited": "Laju permintaan dibatasi"
+    },
+    "nextAt": "Pemeriksaan berikutnya {{time}}"
   }
 }

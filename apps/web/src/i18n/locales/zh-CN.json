@@ -400,7 +400,10 @@
     "partially_failed": "部分失败",
     "failed": "失败",
     "cancelled": "已取消",
-    "interrupted": "已中断"
+    "interrupted": "已中断",
+    "waiting": "等待中",
+    "recovering": "恢复中",
+    "finished": "已结束"
   },
   "itemStatus": {
     "updated": "已更新",
@@ -771,7 +774,7 @@
     "name": "计划名称",
     "nameRequired": "请输入 1 到 128 个字符且不含控制字符的计划名称。",
     "enabled": "启用计划",
-    "latest": "最近运行 · {{status}}",
+    "latest": "最近运行",
     "noRuns": "尚无运行记录",
     "missingReference": "引用的目录、计划或步骤已不可用。",
     "steps": "步骤",
@@ -927,7 +930,12 @@
     "jobStarted": "已开始{{kind}}",
     "viewJob": "查看",
     "more": "更多",
-    "loadingMatching": "正在查找匹配的文件…"
+    "loadingMatching": "正在查找匹配的文件…",
+    "retryChanged": "重试范围已变化。请核对所选文件后重试。",
+    "retryInvalid": "请选择失败的文件。若有受阻文件，也请选入导致其受阻的失败文件。",
+    "retryFailed": "无法验证所选文件。",
+    "retrySelected": "重试所选文件",
+    "validatingRetry": "正在检查所选文件…"
   },
   "tagging": {
     "matchMode": "匹配模式",
@@ -1391,13 +1399,12 @@
       "finalizing": "正在收尾",
       "cancelling": "正在取消"
     },
-    "waiting": "等待中",
-    "fraction": "{{completed}} / {{total}} · {{percent}}",
     "total_one": "{{count, number}} 项待处理",
     "total_other": "{{count, number}} 项待处理",
-    "count_one": "已找到 {{count, number}} 项",
-    "count_other": "已找到 {{count, number}} 项",
-    "step": "第 {{ordinal, number}} 步，共 {{total, number}} 步 · {{kind}}"
+    "step": "第 {{ordinal, number}} 步，共 {{total, number}} 步 · {{kind}}",
+    "confirmed": "已确认 {{quantity}}",
+    "elapsed": "活跃时长 {{time}}",
+    "rate": "每秒 {{rate, number}}"
   },
   "workflow": {
     "steps": "工作流步骤",
@@ -1444,7 +1451,9 @@
     "attemptReason": {
       "initial": "初次尝试",
       "service_restarted": "服务已重启",
-      "user_continued": "用户继续"
+      "user_continued": "用户继续",
+      "task_retry": "自动重试",
+      "task_resumed": "等待后恢复"
     }
   },
   "fileList": {
@@ -1497,7 +1506,11 @@
     "scopeWithHidden_one": "已选择 {{count, number}} 个文件 · 其中 {{hidden, number}} 个被当前筛选条件隐藏",
     "scopeWithHidden_other": "已选择 {{count, number}} 个文件 · 其中 {{hidden, number}} 个被当前筛选条件隐藏",
     "skippedUnavailable_one": "{{count, number}} 个文件已不可用，将被跳过。",
-    "skippedUnavailable_other": "{{count, number}} 个文件已不可用，将被跳过。"
+    "skippedUnavailable_other": "{{count, number}} 个文件已不可用，将被跳过。",
+    "reviewRetryScope": "核对所选文件",
+    "retryScopePrevious": "上一组文件",
+    "retryScopePage": "第 {{start}}–{{end}} 项，共 {{total}} 项",
+    "retryScopeNext": "下一组文件"
   },
   "actionTitle": {
     "scan": "扫描文件",
@@ -1514,7 +1527,10 @@
     "noneSelectedHint": "未选择任何结果类型，因此不显示任何结果。",
     "showAll": "显示全部结果",
     "reset": "恢复默认",
-    "wholeJob": "数量统计整个任务，不受当前搜索或标签筛选影响。"
+    "wholeJob": "数量统计整个任务，不受当前搜索或标签筛选影响。",
+    "blocked": "关联受阻",
+    "needsReview": "待人工处理",
+    "byIssue": "按问题筛选"
   },
   "observation": {
     "discovered": "新增",
@@ -1564,7 +1580,14 @@
     "contributedFields": "采用的字段：{{fields}}",
     "writtenFields": "已写入字段：{{fields}}",
     "fieldFromProvider": "{{field}}（{{provider}}）",
-    "usageUnavailable": "未记录查询次数。"
+    "usageUnavailable": "未记录查询次数。",
+    "export": "导出诊断信息",
+    "exporting": "正在准备诊断信息… {{formatted}} 条结果",
+    "exportChanged": "导出期间结果发生了变化。请重试。",
+    "exportFailed": "无法导出诊断信息。请重试。",
+    "conflictingPaths": "冲突路径",
+    "blockedBy": "导致受阻的结果",
+    "runAttempts": "运行尝试记录"
   },
   "history": {
     "heading": "任务历史",
@@ -1579,7 +1602,9 @@
     "allTriggers": "全部来源",
     "active": "进行中",
     "finished": "已结束",
-    "empty": "没有符合条件的任务。"
+    "empty": "没有符合条件的任务。",
+    "result": "结果",
+    "allResults": "全部结果"
   },
   "album": {
     "back": "返回音乐库",
@@ -1681,5 +1706,34 @@
     "seek": "播放位置",
     "show": "显示",
     "close": "停止播放"
+  },
+  "jobResult": {
+    "succeeded": "全部成功",
+    "failed": "全部失败"
+  },
+  "jobReminders": {
+    "needsReview": "{{count, number}} 项待人工处理",
+    "relatedIncomplete": "{{count, number}} 项关联受阻"
+  },
+  "runRetry": {
+    "attempt": "第 {{attempt, number}} 次尝试（共 {{max, number}} 次）",
+    "nextAt": "下次尝试 {{time}}",
+    "reason": {
+      "file_io": "临时性文件错误",
+      "database_connection": "数据库连接",
+      "database_deadlock": "数据库事务冲突",
+      "network": "网络错误",
+      "upstream": "来源服务错误",
+      "unknown": "未分类错误",
+      "file_changed": "文件已变更"
+    }
+  },
+  "runWait": {
+    "reason": {
+      "contention": "资源占用中",
+      "unavailable": "资源暂不可用",
+      "rate_limited": "请求受限"
+    },
+    "nextAt": "下次检查 {{time}}"
   }
 }

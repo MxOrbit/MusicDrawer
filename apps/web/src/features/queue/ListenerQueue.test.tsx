@@ -17,14 +17,15 @@ const sourceId = 'downloads-source';
 const path = `/${directory}`;
 const t = appI18n.t.bind(appI18n);
 
-function makeBatch(id: string, status: Job['status'], endedAt: number | null = null): ListenerBatch {
+function makeBatch(id: string, state: Job['state'], endedAt: number | null = null, overrides: Partial<Job> = {}): ListenerBatch {
   return {
     job: makeJob({
-      id, directory, status, kind: 'workflow',
+      id, directory, state, kind: 'workflow',
       origin: {
         source_id: sourceId, plan_id: 'plan', plan_name: 'Music intake', trigger: 'scan_added', trigger_id: 'scan-added',
         mode: 'full', grace_seconds: 0, excluded_directories: [], ignore: [],
       },
+      ...overrides,
     }),
     scan_id: 'scan-id',
     input_count: 12,
@@ -72,11 +73,13 @@ beforeEach(async () => {
   await appI18n.changeLanguage('en');
 });
 
-it.each(['completed', 'partially_completed', 'cancelled'] as const)('keeps a %s batch for exactly five minutes from the end', (status) => {
+it.each([
+  ['finished', 'succeeded'], ['finished', 'partially_completed'], ['cancelled', null],
+] as const)('keeps a %s / %s batch for exactly five minutes from the end', (state, result) => {
   const endedAt = 45_000;
   const deadline = endedAt + 300_000;
   const graph = indexQueue([]);
-  const listeners = [view({ latest: makeBatch('finished', status, endedAt), visible_until: deadline })];
+  const listeners = [view({ latest: makeBatch('finished', state, endedAt, { result }), visible_until: deadline })];
   expect(projectQueue(graph, listeners, {}, deadline - 1)).toMatchObject({
     entries: [{ kind: 'listener', listener: { batch: { job: { id: 'finished' } } } }], activeCount: 0, expiresAt: deadline,
   });
@@ -84,9 +87,9 @@ it.each(['completed', 'partially_completed', 'cancelled'] as const)('keeps a %s 
 });
 
 it('keeps manual cleanup visible after the batch expires and the folder spelling changes', () => {
-  const latest = makeBatch('finished', 'completed', 1);
+  const latest = makeBatch('finished', 'finished', 1);
   const operation = listenerNode(latest, {
-    cleanup_operation: true, id: 'cleanup', status: 'running', listener_directory: directory.toUpperCase(),
+    cleanup_operation: true, id: 'cleanup', state: 'running', listener_directory: directory.toUpperCase(),
   });
   expect(projectQueue(indexQueue([operation]), [view({ latest, visible_until: 300_001 })], {}, 400_000)).toMatchObject({
     activeCount: 1,
@@ -115,9 +118,9 @@ it('keeps one active directory entry across source recreation and leaves all blo
 it('shares the active projection across views, links to a blocking backlog batch and cancels only the current batch', async () => {
   const current = makeBatch('current-batch', 'running');
   const next = makeBatch('next-batch', 'queued');
-  const ordinary = makeJob({ id: 'waiting-job', status: 'queued' });
-  const finished = makeJob({ id: 'ordinary-finished', status: 'completed' });
-  const oldListener = makeBatch('old-listener', 'failed', Date.now() - 600_000);
+  const ordinary = makeJob({ id: 'waiting-job', state: 'queued' });
+  const finished = makeJob({ id: 'ordinary-finished', state: 'finished' });
+  const oldListener = makeBatch('old-listener', 'finished', Date.now() - 600_000, { result: 'failed' });
   const currentNode = listenerNode(current, { step: { kind: 'tag', ordinal: 2, total: 3 } });
   const nextNode = listenerNode(next, {
     step: { kind: 'archive_music', ordinal: 1, total: 1 },
@@ -156,8 +159,8 @@ it('shares the active projection across views, links to a blocking backlog batch
 });
 
 it('dismisses coincident reminders independently, preserves them across refresh and shows new event IDs', async () => {
-  const oldest = makeBatch('failed-batch', 'partially_failed', Date.now() - 600_000);
-  const latest = makeBatch('interrupted-batch', 'interrupted', Date.now() - 600_000);
+  const oldest = makeBatch('failed-batch', 'finished', Date.now() - 600_000, { result: 'partially_failed' });
+  const latest = makeBatch('interrupted-batch', 'finished', Date.now() - 600_000, { result: 'failed', reason: 'recovery_unavailable' });
   const incident = { id: 'outage-1', message: 'Mount unavailable' };
   const state = { jobs: [], items: {}, listeners: [view({ latest: oldest, incident })] };
   const keyboard = userEvent.setup();

@@ -1,19 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
-
-use anyhow::{Result, ensure};
-use serde::Deserialize;
+use std::collections::BTreeSet;
 
 use super::{Pool, Store, inventory::publish, sidecars::path_key};
-use crate::domain::{
-    diagnostics::ArchiveDeletionPreview,
-    inventory::{InventoryObservation, Publish},
-};
-
-#[derive(Deserialize)]
-struct DeletionPreviews {
-    #[serde(default)]
-    deletion_previews: BTreeMap<String, ArchiveDeletionPreview>,
-}
+use crate::domain::inventory::{InventoryObservation, Publish};
+use anyhow::{Result, ensure};
 
 impl Store {
     pub(crate) async fn archive_selection_anchors(&self, job: &str) -> Result<BTreeSet<String>> {
@@ -70,24 +59,6 @@ impl Store {
             .bind(winner)
             .fetch_optional(pool)
             .await?)
-        })
-    }
-
-    pub(super) async fn archive_deletion_previews(
-        &self,
-        root: &str,
-        job: &str,
-        winner: &str,
-        loser: Option<&str>,
-    ) -> Result<Vec<ArchiveDeletionPreview>> {
-        let Some(payload) = self.archive_disposition(job, root, winner).await? else {
-            return Ok(Vec::new());
-        };
-        let mut saved: DeletionPreviews = serde_json::from_str(&payload)?;
-        Ok(if let Some(loser) = loser {
-            saved.deletion_previews.remove(loser).into_iter().collect()
-        } else {
-            saved.deletion_previews.into_values().collect()
         })
     }
 

@@ -2,12 +2,12 @@ import { ActionIcon, Button, Tooltip } from '@mantine/core';
 import { IconCalendarTime, IconHandStop, IconX } from '@tabler/icons-react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
-import { isJobActive, type Job, type QueueNode } from '../../api/types';
+import { isJobActive, isJobCancelling, type Job, type QueueNode } from '../../api/types';
 import { useCancelCleanupOperation } from '../cleanup/queries';
 import { CancelActions } from '../jobs/CancelActions';
-import { progressLabel } from '../jobs/labels';
 import { useCancelQueuedDeletion } from '../jobs/queries';
-import { RunProgress } from '../jobs/RunProgress';
+import { RunStatusBadges } from '../jobs/StatusBadge';
+import { JobStateLine } from '../queue/JobStateLine';
 import { ListenerQueueRow } from '../queue/ListenerQueueRow';
 import { isListenerJob } from '../queue/listenerQueue';
 import { useQueue } from '../queue/QueueProvider';
@@ -36,20 +36,19 @@ function QueueRow({ node, job, selected, onNavigate }: QueueRowProps) {
   const { t } = useTranslation();
   const id = node === undefined ? job.id : node.job_id;
   const kind = node === undefined ? job.kind : node.kind;
-  const status = node === undefined ? job.status : node.status;
+  const run = node === undefined ? job : node;
   const deletion = useCancelQueuedDeletion(node?.id ?? '');
   const cleanup = useCancelCleanupOperation(id, node?.id ?? '', true);
   const cancellingAction = node?.cleanup_operation ? cleanup : node?.deletion ? deletion : undefined;
   const active = node !== undefined && isJobActive(node);
-  const progress = node?.progress ?? job?.progress;
-  const cancelling = active && (progress?.phase === 'cancelling' || cancellingAction?.pending || (node.cleanup_operation && cleanup.requested));
-  const cancellable = active && !cancelling && (!node.deletion || status === 'queued');
+  const cancelling = active && (isJobCancelling(node) || cancellingAction?.pending || (node.cleanup_operation && cleanup.requested));
+  const cancellable = active && !cancelling && (!node.deletion || node.state === 'queued');
   const kindName = t(node?.cleanup_operation ? 'cleanup.manualOperation' : node?.deletion ? 'queue.duplicateDeletion' : `jobKind.${kind}`);
   const cancelLabel = t('queue.cancelJob', { kind: kindName });
   const directory = job?.directory;
   const folderName = job?.selected_count != null ? t('actions.scope', { count: job.selected_count })
     : directory === '' ? t('directoryPicker.root') : directory?.split('/').pop();
-  const stepLabel = node?.step ? t('runProgress.step', {
+  const stepLabel = node?.step && node.step.total > 1 ? t('runProgress.step', {
     ordinal: node.step.ordinal, total: node.step.total, kind: t(`jobKind.${node.step.kind}`),
   }) : undefined;
 
@@ -65,32 +64,28 @@ function QueueRow({ node, job, selected, onNavigate }: QueueRowProps) {
     <li className={classes.queueRow} data-cancellable={cancellable || undefined} data-selected={selected || undefined}>
       <div className={classes.queueBody}>
         <Link className={classes.queueLink} to={`/jobs/${encodeURIComponent(id)}`} aria-current={selected ? 'page' : undefined} onClick={onNavigate}>
-          <span className={classes.queueTop}>
-            <span className={classes.dot} data-status={status} aria-hidden />
-            <span className={classes.name}>{kindName}</span>
-            <span className={classes.queueStatus}>{t(`jobStatus.${status}`)}</span>
-          </span>
+          <span className={classes.queueTop}><span className={classes.name}>{kindName}</span></span>
           <span className={classes.queueFooter}>
             <span className={classes.queueMeta}>
               {job ? <TriggerIcon job={job} /> : null}
               {folderName ? <span className={classes.folder} title={job?.selected_count != null ? folderName : directory === '' ? undefined : `/${directory}`}>{folderName}</span> : null}
               {job?.origin && !node?.deletion ? <span>{job.origin.plan_name}</span> : null}
-              {job && job.kind !== 'cleanup_scan' && job.kind !== 'library_delete' && job.kind !== 'workflow' && !active && (status === 'completed' || status === 'partially_failed' || status === 'failed') ? <span>{progressLabel(t, job, true)}</span> : null}
             </span>
           </span>
         </Link>
         {cancellable ? (
           <span className={classes.cancelControl}>
             {cancellingAction ? renderCancel(() => cancellingAction.mutate(), false, cancelLabel) : (
-              <CancelActions job={{ id, kind, status, progress }} renderTrigger={(request, busy, label) => renderCancel(request, busy, kind === 'workflow' ? label : cancelLabel)} />
+              <CancelActions job={{ id, kind, state: run.state, stages: run.stages }} renderTrigger={(request, busy, label) => renderCancel(request, busy, kind === 'workflow' ? label : cancelLabel)} />
             )}
           </span>
         ) : null}
       </div>
-      {stepLabel ? <div className={`${classes.stateLine} live-value`}>{stepLabel}</div> : null}
-      {active && !node.deletion && !node.cleanup_operation ? (
-        <div className={classes.queueProgress}><RunProgress progress={progress} status={status} compact /></div>
-      ) : null}
+      <div className={classes.queueProgress}>
+        <RunStatusBadges run={run} compact />
+        {stepLabel ? <div className={`${classes.stepLabel} live-value`}>{stepLabel}</div> : null}
+        {node ? <JobStateLine node={node} job={cancellingAction ? undefined : job} compact /> : <JobStateLine job={job} compact />}
+      </div>
       {cancelling ? (
         <div className={classes.stateLine}>
           <span role="status">{t('queue.cancelling')}</span>

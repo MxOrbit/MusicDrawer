@@ -12,7 +12,7 @@ afterEach(async () => {
 });
 
 it('refreshes a cancelled sender until its last shared response is recorded', async () => {
-  const job = makeJob({ kind: 'tag', status: 'cancelled' });
+  const job = makeJob({ kind: 'tag', state: 'cancelled' });
   const { api } = createFakeApi({ jobs: [job], items: {} });
   const stats = await api.getJobStats(job.id);
   const getStats = vi.spyOn(api, 'getJobStats')
@@ -79,7 +79,7 @@ it('gives the localized sample count its own element and preserves keyboard togg
 });
 
 it('omits the sample note when no files were timed and shows only available timestamps', async () => {
-  const job = makeJob({ kind: 'scan', status: 'running' });
+  const job = makeJob({ kind: 'scan', state: 'running' });
   const { api } = createFakeApi({ jobs: [job], items: {} });
   const stats = await api.getJobStats(job.id);
   vi.spyOn(api, 'getJobStats').mockResolvedValue({ ...stats, started_at: job.created_at });
@@ -95,7 +95,7 @@ it('omits the sample note when no files were timed and shows only available time
 });
 
 it('labels a single measured file without plural wording tied to the count', async () => {
-  const job = makeJob({ kind: 'scan', status: 'running' });
+  const job = makeJob({ kind: 'scan', state: 'running' });
   const { api } = createFakeApi({ jobs: [job], items: {} });
   const stats = await api.getJobStats(job.id);
   vi.spyOn(api, 'getJobStats').mockResolvedValue({ ...stats, average_file_ms: 400, timed_files: 1 });
@@ -105,7 +105,7 @@ it('labels a single measured file without plural wording tied to the count', asy
 });
 
 it('shows the recorded cause of a file stuck checking an earlier operation, inside the affected paths, once', async () => {
-  const job = makeJob({ kind: 'archive_music', status: 'running' });
+  const job = makeJob({ kind: 'archive_music', state: 'running' });
   const { api } = createFakeApi({ jobs: [job], items: {} });
   const stats = await api.getJobStats(job.id);
   vi.spyOn(api, 'getJobStats').mockResolvedValue({
@@ -173,7 +173,7 @@ it('shows archive work units and usage with the request service breakdown', asyn
 });
 
 it.each([23, 0])('keeps %i known network requests when other counters are incomplete', async (requests) => {
-  const job = makeJob({ kind: 'archive_music', status: 'running' });
+  const job = makeJob({ kind: 'archive_music', state: 'running' });
   const { api } = createFakeApi({ jobs: [job], items: {} });
   const stats = await api.getJobStats(job.id);
   vi.spyOn(api, 'getJobStats').mockResolvedValue({

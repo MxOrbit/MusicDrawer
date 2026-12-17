@@ -3,7 +3,10 @@ use std::{collections::BTreeMap, fs::File, future::Future};
 use axum::http::StatusCode;
 use musicdrawer::{
     application::Application,
-    domain::diagnostics::JobFileDetails,
+    domain::{
+        diagnostics::JobFileDetails,
+        jobs::{RunResult, RunState},
+    },
     infrastructure::{providers::Providers, storage::Store},
 };
 use rustix::fs::{FlockOperation, flock};
@@ -156,9 +159,10 @@ fn cancelled_primary_copy_recovers_without_starting_the_second_release() -> Resu
             )
             .await?;
             assert_eq!(
-                (job.status, job.updated, job.failed),
-                (JobStatus::Cancelled, 1, 0)
+                (job.run_status.state, job.updated, job.failed),
+                (RunState::Cancelled, 1, 0)
             );
+            assert_eq!(job.run_status.result, Some(RunResult::PartiallyCompleted));
             let rows = app.items(&job, &[]).await?;
             assert_eq!(rows.len(), 1, "{rows:?}");
             assert_current(&rows[0], SOURCE)?;

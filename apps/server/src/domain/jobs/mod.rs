@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 use task_engine::Predecessor;
 use utoipa::ToSchema;
 
+mod status;
+pub use status::{RunReminders, RunResult, RunRetry, RunState, RunStatus, RunWait, RunWaitReason};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum JobKind {
@@ -78,9 +81,10 @@ pub enum TagSelection {
     Paths { paths: Vec<String> },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum JobStatus {
+    #[default]
     Queued,
     Running,
     Completed,
@@ -109,7 +113,7 @@ impl From<JobStatus> for Predecessor {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum JobPhase {
     Enumerating,
@@ -122,13 +126,24 @@ pub enum JobPhase {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct JobProgress {
+#[serde(rename_all = "snake_case")]
+pub enum StageState {
+    Active,
+    Waiting,
+    Finished,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct StageProgress {
     pub phase: JobPhase,
+    pub state: StageState,
     #[schema(required = true)]
     pub completed: Option<i64>,
     #[schema(required = true)]
     pub total: Option<i64>,
-    pub paused: bool,
+    pub elapsed_ms: i64,
+    #[schema(required = true)]
+    pub units_per_second: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -232,8 +247,7 @@ pub struct Job {
     pub can_resume: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<JobRecovery>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub progress: Option<JobProgress>,
+    pub stages: Vec<StageProgress>,
     #[serde(default)]
     pub selected_count: Option<i64>,
     /// Changes when persistent job results change, even when counts stay the same.
@@ -245,6 +259,10 @@ pub struct Job {
     pub selection: Option<TagSelection>,
     /// Milliseconds since the Unix epoch (UTC).
     pub created_at: i64,
+    #[serde(flatten)]
+    pub run_status: RunStatus,
+    #[serde(skip)]
+    #[schema(ignore)]
     pub status: JobStatus,
     pub reason: Option<String>,
     /// Cause of a failed run, or the latest run-level error while it retries.
@@ -258,20 +276,14 @@ pub struct Job {
 }
 
 impl Job {
+    pub(crate) fn reports_recovery(&self) -> bool {
+        matches!(self.status, JobStatus::Cancelled | JobStatus::Interrupted)
+            || (self.status == JobStatus::Failed
+                && self.reason.as_deref() == Some("retry_exhausted"))
+    }
+
     pub(crate) fn processed(&self) -> i64 {
         self.updated + self.unchanged + self.skipped + self.failed
-    }
-}
-
-impl JobProgress {
-    pub(crate) fn with_item_count(mut self, kind: JobKind, count: i64) -> Self {
-        if self.phase == JobPhase::Executing
-            && self.completed.is_none()
-            && matches!(kind, JobKind::Tag | JobKind::Refine)
-        {
-            self.completed = Some(self.total.map_or(count, |total| count.min(total)));
-        }
-        self
     }
 }
 

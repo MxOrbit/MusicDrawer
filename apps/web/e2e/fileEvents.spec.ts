@@ -92,14 +92,15 @@ test('runs the first matching file trigger after quiet and opens its listener ba
   };
   expect(await readBatches()).toEqual([]);
   writeFileSync(musicPath(marker), 'download complete\n');
-  await expect.poll(async () => (await readBatches())[0]?.job.status).toBe('completed');
+  await expect.poll(async () => (await readBatches())[0]?.job).toMatchObject({ state: 'finished', result: 'succeeded' });
 
   await card.getByRole('link', { name: text('sources.listener.history'), exact: true }).click();
   await expect(page).toHaveURL(`/automation/listeners/${source.id}`);
   const list = page.getByRole('list', { name: text('listenerDetail.title'), exact: true });
-  const row = list.getByRole('listitem');
+  const row = list.locator(':scope > li');
   await expect(row).toHaveCount(1);
-  await expect(row.getByText(text('jobStatus.completed'), { exact: true })).toBeVisible();
+  await expect(row.getByText(text('jobStatus.finished'), { exact: true }).first()).toBeVisible();
+  await expect(row.getByText(text('jobResult.succeeded'), { exact: true })).toBeVisible();
   await expect(row.getByText(marker, { exact: true })).toBeVisible();
   await expect(row.getByText(text('listenerDetail.trigger', { id: winner.id }), { exact: true })).toBeVisible();
 

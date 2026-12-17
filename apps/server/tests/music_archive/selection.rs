@@ -8,6 +8,7 @@ use lofty::{
     prelude::{Accessor, TagExt},
     tag::{ItemKey, Tag, TagType},
 };
+use musicdrawer::domain::jobs::RunResult;
 use musicdrawer::domain::{
     diagnostics::JobFileDetails,
     jobs::{ItemStatus, JobStatus},
@@ -71,11 +72,15 @@ async fn unavailable_winner_protects_its_copies_and_leaves_other_tracks_runnable
     let first = app.submit(archive("Inbox", request.clone())).await?;
     let first = until("archive failure isolation", || async {
         let job = app.job(&first.id).await?;
-        Ok(job.status.is_terminal().then_some(job))
+        Ok(job.run_status.state.is_terminal().then_some(job))
     })
     .await?;
     let rows = app.rows(&first).await?;
-    assert_eq!(first.status, JobStatus::PartiallyFailed, "{rows:?}");
+    assert_eq!(
+        first.run_status.result,
+        Some(RunResult::PartiallyFailed),
+        "{rows:?}"
+    );
     assert_eq!(
         (first.updated, first.skipped, first.failed),
         (1, 1, 1),

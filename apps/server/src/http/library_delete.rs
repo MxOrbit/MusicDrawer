@@ -75,11 +75,13 @@ pub(super) async fn confirm(
     request: Result<Json<LibraryDeleteConfirmation>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Job>), ApiError> {
     let Json(request) = request.map_err(invalid)?;
-    app.confirm_library_delete(request)
+    let mut job = app
+        .confirm_library_delete(request)
         .boxed()
         .await
-        .map(|job| (StatusCode::ACCEPTED, Json(job)))
-        .map_err(deletion_error)
+        .map_err(deletion_error)?;
+    app.decorate_job(&mut job).await.map_err(internal)?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
 }
 
 #[derive(Deserialize, IntoParams)]

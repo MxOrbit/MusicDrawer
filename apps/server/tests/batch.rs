@@ -11,6 +11,7 @@ use lofty::{
     prelude::{Accessor, TagExt},
     tag::{Tag, TagType},
 };
+use musicdrawer::domain::jobs::RunResult;
 use musicdrawer::{
     application::Application,
     domain::{
@@ -80,7 +81,7 @@ async fn finish(app: &Router, id: &str) -> Result<Job> {
                 request(app, "GET", &format!("/api/jobs/{id}"), Value::Null).await?;
             ensure!(status == StatusCode::OK, "job unavailable: {value}");
             let job: Job = serde_json::from_value(value)?;
-            if job.status.is_terminal() {
+            if job.run_status.state.is_terminal() {
                 return Ok(job);
             }
             tokio::time::sleep(Duration::from_millis(15)).await;
@@ -151,7 +152,7 @@ async fn archive_moves_loose_tracks_and_can_tag_only_its_missing_results() -> Re
     let body = json!({"kind":"archive_music", "directory":"Inbox",
         "archive_music":{"mode":"full","tracks":{"destination":"Inbox/Library"}}});
     let job = submit_job(&app, body.clone()).await?;
-    assert_eq!(job.status, JobStatus::Completed);
+    assert_eq!(job.run_status.result, Some(RunResult::Succeeded));
     assert_eq!(
         (
             job.updated,
@@ -346,7 +347,7 @@ async fn rename_from_existing_tags_and_scan_without_manual_intervention() -> Res
     .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let rename = in_place_archive(&app).await?;
-    assert_eq!(rename.status, JobStatus::PartiallyFailed);
+    assert_eq!(rename.run_status.result, Some(RunResult::PartiallyFailed));
     let event = app
         .clone()
         .oneshot(
@@ -411,7 +412,7 @@ async fn rename_from_existing_tags_and_scan_without_manual_intervention() -> Res
     assert_eq!(rows[0].result.actual_path, "Inbox/02.wav");
     assert!(rows[0].result.missing.contains(&"title".into()));
     let scan = submit(&app, "scan").await?;
-    assert_eq!(scan.status, JobStatus::PartiallyFailed);
+    assert_eq!(scan.run_status.result, Some(RunResult::PartiallyFailed));
     assert_eq!((scan.unchanged, scan.failed), (3, 1));
     let retry = in_place_archive(&app).await?;
     assert_eq!(
@@ -536,7 +537,7 @@ async fn archive_replays_a_published_audio_and_lyric_pair_after_result_rollback(
             root.join("web"),
         );
         let completed = finish(&app, &job.id).await?;
-        assert_eq!(completed.status, JobStatus::Completed);
+        assert_eq!(completed.run_status.result, Some(RunResult::Succeeded));
         assert_eq!(
             (
                 completed.updated,
@@ -551,7 +552,7 @@ async fn archive_replays_a_published_audio_and_lyric_pair_after_result_rollback(
         assert!(!root.join("Inbox/loose.LRC").exists());
         assert_eq!(store.next_intent(&job.id, None).await?, None);
         let refused = finish(&app, &wrong_mount.id).await?;
-        assert_eq!(refused.status, JobStatus::Failed);
+        assert_eq!(refused.run_status.result, Some(RunResult::Failed));
         assert_eq!(refused.reason.as_deref(), Some("music_root_changed"));
         assert_eq!(refused.updated, 0);
     }
@@ -621,7 +622,7 @@ async fn metadata_jobs_use_exact_result_scopes_without_walking_other_files() -> 
         serde_json::to_value(musicdrawer::domain::tagging::TaggingOptions::default())?
     );
     let job = finish(&app, accepted["id"].as_str().unwrap()).await?;
-    assert_eq!(job.status, JobStatus::Completed);
+    assert_eq!(job.run_status.result, Some(RunResult::Succeeded));
     assert_eq!((job.updated, job.skipped, job.failed), (0, 1, 0));
     let (_, rows) = request(
         &app,
@@ -647,7 +648,7 @@ async fn metadata_jobs_use_exact_result_scopes_without_walking_other_files() -> 
     .await?;
     assert_eq!(status, StatusCode::ACCEPTED);
     let job = finish(&app, accepted["id"].as_str().unwrap()).await?;
-    assert_eq!(job.status, JobStatus::Completed);
+    assert_eq!(job.run_status.result, Some(RunResult::Succeeded));
     assert_eq!((job.updated, job.skipped, job.failed), (0, 1, 0));
     Ok(())
 }
@@ -663,7 +664,7 @@ async fn job_item_search_applies_before_paging_and_combines_with_outcome() -> Re
         root.join("web"),
     );
     let job = in_place_archive(&app).await?;
-    assert_eq!(job.status, JobStatus::Completed);
+    assert_eq!(job.run_status.result, Some(RunResult::Succeeded));
     for (path, status, reason) in [
         ("Inbox/a.wav", ItemStatus::Skipped, Some("missing_tags")),
         ("Inbox/b Narrow 50%_ Night.wav", ItemStatus::Unchanged, None),

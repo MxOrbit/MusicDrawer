@@ -6,6 +6,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router';
 import { isJobActive, type ConsoleJobKind } from '../../api/types';
 import { CONSOLE_VIEW, useViewState } from '../console/viewStore';
 import { FileBrowser } from '../files/FileBrowser';
+import { runStatusLabel } from '../jobs/labels';
 import { useCreateJob, useJobs } from '../jobs/queries';
 import { pathSegments } from '../library/paths';
 import { libraryHref } from '../shell/FolderTree';
@@ -96,7 +97,9 @@ export function LibraryPage() {
 
       {scanning ? (
         <div className={classes.notice} role="status">
-          <Text size="sm">{t('library.scanRunning')}</Text>
+          <Text size="sm">
+            {scanning.state === 'running' ? t('library.scanRunning') : `${t('jobKind.scan')} · ${runStatusLabel(t, scanning)}`}
+          </Text>
           <Button component={Link} to={`/jobs/${encodeURIComponent(scanning.id)}`} size="compact-sm" variant="subtle">{t('library.viewScan')}</Button>
         </div>
       ) : null}

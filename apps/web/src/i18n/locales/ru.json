@@ -402,7 +402,10 @@
     "partially_failed": "Частично с ошибкой",
     "failed": "Завершилась с ошибкой",
     "cancelled": "Отменена",
-    "interrupted": "Прервано"
+    "interrupted": "Прервано",
+    "waiting": "Ожидание",
+    "recovering": "Восстанавливается",
+    "finished": "Завершена"
   },
   "itemStatus": {
     "updated": "Обновлён",
@@ -781,7 +784,7 @@
     "name": "Название плана",
     "nameRequired": "Введите название плана длиной от 1 до 128 символов без управляющих символов.",
     "enabled": "Включить план",
-    "latest": "Последний запуск · {{status}}",
+    "latest": "Последний запуск",
     "noRuns": "Запусков пока нет",
     "missingReference": "Указанная папка, план или шаг больше недоступны.",
     "steps": "Шаги",
@@ -955,7 +958,12 @@
     "jobStarted": "Задание «{{kind}}» запущено",
     "viewJob": "Открыть",
     "more": "Ещё",
-    "loadingMatching": "Поиск подходящих файлов…"
+    "loadingMatching": "Поиск подходящих файлов…",
+    "retryChanged": "Область повторной попытки изменилась. Проверьте выбранные файлы и повторите попытку.",
+    "retryInvalid": "Выберите файлы с ошибкой и включите также файлы с ошибкой, которые блокируют другие файлы.",
+    "retryFailed": "Не удалось проверить выбранные файлы.",
+    "retrySelected": "Повторить для выбранных файлов",
+    "validatingRetry": "Проверка выбранных файлов…"
   },
   "tagging": {
     "matchMode": "Режим сопоставления",
@@ -1447,17 +1455,14 @@
       "finalizing": "Завершение",
       "cancelling": "Отмена"
     },
-    "waiting": "Ожидание",
-    "fraction": "{{completed}} / {{total}} · {{percent}}",
     "total_one": "К обработке: {{count, number}}",
     "total_other": "К обработке: {{count, number}}",
     "total_few": "К обработке: {{count, number}}",
     "total_many": "К обработке: {{count, number}}",
-    "count_one": "Найдено: {{count, number}}",
-    "count_other": "Найдено: {{count, number}}",
-    "count_few": "Найдено: {{count, number}}",
-    "count_many": "Найдено: {{count, number}}",
-    "step": "Шаг {{ordinal, number}} из {{total, number}} · {{kind}}"
+    "step": "Шаг {{ordinal, number}} из {{total, number}} · {{kind}}",
+    "confirmed": "Подтверждено: {{quantity}}",
+    "elapsed": "{{time}} активности",
+    "rate": "{{rate, number}} в секунду"
   },
   "workflow": {
     "steps": "Шаги рабочего процесса",
@@ -1510,7 +1515,9 @@
     "attemptReason": {
       "initial": "Первая попытка",
       "service_restarted": "Перезапуск службы",
-      "user_continued": "Продолжено пользователем"
+      "user_continued": "Продолжено пользователем",
+      "task_retry": "Автоматическая повторная попытка",
+      "task_resumed": "Возобновлено после ожидания"
     }
   },
   "fileList": {
@@ -1575,7 +1582,11 @@
     "skippedUnavailable_one": "{{count, number}} файл больше недоступен и будет пропущен.",
     "skippedUnavailable_other": "Файлов, которые больше недоступны и будут пропущены: {{count, number}}.",
     "skippedUnavailable_few": "Файлов, которые больше недоступны и будут пропущены: {{count, number}}.",
-    "skippedUnavailable_many": "Файлов, которые больше недоступны и будут пропущены: {{count, number}}."
+    "skippedUnavailable_many": "Файлов, которые больше недоступны и будут пропущены: {{count, number}}.",
+    "reviewRetryScope": "Проверить выбранные файлы",
+    "retryScopePrevious": "Предыдущие файлы",
+    "retryScopePage": "{{start}}–{{end}} из {{total}}",
+    "retryScopeNext": "Следующие файлы"
   },
   "actionTitle": {
     "scan": "Сканировать файлы",
@@ -1592,7 +1603,10 @@
     "noneSelectedHint": "Ни один тип результатов не выбран, поэтому результаты не показываются.",
     "showAll": "Показать все результаты",
     "reset": "Сбросить по умолчанию",
-    "wholeJob": "Числа относятся ко всему заданию, а не к текущему поиску или фильтрам по тегам."
+    "wholeJob": "Числа относятся ко всему заданию, а не к текущему поиску или фильтрам по тегам.",
+    "blocked": "Заблокировано связанными файлами",
+    "needsReview": "Требуется ручная проверка",
+    "byIssue": "Фильтр по проблеме"
   },
   "observation": {
     "discovered": "Новый",
@@ -1642,7 +1656,14 @@
     "contributedFields": "Использованные поля: {{fields}}",
     "writtenFields": "Записанные поля: {{fields}}",
     "fieldFromProvider": "{{field}} ({{provider}})",
-    "usageUnavailable": "Число обращений к источникам не записано."
+    "usageUnavailable": "Число обращений к источникам не записано.",
+    "export": "Экспортировать диагностику",
+    "exporting": "Подготовка диагностики… Количество результатов: {{formatted}}",
+    "exportChanged": "Результаты изменились во время экспорта. Повторите попытку.",
+    "exportFailed": "Не удалось экспортировать диагностику. Повторите попытку.",
+    "conflictingPaths": "Конфликтующие пути",
+    "blockedBy": "Блокирующие результаты",
+    "runAttempts": "Попытки выполнения"
   },
   "history": {
     "heading": "История заданий",
@@ -1657,7 +1678,9 @@
     "allTriggers": "Все источники",
     "active": "Активные",
     "finished": "Завершённые",
-    "empty": "Подходящих заданий нет."
+    "empty": "Подходящих заданий нет.",
+    "result": "Результат",
+    "allResults": "Все результаты"
   },
   "album": {
     "back": "Вернуться в медиатеку",
@@ -1761,5 +1784,34 @@
     "seek": "Позиция воспроизведения",
     "show": "Показать",
     "close": "Остановить воспроизведение"
+  },
+  "jobResult": {
+    "succeeded": "Всё успешно",
+    "failed": "Всё с ошибкой"
+  },
+  "jobReminders": {
+    "needsReview": "Ручная проверка: {{count, number}}",
+    "relatedIncomplete": "Блокировка связанными файлами: {{count, number}}"
+  },
+  "runRetry": {
+    "attempt": "Попытка {{attempt, number}} из {{max, number}}",
+    "nextAt": "Следующая попытка {{time}}",
+    "reason": {
+      "file_io": "Временная ошибка файла",
+      "database_connection": "Подключение к базе данных",
+      "database_deadlock": "Конфликт транзакции базы данных",
+      "network": "Ошибка сети",
+      "upstream": "Ошибка сервиса-источника",
+      "unknown": "Неклассифицированная ошибка",
+      "file_changed": "Файл изменился"
+    }
+  },
+  "runWait": {
+    "reason": {
+      "contention": "Ресурс занят",
+      "unavailable": "Ресурс недоступен",
+      "rate_limited": "Превышена частота запросов"
+    },
+    "nextAt": "Следующая проверка {{time}}"
   }
 }

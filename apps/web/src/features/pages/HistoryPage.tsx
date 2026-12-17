@@ -3,11 +3,11 @@ import { IconChevronRight } from '@tabler/icons-react';
 import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
-import { isJobActive, isMainQueueNode, type Job, type JobKind, type JobStatus, type JobTrigger, type QueueNode } from '../../api/types';
+import { isJobActive, isMainQueueNode, type Job, type JobKind, type JobResult, type JobRun, type JobState, type JobTrigger, type QueueNode } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
-import { jobScopeLabel, progressLabel } from '../jobs/labels';
+import { jobScopeLabel, runResultLabel } from '../jobs/labels';
 import { useJobHistory } from '../jobs/queries';
-import { StatusBadge } from '../jobs/StatusBadge';
+import { RunStatusBadges } from '../jobs/StatusBadge';
 import { JobStateLine } from '../queue/JobStateLine';
 import { ListenerQueueRow } from '../queue/ListenerQueueRow';
 import { isListenerJob } from '../queue/listenerQueue';
@@ -19,7 +19,8 @@ import historyClasses from './HistoryPage.module.css';
 import classes from './Page.module.css';
 
 const KINDS: readonly JobKind[] = ['scan', 'tag', 'archive_music', 'find_duplicates', 'cleanup_scan', 'library_delete', 'refine', 'workflow'];
-const STATUSES: readonly JobStatus[] = ['queued', 'running', 'completed', 'partially_completed', 'partially_failed', 'failed', 'cancelled', 'interrupted'];
+const STATES: readonly JobState[] = ['queued', 'running', 'waiting', 'recovering', 'finished', 'cancelled'];
+const RESULTS: readonly JobResult[] = ['succeeded', 'partially_failed', 'failed', 'partially_completed'];
 const TRIGGERS = ['manual', 'automatic', 'scan_added', 'filesystem'] as const;
 
 type HistoryRow = { node: QueueNode; job?: Job } | { node?: undefined; job: Job };
@@ -43,7 +44,7 @@ function JobTable({ rows, label }: { rows: HistoryRow[]; label: string }) {
         {rows.map(({ node, job }) => {
           const id = node === undefined ? job.id : node.job_id;
           const kind = node === undefined ? job.kind : node.kind;
-          const status = node === undefined ? job.status : node.status;
+          const run = node === undefined ? job : node;
           return (
             <tr key={node?.id ?? id}>
               <td className={classes.nameCell}>
@@ -52,21 +53,14 @@ function JobTable({ rows, label }: { rows: HistoryRow[]; label: string }) {
                   <IconChevronRight size={14} aria-hidden />
                 </Link>
               </td>
-              <td className={classes.badgeCell}><StatusBadge status={status} /></td>
+              <td className={historyClasses.runStatus}><RunStatusBadges run={run} compact /></td>
               <td className={classes.badgeCell}>{job && !node?.deletion ? <TriggerChip job={job} /> : null}</td>
               <td className={classes.mono}>{job ? jobScopeLabel(t, job) : null}</td>
               <td>{job && !node?.deletion ? format.dateTime(job.created_at) : null}</td>
               <td className={classes.progressCell}>
                 <div className={classes.historyProgress}>
                   <div className={classes.progressText}>
-                    {job && !node?.deletion ? (
-                      <>
-                        {job.kind !== 'cleanup_scan' && job.kind !== 'library_delete' && (status === 'cancelled' || status === 'interrupted') ? (
-                          <Text size="xs">{progressLabel(t, job)}</Text>
-                        ) : null}
-                        <JobStateLine job={{ ...job, status }} compact />
-                      </>
-                    ) : null}
+                    {node ? <JobStateLine node={node} job={node.deletion ? undefined : job} compact /> : <JobStateLine job={job} compact />}
                     {node ? <QueueWaits node={node} compact /> : null}
                   </div>
                   {node?.deletion ? <CancelDeletionButton node={node} /> : null}
@@ -87,17 +81,19 @@ export function HistoryPage() {
   const history = useJobHistory(true);
   const activeHeadingId = useId();
   const [kind, setKind] = useState('');
-  const [status, setStatus] = useState('');
+  const [state, setState] = useState('');
+  const [result, setResult] = useState('');
   const [trigger, setTrigger] = useState('');
-  const matches = (kindValue: JobKind, statusValue: JobStatus, triggerValue: JobTrigger | 'scan_added' | 'filesystem' | undefined) =>
-    KINDS.includes(kindValue) && (kind === '' || kindValue === kind)
-    && (status === '' || statusValue === status) && (trigger === '' || triggerValue === trigger);
+  const matches = (run: Pick<JobRun, 'state' | 'result'> & { kind: JobKind }, triggerValue: JobTrigger | 'scan_added' | 'filesystem' | undefined) =>
+    KINDS.includes(run.kind) && (kind === '' || run.kind === kind)
+    && (state === '' || run.state === state) && (result === '' || run.result === result)
+    && (trigger === '' || triggerValue === trigger);
   const listeners = entries.flatMap((entry) => {
     if (entry.kind !== 'listener' || !entry.listener.active) return [];
     const { batch, node } = entry.listener;
-    const cleanup = entry.listener.cleanup.filter((operation) => matches(operation.kind, operation.status, 'manual'));
+    const cleanup = entry.listener.cleanup.filter((operation) => matches(operation, 'manual'));
     const listenerTrigger = batch?.job.origin?.trigger;
-    const showBatch = batch && isJobActive(batch.job) && matches(batch.job.kind, node?.status ?? batch.job.status,
+    const showBatch = batch && isJobActive(node ?? batch.job) && matches(node ?? batch.job,
       listenerTrigger === 'filesystem' || listenerTrigger === 'scan_added' ? listenerTrigger : undefined);
     if (!showBatch && cleanup.length === 0) return [];
     return [{ ...entry.listener, cleanup, batch: showBatch ? batch : null, node: showBatch ? node : undefined }];
@@ -105,9 +101,9 @@ export function HistoryPage() {
   const pinned = entries.flatMap((entry) => entry.kind === 'job' ? [entry.node] : [])
     .filter((node) => !node.cleanup_operation)
     .map((node) => ({ node, job: jobs.get(node.job_id) }))
-    .filter(({ node, job }) => matches(node.kind, node.status, node.deletion ? undefined : job?.trigger));
+    .filter(({ node, job }) => matches(node, node.deletion ? undefined : job?.trigger));
   const finished = (history.data?.pages.flat() ?? [])
-    .filter((job) => !isListenerJob(job) && !isJobActive(job) && !graph.byJob.get(job.id)?.some(isMainQueueNode) && matches(job.kind, job.status, job.trigger))
+    .filter((job) => !isListenerJob(job) && !isJobActive(job) && !graph.byJob.get(job.id)?.some(isMainQueueNode) && matches(job, job.trigger))
     .map((job) => ({ job }));
 
   return (
@@ -117,8 +113,10 @@ export function HistoryPage() {
         <div className={classes.actions}>
           <NativeSelect size="xs" aria-label={t('history.kind')} value={kind} onChange={(event) => setKind(event.currentTarget.value)}
             data={[{ value: '', label: t('history.allKinds') }, ...KINDS.map((value) => ({ value, label: t(`jobKind.${value}`) }))]} />
-          <NativeSelect size="xs" aria-label={t('history.status')} value={status} onChange={(event) => setStatus(event.currentTarget.value)}
-            data={[{ value: '', label: t('history.allStatuses') }, ...STATUSES.map((value) => ({ value, label: t(`jobStatus.${value}`) }))]} />
+          <NativeSelect size="xs" aria-label={t('history.status')} value={state} onChange={(event) => setState(event.currentTarget.value)}
+            data={[{ value: '', label: t('history.allStatuses') }, ...STATES.map((value) => ({ value, label: t(`jobStatus.${value}`) }))]} />
+          <NativeSelect size="xs" aria-label={t('history.result')} value={result} onChange={(event) => setResult(event.currentTarget.value)}
+            data={[{ value: '', label: t('history.allResults') }, ...RESULTS.map((value) => ({ value, label: runResultLabel(t, value) }))]} />
           <NativeSelect size="xs" aria-label={t('history.trigger')} value={trigger} onChange={(event) => setTrigger(event.currentTarget.value)}
             data={[{ value: '', label: t('history.allTriggers') }, ...TRIGGERS.map((value) => ({
               value, label: value === 'scan_added' || value === 'filesystem' ? t(`origin.trigger.${value}`) : t(`trigger.${value}`),

@@ -1,5 +1,6 @@
 mod cleanup;
 mod duplicates;
+mod job_diagnostics;
 mod library;
 mod library_delete;
 mod listeners;
@@ -18,7 +19,7 @@ use crate::{
             DuplicateEvidence, DuplicateFile, DuplicateGroup, DuplicateOptions, DuplicatePair,
             DuplicatePreview, DuplicateState,
         },
-        inventory::{FileFilter, JobFile, JobOutcomeCount},
+        inventory::{FileFilter, JobFile, JobOutcomeCount, RetrySelectionError},
         jobs::{ArchivePreferences, Job, JobKind, JobStatus, PreferenceUpdate, TaggingPreferences},
         media::Media,
         organization::{
@@ -45,12 +46,7 @@ use axum::{
 };
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{BTreeMap, HashSet},
-    convert::Infallible,
-    path::PathBuf,
-    time::Duration,
-};
+use std::{collections::BTreeMap, convert::Infallible, path::PathBuf, time::Duration};
 use tokio::task::spawn_blocking;
 use tower_http::{
     services::{ServeDir, ServeFile},
@@ -89,8 +85,17 @@ struct CreateJob {
 #[derive(Deserialize, ToSchema)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 enum JobSelection {
-    Files { ids: Vec<String> },
-    MissingTags { job_id: String },
+    Files {
+        ids: Vec<String>,
+    },
+    MissingTags {
+        job_id: String,
+    },
+    /// A selection that must still be safe to retry from this source job.
+    RetryItems {
+        job_id: String,
+        ids: Vec<String>,
+    },
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -138,14 +143,10 @@ fn internal(err: impl std::fmt::Display) -> ApiError {
 }
 
 async fn lookup(app: &Application, id: &str) -> Result<Job, ApiError> {
-    let mut job = app
-        .store
-        .snapshot(id)
+    app.public_job_snapshot(id)
         .await
         .map_err(internal)?
-        .ok_or(ApiError(StatusCode::NOT_FOUND, "job_not_found"))?;
-    app.decorate_job(&mut job).await.map_err(internal)?;
-    Ok(job)
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "job_not_found"))
 }
 
 #[utoipa::path(get, path="/api/directories", params(DirectoryQuery), responses(
@@ -188,7 +189,7 @@ async fn archive_preferences(
 
 /// Submit a batch job. Manual refinement uses `POST /api/refinement/jobs`.
 #[utoipa::path(post, path="/api/jobs", request_body=CreateJob, responses(
-    (status=202, body=Job), (status=400, body=ErrorBody), (status=409, body=ErrorBody),
+    (status=202, body=Job), (status=400, body=ErrorBody), (status=404, body=ErrorBody), (status=409, body=ErrorBody),
     (status=503, body=ErrorBody)))]
 async fn create_job(
     State(app): State<Application>,
@@ -242,11 +243,13 @@ async fn create_job(
     {
         return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_job"));
     }
-    let selected = match input.selection {
+    let (selected, retry_source) = match input.selection {
         Some(selection) => {
-            Some(resolve_selection(&app, input.kind, &mut input.directory, selection).await?)
+            let (ids, source) =
+                resolve_selection(&app, input.kind, &mut input.directory, selection).await?;
+            (Some(ids), source)
         }
-        None => None,
+        None => (None, None),
     };
     if input.kind == JobKind::Tag && input.tagging.is_none() {
         input.tagging = Some(TaggingOptions::defaults_for(&app.catalogs()));
@@ -297,11 +300,19 @@ async fn create_job(
         remember_match_mode: input.remember_match_mode,
     };
     let job = app
-        .submit_manual(job, selected.as_deref(), preferences)
+        .submit_manual(
+            job,
+            selected.as_deref(),
+            retry_source.as_deref(),
+            preferences,
+        )
         .await
         .map_err(|error| {
             if error.is::<InventorySelectionChanged>() {
                 return ApiError(StatusCode::CONFLICT, "selection_changed");
+            }
+            if error.is::<RetrySelectionError>() {
+                return job_diagnostics::selection_error(error);
             }
             duplicates::error(error)
         })?;
@@ -382,19 +393,16 @@ async fn resolve_selection(
     kind: JobKind,
     directory: &mut String,
     selection: JobSelection,
-) -> Result<Vec<String>, ApiError> {
+) -> Result<(Vec<String>, Option<String>), ApiError> {
     let invalid = || ApiError(StatusCode::BAD_REQUEST, "invalid_selection");
     match selection {
         JobSelection::Files { ids } => {
-            let mut seen = HashSet::with_capacity(ids.len());
-            if ids.is_empty()
-                || ids
-                    .iter()
-                    .any(|id| uuid::Uuid::parse_str(id).is_err() || !seen.insert(id))
-            {
-                return Err(invalid());
-            }
-            Ok(ids)
+            job_diagnostics::validate_ids(&ids)?;
+            Ok((ids, None))
+        }
+        JobSelection::RetryItems { job_id, ids } => {
+            job_diagnostics::validate_ids(&ids)?;
+            Ok((ids, Some(job_id)))
         }
         JobSelection::MissingTags { job_id } => {
             if kind != JobKind::Tag {
@@ -449,7 +457,7 @@ async fn resolve_selection(
                     *directory = source.directory;
                 }
             }
-            Ok(files)
+            Ok((files, None))
         }
     }
 }
@@ -615,7 +623,7 @@ async fn events(
             if Some(&current) != last.as_ref() {
                 let Ok(event) = Event::default().event("job").json_data(&current) else { break };
                 yield Ok::<_, Infallible>(event);
-                if current.status.is_terminal() { break; }
+                if current.run_status.state.is_terminal() { break; }
                 last = Some(current);
             }
             tokio::time::sleep(Duration::from_millis(750)).await;
@@ -714,11 +722,12 @@ async fn resume(
     Path(id): Path<String>,
 ) -> Result<(StatusCode, Json<Job>), ApiError> {
     lookup(&app, &id).await?;
-    let job = app
+    let mut job = app
         .resume_job(&id)
         .await
         .map_err(internal)?
         .ok_or(ApiError(StatusCode::CONFLICT, "job_cannot_resume"))?;
+    app.decorate_job(&mut job).await.map_err(internal)?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
 
@@ -750,6 +759,8 @@ async fn resume(
         job,
         items,
         job_item_details,
+        job_diagnostics::job_diagnostics,
+        job_diagnostics::job_retry_selection,
         job_records,
         select_items,
         job_outcomes,
@@ -836,6 +847,7 @@ pub fn router(app: Application, assets: PathBuf) -> Router {
     let api = Router::new()
         .merge(cleanup::routes())
         .merge(duplicates::routes())
+        .merge(job_diagnostics::routes())
         .merge(library::routes())
         .merge(library_delete::routes())
         .merge(refinement::routes())

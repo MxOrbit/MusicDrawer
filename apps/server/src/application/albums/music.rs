@@ -34,7 +34,6 @@ use crate::{
         album_naming::{MusicNaming, NamingMember},
         diagnostics::error_message,
         queue,
-        telemetry::Telemetry,
     },
     domain::{
         diagnostics::{FileErrorStage, SourceLookup},
@@ -55,8 +54,6 @@ pub(in crate::application) struct MusicRun {
     selection_planned: AtomicBool,
     sidecar_dependencies: Mutex<SidecarDependencies>,
     track_sidecars: bool,
-    telemetry: Telemetry,
-    job_id: String,
 }
 
 // These two observations restrict a destination peer to the edition that
@@ -374,7 +371,6 @@ impl MusicRun {
         options: &MusicArchiveOptions,
         evidence: BTreeMap<String, Evidence>,
         unsettled: BTreeMap<String, Vec<ReleaseIdentity>>,
-        telemetry: &Telemetry,
     ) -> Self {
         let mut graph = dependencies::Dependencies::default();
         for path in paths {
@@ -404,13 +400,7 @@ impl MusicRun {
                 .tracks
                 .as_ref()
                 .is_some_and(|rule| rule.primary_output().sidecars.is_some()),
-            telemetry: telemetry.clone(),
-            job_id: job.id.clone(),
         }
-    }
-
-    fn pending_count(&self) -> i64 {
-        self.state.lock().unwrap().pending.len() as i64
     }
 
     fn register_publication_partition(&self, paths: &[String]) {
@@ -472,7 +462,6 @@ impl MusicRun {
             state.unsettled.remove(original);
             let input = state.inputs.get(original).cloned();
             state.graph.finish(original, input.as_deref());
-            self.telemetry.advance_progress(&self.job_id, 1);
         }
     }
 
@@ -572,7 +561,7 @@ impl MusicRun {
     ) -> Result<()> {
         let planning = app
             .telemetry
-            .archive_phase(&job.id, JobPhase::PlanningArchive);
+            .active_stage(&job.id, JobPhase::PlanningArchive);
         let Some(input) = self.input(app, job, &original, path, identity).await? else {
             return Ok(());
         };
@@ -684,6 +673,13 @@ impl MusicRun {
         } else {
             Box::pin(self.plan(app, job, &original, &input, assignment.clone(), &mut report)).await
         };
+        if matches!(
+            plan,
+            Ok(_) | Err(plan::Error::Template(_) | plan::Error::Ambiguous)
+        ) {
+            app.telemetry
+                .archive_stage_completed(&job.id, JobPhase::PlanningArchive, &original);
+        }
         let path = &member.path;
         let mut item = match plan {
             Ok((ref primary, ref others, _))
@@ -699,8 +695,8 @@ impl MusicRun {
                 )
             }
             Ok((primary, others, edition)) => {
-                let checking = app.telemetry.archive_phase(&job.id, JobPhase::CheckingConflicts);
                 drop(planning);
+                let checking = app.telemetry.active_stage(&job.id, JobPhase::CheckingConflicts);
                 let permitted = match occupants::permits(app, job, &self.known, &original, &input, &primary).await {
                     Ok(permitted) => permitted,
                     Err(error) => {
@@ -709,6 +705,7 @@ impl MusicRun {
                     }
                 };
                 if !permitted {
+                    app.telemetry.archive_stage_completed(&job.id, JobPhase::CheckingConflicts, &original);
                     let failed = JobItem::failed(path.clone(), "archive_unknown_target")
                         .with_file_error(FileErrorStage::Plan, format!(
                             "An unverified file occupies the output for {:?}. Run a scan-based archive to check it.",
@@ -717,6 +714,7 @@ impl MusicRun {
                     return app.put_observed_item(&job.id, &original, member.file_id.as_deref(), failed).await;
                 }
                 let disposition = self.prepare_disposition(app, job, &original, &input).await?;
+                app.telemetry.archive_stage_completed(&job.id, JobPhase::CheckingConflicts, &original);
                 let placement = Placement {
                     primary,
                     others,
@@ -729,8 +727,8 @@ impl MusicRun {
                     }),
                     disposition,
                 };
-                let _executing = app.telemetry.archive_phase(&job.id, JobPhase::Executing);
                 drop(checking);
+                let _executing = app.telemetry.active_stage(&job.id, JobPhase::Executing);
                 let result = Box::pin(app.place_track(job, original.clone(), member.clone(), placement)).await;
                 if result.is_ok() {
                     self.finish(&original);

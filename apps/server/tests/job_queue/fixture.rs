@@ -20,6 +20,7 @@ use lofty::{
     prelude::{Accessor, TagExt},
     tag::{ItemKey, Tag, TagType},
 };
+use musicdrawer::domain::jobs::{RunState, RunStatus};
 use musicdrawer::{
     application::Application,
     domain::{
@@ -144,7 +145,8 @@ pub struct Fixture {
 pub struct QueueNode {
     pub id: String,
     pub job_id: String,
-    pub status: JobStatus,
+    #[serde(flatten)]
+    pub run_status: RunStatus,
     pub blockers: Vec<QueueBlocker>,
     pub file_waiting: i64,
 }
@@ -293,12 +295,15 @@ impl Fixture {
             || async {
                 let nodes: Vec<QueueNode> = self.get("/api/queue").await?;
                 let Some(index) = nodes.iter().position(|node| node.job_id == job.id) else {
-                    let status = self.status(job).await?.status;
+                    let status = self.status(job).await?.run_status.state;
                     ensure!(!status.is_terminal(), "{} finished as {status:?}", job.id);
                     return Ok(None);
                 };
                 ensure!(
-                    nodes[index].status == JobStatus::Queued,
+                    matches!(
+                        nodes[index].run_status.state,
+                        RunState::Queued | RunState::Recovering
+                    ),
                     "{} started before the expected blocker cleared: {:?}",
                     job.id,
                     nodes[index]
@@ -318,7 +323,10 @@ impl Fixture {
             },
         )
         .await?;
-        assert_eq!(self.status(job).await?.status, JobStatus::Queued);
+        assert!(matches!(
+            self.status(job).await?.run_status.state,
+            RunState::Queued | RunState::Recovering
+        ));
         Ok(node)
     }
 
@@ -327,11 +335,26 @@ impl Fixture {
             &format!("job {} to finish as {status:?}", job.id),
             || async {
                 let observed = self.status(job).await?;
-                Ok(observed.status.is_terminal().then_some(observed))
+                Ok(observed.run_status.state.is_terminal().then_some(observed))
             },
         )
         .await?;
-        ensure!(job.status == status, "expected {status:?}, got {job:?}");
+        let expected_run = RunStatus::from(status);
+        ensure!(
+            job.run_status.state == expected_run.state,
+            "expected {status:?}, got {job:?}"
+        );
+        match status {
+            JobStatus::Interrupted => ensure!(
+                job.run_status.reminders.needs_review > 0,
+                "expected an interruption: {job:?}"
+            ),
+            JobStatus::Cancelled => {}
+            _ => ensure!(
+                job.run_status.result == expected_run.result,
+                "expected {status:?}, got {job:?}"
+            ),
+        }
         Ok(job)
     }
 
@@ -348,7 +371,7 @@ impl Fixture {
                 }
                 let current = self.status(job).await?;
                 ensure!(
-                    !current.status.is_terminal(),
+                    !current.run_status.state.is_terminal(),
                     "{reason}: job already terminal {current:?}, items {:?}",
                     self.items(job).await?
                 );

@@ -224,12 +224,8 @@ impl Application {
             Vec::new()
         };
         if !early.is_empty() {
-            self.telemetry.set_progress(
-                &job.id,
-                JobPhase::Executing,
-                Some(0),
-                Some(paths.len() as i64),
-            );
+            self.telemetry
+                .start_archive_pipeline(&job.id, job.selected_count);
             let done = self
                 .publish_ready_archive_groups(job, options, &early, &inputs, &known)
                 .boxed()
@@ -239,6 +235,9 @@ impl Application {
             selections = published_selections(self, job).await?;
             waiting_versions = self.saved_wait_versions(job).await?;
         }
+        let comparison = self
+            .telemetry
+            .active_stage(&job.id, JobPhase::ComputingScope);
         self.resolve_comparison_inputs(
             job,
             options,
@@ -249,6 +248,7 @@ impl Application {
         )
         .boxed()
         .await?;
+        drop(comparison);
         for group in waiting_versions.values() {
             for path in &group.members {
                 if inputs.contains_key(path) && self.store.has_input_item(&job.id, path).await? {
@@ -271,29 +271,13 @@ impl Application {
                 }
             }
         }
-        let mut run = MusicRun::new(
-            inputs,
-            &paths,
-            job,
-            options,
-            evidence,
-            hints,
-            &self.telemetry,
-        );
+        let mut run = MusicRun::new(inputs, &paths, job, options, evidence, hints);
         *run.selections.get_mut().unwrap() = selections;
         run.known = known;
         queue::check_cancelled()?;
-        // A recovered job may still replay deferred paths outside this input
-        // batch, including a path whose primary result was already recorded.
-        let total = self
-            .store
-            .earliest_deferred(&job.id)
-            .await
-            .is_ok_and(|pending| pending.is_none())
-            .then(|| run.pending_count());
         if early.is_empty() {
             self.telemetry
-                .set_progress(&job.id, JobPhase::Executing, Some(0), total);
+                .start_archive_pipeline(&job.id, job.selected_count);
         }
         self.dispatch_paths(job, Some(&run), |sender| {
             run.feed_ready_groups(self, job, &paths, sender).boxed()
@@ -326,7 +310,6 @@ impl Application {
             options,
             BTreeMap::new(),
             BTreeMap::new(),
-            &self.telemetry,
         );
         run.known = known.clone();
         self.dispatch_path_batch(job, Some(&run), false, |sender| {

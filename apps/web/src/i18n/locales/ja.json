@@ -400,7 +400,10 @@
     "partially_failed": "一部失敗",
     "failed": "失敗",
     "cancelled": "キャンセル済み",
-    "interrupted": "中断"
+    "interrupted": "中断",
+    "waiting": "待機中",
+    "recovering": "復旧中",
+    "finished": "終了"
   },
   "itemStatus": {
     "updated": "更新済み",
@@ -771,7 +774,7 @@
     "name": "プラン名",
     "nameRequired": "制御文字を含まない 1 から 128 文字のプラン名を入力してください。",
     "enabled": "プランを有効にする",
-    "latest": "最新の実行 · {{status}}",
+    "latest": "最新の実行",
     "noRuns": "実行履歴はありません",
     "missingReference": "参照されているフォルダー、プラン、またはステップは利用できません。",
     "steps": "ステップ",
@@ -927,7 +930,12 @@
     "jobStarted": "{{kind}} を開始しました",
     "viewJob": "表示",
     "more": "その他",
-    "loadingMatching": "一致するファイルを検索中…"
+    "loadingMatching": "一致するファイルを検索中…",
+    "retryChanged": "再試行の範囲が変わりました。選択したファイルを確認して、再試行してください。",
+    "retryInvalid": "失敗したファイルを選択し、関連ファイルにより未完了のファイルがある場合は、その原因となった失敗ファイルも含めて選択してください。",
+    "retryFailed": "選択したファイルを検証できませんでした。",
+    "retrySelected": "選択したファイルを再試行",
+    "validatingRetry": "選択したファイルを確認中…"
   },
   "tagging": {
     "matchMode": "照合モード",
@@ -1391,13 +1399,12 @@
       "finalizing": "完了処理中",
       "cancelling": "キャンセル中"
     },
-    "waiting": "待機中",
-    "fraction": "{{completed}} / {{total}} · {{percent}}",
     "total_one": "処理予定 {{count, number}} 件",
     "total_other": "処理予定 {{count, number}} 件",
-    "count_one": "{{count, number}} 件を検出",
-    "count_other": "{{count, number}} 件を検出",
-    "step": "ステップ {{ordinal, number}} / {{total, number}} · {{kind}}"
+    "step": "ステップ {{ordinal, number}} / {{total, number}} · {{kind}}",
+    "confirmed": "確認済み {{quantity}}",
+    "elapsed": "稼働 {{time}}",
+    "rate": "毎秒 {{rate, number}}"
   },
   "workflow": {
     "steps": "ワークフローのステップ",
@@ -1444,7 +1451,9 @@
     "attemptReason": {
       "initial": "初回試行",
       "service_restarted": "サービスの再起動",
-      "user_continued": "ユーザーによる続行"
+      "user_continued": "ユーザーによる続行",
+      "task_retry": "自動再試行",
+      "task_resumed": "待機後に再開"
     }
   },
   "fileList": {
@@ -1497,7 +1506,11 @@
     "scopeWithHidden_one": "選択した {{count, number}} 件 · 現在のフィルターで {{hidden, number}} 件が非表示",
     "scopeWithHidden_other": "選択した {{count, number}} 件 · 現在のフィルターで {{hidden, number}} 件が非表示",
     "skippedUnavailable_one": "{{count, number}} 件は利用できないためスキップされます。",
-    "skippedUnavailable_other": "{{count, number}} 件は利用できないためスキップされます。"
+    "skippedUnavailable_other": "{{count, number}} 件は利用できないためスキップされます。",
+    "reviewRetryScope": "選択したファイルを確認",
+    "retryScopePrevious": "前のファイル",
+    "retryScopePage": "{{start}}–{{end}} 件目 / {{total}} 件",
+    "retryScopeNext": "次のファイル"
   },
   "actionTitle": {
     "scan": "ファイルをスキャン",
@@ -1514,7 +1527,10 @@
     "noneSelectedHint": "結果の種類が選択されていないため、結果は表示されません。",
     "showAll": "すべての結果を表示",
     "reset": "初期設定に戻す",
-    "wholeJob": "件数はジョブ全体のものです。現在の検索やタグフィルターは反映されません。"
+    "wholeJob": "件数はジョブ全体のものです。現在の検索やタグフィルターは反映されません。",
+    "blocked": "関連ファイルにより未完了",
+    "needsReview": "手動確認が必要",
+    "byIssue": "問題で絞り込む"
   },
   "observation": {
     "discovered": "新規",
@@ -1564,7 +1580,14 @@
     "contributedFields": "採用した項目：{{fields}}",
     "writtenFields": "書き込んだ項目：{{fields}}",
     "fieldFromProvider": "{{field}}（{{provider}}）",
-    "usageUnavailable": "検索回数は記録されていません。"
+    "usageUnavailable": "検索回数は記録されていません。",
+    "export": "診断情報をエクスポート",
+    "exporting": "診断情報を準備中… {{formatted}} 件の結果",
+    "exportChanged": "エクスポート中に結果が変更されました。再試行してください。",
+    "exportFailed": "診断情報をエクスポートできませんでした。再試行してください。",
+    "conflictingPaths": "競合するパス",
+    "blockedBy": "処理を妨げている結果",
+    "runAttempts": "実行の試行履歴"
   },
   "history": {
     "heading": "ジョブ履歴",
@@ -1579,7 +1602,9 @@
     "allTriggers": "すべての開始元",
     "active": "実行中",
     "finished": "完了",
-    "empty": "該当するジョブはありません。"
+    "empty": "該当するジョブはありません。",
+    "result": "結果",
+    "allResults": "すべての結果"
   },
   "album": {
     "back": "ライブラリに戻る",
@@ -1681,5 +1706,34 @@
     "seek": "再生位置",
     "show": "表示",
     "close": "再生を停止"
+  },
+  "jobResult": {
+    "succeeded": "すべて成功",
+    "failed": "すべて失敗"
+  },
+  "jobReminders": {
+    "needsReview": "手動確認が必要 {{count, number}} 件",
+    "relatedIncomplete": "関連ファイルにより未完了 {{count, number}} 件"
+  },
+  "runRetry": {
+    "attempt": "試行 {{attempt, number}} / {{max, number}}",
+    "nextAt": "次回の試行 {{time}}",
+    "reason": {
+      "file_io": "一時的なファイルエラー",
+      "database_connection": "データベース接続",
+      "database_deadlock": "データベースのトランザクション競合",
+      "network": "ネットワークエラー",
+      "upstream": "ソースサービスのエラー",
+      "unknown": "未分類のエラー",
+      "file_changed": "ファイルが変更されました"
+    }
+  },
+  "runWait": {
+    "reason": {
+      "contention": "リソースを使用中",
+      "unavailable": "リソースを利用できません",
+      "rate_limited": "リクエスト制限中"
+    },
+    "nextAt": "次回の確認 {{time}}"
   }
 }

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Context, Result, ensure};
 
 use super::super::{
-    Pool, Store, enum_value,
+    Pool, Store,
     listeners::{clear_paused_listener_incident, insert_listener_batch},
     task_rules::{RuleConflict, check_rule_directories, lock_task_rule, task_rule_kind_name},
 };
@@ -11,8 +11,8 @@ use crate::{
     domain::{
         jobs::{Job, JobKind, JobStatus, TagSelection, WorkflowStep},
         sources::{
-            JobOrigin, PlanResult, PlanStep, PlanTrigger, Source, SourceConfig, StepMode, StepTask,
-            Trigger, contains_path,
+            JobOrigin, PlanStep, PlanTrigger, Source, SourceConfig, StepMode, StepTask, Trigger,
+            contains_path,
         },
     },
     infrastructure::discovery::valid_segment,
@@ -584,12 +584,12 @@ impl Store {
         })
     }
 
-    pub async fn latest_plan_runs(&self, source_id: &str) -> Result<Vec<PlanResult>> {
+    pub async fn latest_plan_run_ids(&self, source_id: &str) -> Result<Vec<(String, String)>> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
-            let rows: Vec<(String, String, String)> = sqlx::query_as(
-                "SELECT plan_id, job_id, status FROM (
-                     SELECT r.plan_id, r.job_id, j.status,
+            let rows = sqlx::query_as(
+                "SELECT plan_id, job_id FROM (
+                     SELECT r.plan_id, r.job_id,
                             ROW_NUMBER() OVER (PARTITION BY r.plan_id ORDER BY j.created_at DESC, j.id DESC) AS rank
                      FROM source_runs r JOIN jobs j ON j.id = r.job_id
                      WHERE r.source_id = $1 AND r.job_id = r.run_id
@@ -599,15 +599,7 @@ impl Store {
             .fetch_all(&mut *tx)
             .await?;
             tx.commit().await?;
-            rows.into_iter()
-                .map(|(plan_id, job_id, status)| {
-                    Ok(PlanResult {
-                        plan_id,
-                        job_id,
-                        status: enum_value(&status)?,
-                    })
-                })
-                .collect()
+            Ok(rows)
         })
     }
 }

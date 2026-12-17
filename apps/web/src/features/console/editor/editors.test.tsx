@@ -21,7 +21,7 @@ const file: EditorFile = {
 describe('single file editor', () => {
   it('previews against the opened revision, queues one job and shows the saved values while it runs', async () => {
     const user = userEvent.setup();
-    const fake = createFakeEditor({ files: { f1: file }, jobs: [makeJob({ status: 'queued' }), makeJob({ status: 'completed', updated: 1 })] });
+    const fake = createFakeEditor({ files: { f1: file }, jobs: [makeJob({ state: 'queued' }), makeJob({ state: 'finished', updated: 1 })] });
     const onSubmitted = vi.fn();
     renderEditor(<EditorInspector request={{ mode: 'single', fileId: 'f1' }} onClose={() => undefined} onSubmitted={onSubmitted} />, fake);
 

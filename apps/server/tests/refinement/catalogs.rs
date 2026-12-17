@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use axum::{Json, extract::Query, routing::get};
+use musicdrawer::domain::jobs::RunResult;
 use musicdrawer::domain::{
     refinement::{EditableTags, ReleaseDetail, ReleaseSummary},
     source_cache::Confidence,
@@ -168,8 +169,8 @@ async fn run_source(fixture: &Fixture, catalog: &str) -> Result<Job> {
             let (status, body) = fixture.json("GET", &uri, Value::Null).await?;
             ensure!(status == StatusCode::OK, "source job: {status} {body}");
             let job: Job = serde_json::from_value(body)?;
-            if job.status.is_terminal() {
-                assert_eq!(job.status, JobStatus::Completed, "{job:?}");
+            if job.run_status.state.is_terminal() {
+                assert_eq!(job.run_status.result, Some(RunResult::Succeeded), "{job:?}");
                 return Ok(job);
             }
             tokio::time::sleep(Duration::from_millis(20)).await;

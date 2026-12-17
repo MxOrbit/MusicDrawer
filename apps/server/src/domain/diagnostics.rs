@@ -4,9 +4,15 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use super::{
-    duplicates::DuplicateEvidence, quality::AudioQualityReason, refinement::Catalog,
-    stats::Provider, tagging::TagField,
+    duplicates::DuplicateEvidence, inventory::JobFile, quality::AudioQualityReason,
+    refinement::Catalog, stats::Provider, tagging::TagField,
 };
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct JobDiagnostic {
+    pub file: JobFile,
+    pub details: JobFileDetails,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct JobFileDetails {
@@ -37,9 +43,23 @@ pub struct JobFileDetails {
     /// Original inputs whose failed evidence prevents this archive decision.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub archive_blocked_by: Vec<String>,
+    /// Archive dependency paths and their result rows in this job, when known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub archive_root_causes: Vec<ArchiveRootCause>,
     /// Verified deletion checkpoints for this losing copy or for the copies this file won against.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub archive_deletion_previews: Vec<ArchiveDeletionPreview>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ArchiveRootCause {
+    pub path: String,
+    /// Job result row ID for the details endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_id: Option<String>,
+    /// Inventory ID for selecting the file or retrieving its recorded result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

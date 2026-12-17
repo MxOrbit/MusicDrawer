@@ -15,6 +15,7 @@ use lofty::{
     prelude::{Accessor, TagExt},
     tag::{ItemKey, Tag, TagType},
 };
+use musicdrawer::domain::jobs::{RunResult, RunState};
 use musicdrawer::{
     application::Application,
     domain::jobs::{ItemStatus, Job, JobStatus},
@@ -120,7 +121,7 @@ impl Fixture {
                     return Ok(snapshot);
                 }
                 ensure!(
-                    !snapshot.status.is_terminal(),
+                    !snapshot.run_status.state.is_terminal(),
                     "unexpected end: {snapshot:?}"
                 );
                 sleep(Duration::from_millis(20)).await;
@@ -131,7 +132,9 @@ impl Fixture {
 
     async fn finished(&self, job: &Job) -> Result<Job> {
         let done = self
-            .wait(job, |snapshot| snapshot.status == JobStatus::Completed)
+            .wait(job, |snapshot| {
+                snapshot.run_status.result == Some(RunResult::Succeeded)
+            })
             .await?;
         assert_eq!(done.failed, 0);
         assert_eq!(self.store.earliest_deferred(&job.id).await?, None);
@@ -226,7 +229,7 @@ async fn blocked_single_and_bulk_edits_yield_and_time_out_before_exchange() -> R
         .await?;
     assert_eq!(fixture.finished(&independent).await?.updated, 1);
     let live = fixture.wait(&bulk_job, |job| job.updated == 1).await?;
-    assert_eq!(live.status, JobStatus::Running);
+    assert_eq!(live.run_status.state, RunState::Running);
     assert_eq!(
         fixture.store.snapshot(&manual.id).await?.unwrap().status,
         JobStatus::Running
@@ -284,7 +287,7 @@ async fn timeout_leaves_locked_input_intact_and_ready_sibling_runs_before_deadli
     let live = fixture
         .wait(&job, |snapshot| snapshot.unchanged == 1)
         .await?;
-    assert_eq!(live.status, JobStatus::Running);
+    assert_eq!(live.run_status.state, RunState::Running);
     let done = fixture.finished(&job).await?;
     assert_eq!((done.unchanged, done.skipped), (1, 1));
     let filtered = fixture

@@ -9,6 +9,7 @@ use lofty::{
     mpeg::MpegFile,
     tag::ItemKey,
 };
+use musicdrawer::domain::jobs::RunResult;
 use musicdrawer::domain::{
     inventory::{FileAvailability, InventoryChange},
     tagging::TagField,
@@ -156,7 +157,7 @@ async fn tag_after_scan_preserves_mp3_with_invalid_id3v1_year() -> Result<()> {
     );
 
     let scan = submit_job(&app, json!({"kind":"scan"})).await?;
-    assert_eq!(scan.status, JobStatus::Completed);
+    assert_eq!(scan.run_status.result, Some(RunResult::Succeeded));
     let scan_row = job_row(&app, &scan).await?;
     assert_eq!(
         scan_row.result.observation,
@@ -180,7 +181,7 @@ async fn tag_after_scan_preserves_mp3_with_invalid_id3v1_year() -> Result<()> {
     )
     .await?;
     server.abort();
-    assert_eq!(tag.status, JobStatus::Completed);
+    assert_eq!(tag.run_status.result, Some(RunResult::Succeeded));
     let tag_row = job_row(&app, &tag).await?;
     assert_eq!(
         tag_row.result.status,

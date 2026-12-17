@@ -12,7 +12,7 @@ use super::{
 use crate::{
     application::albums::{AlbumDestination, outputs::OutputPath},
     domain::{
-        jobs::{ItemStatus, JobItem, JobPhase},
+        jobs::{ItemStatus, JobItem},
         organization::{
             AlbumRule, ArchiveOutput, ArchiveReleaseTrackError, MusicBranch, MusicTarget,
             OutputPolicy, music_releases,
@@ -530,9 +530,6 @@ impl MusicRun {
             .context("Track outside proposed album")?
             .trim_start_matches('/');
         let container = edition.container.as_deref();
-        let checking = app
-            .telemetry
-            .archive_phase(&job.id, JobPhase::CheckingConflicts);
         let primary = app
             .music_destination(
                 anchor,
@@ -547,7 +544,6 @@ impl MusicRun {
                 multi_disc,
             )
             .await?;
-        drop(checking);
         self.wait_for(app, job, original, &primary.path, false)
             .await?;
         let mut reserved: Vec<_> = primary.folder_plan().cloned().into_iter().collect();
@@ -604,9 +600,6 @@ impl MusicRun {
                     .strip_prefix(&proposed)
                     .context("Track outside alternate album")?
                     .trim_start_matches('/');
-                let _checking = app
-                    .telemetry
-                    .archive_phase(&job.id, JobPhase::CheckingConflicts);
                 let output = app
                     .music_destination(
                         anchor,
@@ -671,9 +664,6 @@ impl MusicRun {
             }
         }
         if primary.policy.mode == ArchiveOutput::Move && !others.is_empty() {
-            let _checking = app
-                .telemetry
-                .archive_phase(&job.id, JobPhase::CheckingConflicts);
             let mut allocated = Vec::with_capacity(others.len());
             for mut target in others {
                 // A move reserves audio and all lyric names as a unit for

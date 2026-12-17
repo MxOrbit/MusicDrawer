@@ -1,4 +1,4 @@
-import { isJobActive, isMainQueueNode, type Job, type JobStatus, type ListenerBatch, type ListenerView, type QueueNode } from '../../api/types';
+import { isJobActive, isJobInProgress, isMainQueueNode, type Job, type JobRun, type ListenerBatch, type ListenerView, type QueueNode } from '../../api/types';
 import type { QueueGraph } from './graph';
 
 export type ListenerReminder = 'batch' | 'incident';
@@ -25,8 +25,12 @@ export function isListenerJob(job: Job): boolean {
   return job.origin?.trigger === 'scan_added' || job.origin?.trigger === 'filesystem';
 }
 
-export function isListenerFailure(status: JobStatus): boolean {
-  return status === 'failed' || status === 'partially_failed' || status === 'interrupted';
+export function isListenerFailure({ result }: Pick<JobRun, 'result'>): boolean {
+  return result === 'failed' || result === 'partially_failed';
+}
+
+export function hasListenerReminder(run: Pick<JobRun, 'result' | 'reminders'>): boolean {
+  return isListenerFailure(run) || run.reminders.needs_review > 0 || run.reminders.related_incomplete > 0;
 }
 
 function mergeDirectoryViews(left: ListenerView, right: ListenerView): ListenerView {
@@ -37,7 +41,9 @@ function mergeDirectoryViews(left: ListenerView, right: ListenerView): ListenerV
   if (left.current && right.current) {
     const a = left.current.job;
     const b = right.current.job;
-    if (a.status === b.status ? b.created_at < a.created_at : b.status === 'running') current = right.current;
+    const aStarted = isJobInProgress(a);
+    const bStarted = isJobInProgress(b);
+    if (aStarted === bStarted ? b.created_at < a.created_at : bStarted) current = right.current;
   }
   return {
     ...preferred,
@@ -79,7 +85,7 @@ export function projectQueue(graph: QueueGraph, views: readonly ListenerView[], 
     if (active) activeCount++;
     let batch = current;
     if (!current && latest && !isJobActive(latest.job)) {
-      if (isListenerFailure(latest.job.status)) {
+      if (hasListenerReminder(latest.job)) {
         if (latest.job.id !== dismissed?.[listenerDismissalKey(directory, 'batch')]) batch = latest;
       } else if (!active && deadline !== null && now < deadline) {
         batch = latest;

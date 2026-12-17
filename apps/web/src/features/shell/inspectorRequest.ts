@@ -8,6 +8,7 @@ import type { ListRow } from '../files/model';
 export type ActionTarget =
   | { kind: 'folder'; directory: string }
   | { kind: 'files'; scope: ActionScope; selection?: readonly string[] }
+  | { kind: 'retry_items'; jobId: string; files: readonly { id: string; path: string }[] }
   /** The files a finished job could not complete. They stay in the folder of that job. */
   | { kind: 'missing_tags'; job: Job; count: number };
 

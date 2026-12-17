@@ -16,7 +16,7 @@
 
 .heading {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) fit-content(36%) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
   column-gap: 0.4rem;
 }
@@ -42,21 +42,6 @@
   font-family: var(--mantine-font-family-monospace);
 }
 
-.status {
-  display: flex;
-  align-items: baseline;
-  justify-content: flex-end;
-  gap: 0.25rem;
-  padding-top: 0.2rem;
-  text-align: end;
-  color: var(--md-ink-muted);
-}
-
-.status[data-failed] {
-  color: var(--mantine-color-orange-text);
-}
-
-.status svg,
 .incidentTitle svg {
   flex: none;
   align-self: center;

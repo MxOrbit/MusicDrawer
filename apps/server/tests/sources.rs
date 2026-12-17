@@ -17,6 +17,7 @@ use lofty::{
     prelude::{Accessor, TagExt},
     tag::{Tag, TagType},
 };
+use musicdrawer::domain::jobs::{RunResult, RunStatus};
 use musicdrawer::{
     application::Application,
     domain::{
@@ -157,8 +158,13 @@ async fn finish_with_status(app: &Router, id: &str, expected: JobStatus) -> Resu
                 request(app, "GET", &format!("/api/jobs/{id}"), Value::Null).await?;
             ensure!(status == StatusCode::OK, "get job: {status} {body}");
             let job: Job = serde_json::from_value(body)?;
-            if job.status.is_terminal() {
-                assert_eq!(job.status, expected, "{job:?}");
+            if job.run_status.state.is_terminal() {
+                let expected_run = RunStatus::from(expected);
+                assert_eq!(
+                    (job.run_status.state, job.run_status.result),
+                    (expected_run.state, expected_run.result),
+                    "{job:?}"
+                );
                 return Ok(job);
             }
             tokio::time::sleep(Duration::from_millis(30)).await;
@@ -222,7 +228,7 @@ async fn wait_for_deferred(store: &Store, job: &Job, paths: &[&str]) -> Result<(
             while !store.deferred_file(&job.id, path).await? {
                 let state = store.snapshot(&job.id).await?.context("job disappeared")?;
                 ensure!(
-                    !state.status.is_terminal(),
+                    !state.run_status.state.is_terminal(),
                     "{state:?} finished before {path} waited"
                 );
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -789,7 +795,7 @@ async fn plan_scans_after_tag_failure_and_makes_the_same_id_available_for_import
         anyhow::bail!("expected whole-directory tag, imported tag and scan steps");
     };
     let prior = &tag.job;
-    assert_eq!(prior.status, JobStatus::Failed);
+    assert_eq!(prior.run_status.result, Some(RunResult::Failed));
     assert_eq!(prior.failed, 1);
     let failed = items(&app, prior).await?;
     assert_eq!(failed.len(), 1);
@@ -797,9 +803,12 @@ async fn plan_scans_after_tag_failure_and_makes_the_same_id_available_for_import
     assert_eq!(failed[0].result.reason.as_deref(), Some("provider_failed"));
     let file_id = failed[0].file_id.as_deref().context("registered file ID")?;
 
-    assert_eq!(prior_import.job.status, JobStatus::Completed);
+    assert_eq!(
+        prior_import.job.run_status.result,
+        Some(RunResult::Succeeded)
+    );
     assert!(items(&app, &prior_import.job).await?.is_empty());
-    assert_eq!(scan.job.status, JobStatus::Completed);
+    assert_eq!(scan.job.run_status.result, Some(RunResult::Succeeded));
     let scanned_rows = items(&app, &scan.job).await?;
     assert_eq!(scanned_rows.len(), 1);
     assert_eq!(scanned_rows[0].result.path, path);

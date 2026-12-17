@@ -5,8 +5,9 @@ import { Trans, useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import type { Job, QueueNode } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
-import { PathSamples, useProviderName, workWaitText } from '../jobs/JobRunStatus';
+import { PathSamples, resourceWaitText, retryNoticeText, useProviderName, workWaitText } from '../jobs/JobRunStatus';
 import { useCancelQueuedDeletion } from '../jobs/queries';
+import { RunStatusBadges } from '../jobs/StatusBadge';
 import { libraryHref } from '../shell/FolderTree';
 import { blockerRows, type BlockerRow } from './graph';
 import { useQueue } from './QueueProvider';
@@ -60,12 +61,18 @@ interface WaitNote {
   paths: string[];
 }
 
-function useWaitNotes(node: QueueNode | undefined): WaitNote[] {
+function useWaitNotes(node: QueueNode | undefined, includeRunWait = false): WaitNote[] {
   const { t, i18n } = useTranslation();
   const format = useFormatters();
   const providerName = useProviderName();
   if (!node) return [];
   const notes: WaitNote[] = [];
+  if (includeRunWait && node.retry?.next_at != null) {
+    notes.push({ key: 'retry', text: retryNoticeText(t, format, node.retry), count: 0, paths: [] });
+  }
+  if (includeRunWait && node.wait != null) {
+    notes.push({ key: 'resource', text: resourceWaitText(t, format, node.wait), count: 0, paths: [] });
+  }
   for (const { provider, count, resume_at, paths } of node.provider_waiting) {
     if (count <= 0) continue;
     const name = providerName(provider);
@@ -93,8 +100,8 @@ function useWaitNotes(node: QueueNode | undefined): WaitNote[] {
   return notes;
 }
 
-function InlineWaits({ node }: { node: QueueNode }) {
-  const notes = useWaitNotes(node);
+function InlineWaits({ node, includeRunWait = false }: { node: QueueNode; includeRunWait?: boolean }) {
+  const notes = useWaitNotes(node, includeRunWait);
   if (notes.length === 0) return null;
   return (
     <ul className={classes.notes}>
@@ -130,7 +137,7 @@ function Chain({ rows, onNavigate }: { rows: BlockerRow[]; onNavigate?: () => vo
                   </span>
                 ))}
               </span>
-              {reference ? null : <InlineWaits node={node} />}
+              {reference ? null : <InlineWaits node={node} includeRunWait />}
             </div>
           </div>
         </li>
@@ -146,7 +153,7 @@ export function QueueWaits({ node, compact = false, onNavigate, className }: { n
   const contentId = useId();
   const blockers = graph.blockers.get(node.id) ?? [];
   const own = useWaitNotes(node);
-  const inherited = useWaitNotes(graph.upstreamWait.get(node.id));
+  const inherited = useWaitNotes(graph.upstreamWait.get(node.id), true);
   const primary = own[0] ?? inherited[0];
   const count = blockers.length;
   const direct = blockers[0]?.node;
@@ -209,7 +216,10 @@ export function JobQueueDetails({ jobId }: { jobId: string }) {
   return (graph.byJob.get(jobId) ?? []).filter((node) => !node.cleanup_operation).map((node) => node.deletion ? (
     <section key={node.id} className={classes.deletion}>
       <Group justify="space-between">
-        <Text size="sm" fw={500}>{t('queue.duplicateDeletion')} · {t(`jobStatus.${node.status}`)}</Text>
+        <Group gap="xs">
+          <Text size="sm" fw={500}>{t('queue.duplicateDeletion')}</Text>
+          <RunStatusBadges run={node} compact />
+        </Group>
         <CancelDeletionButton node={node} />
       </Group>
       <QueueWaits node={node} />
@@ -222,7 +232,7 @@ export function CancelDeletionButton({ node }: { node: QueueNode }) {
   const cancel = useCancelQueuedDeletion(node.id);
   return (
     <>
-      {node.status === 'queued' ? (
+      {node.state === 'queued' ? (
         <Button variant="subtle" color="red" size="compact-xs" loading={cancel.pending} onClick={() => cancel.mutate()}>
           {t('queue.cancelJob', { kind: t('queue.duplicateDeletion') })}
         </Button>

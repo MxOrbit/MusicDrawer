@@ -97,7 +97,7 @@ export function FileTagsEditor({ fileId, showCover = false, onJobCreated, onView
       return;
     }
     finishedJob.current = job.id;
-    const saved = job.status === 'completed' && job.failed === 0 && job.skipped === 0;
+    const saved = job.result === 'succeeded' && job.failed === 0 && job.skipped === 0;
     void refetchFile().then(() => setPhase({ kind: saved ? 'done' : 'failed', job }));
   }, [jobQuery.data, phase.kind, refetchFile]);
 

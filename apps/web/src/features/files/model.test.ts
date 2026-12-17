@@ -64,7 +64,8 @@ describe('outcome filter', () => {
   it('shows every type except unchanged by default and sends the chosen types explicitly', () => {
     const base = { search: '', conditions: [] };
     expect(jobListQuery({ ...base, outcomes: null, reason: '' }).outcomes).toEqual([
-      'discovered', 'updated', 'moved', 'removed', 'replaced', 'unreadable', 'skipped', 'failed', 'no_data', 'missing_tags',
+      'discovered', 'updated', 'moved', 'removed', 'replaced', 'unreadable', 'skipped', 'failed', 'blocked', 'needs_review',
+      'no_data', 'missing_tags',
     ]);
     expect(jobListQuery({ ...base, outcomes: 'all', reason: '' }).outcomes).toEqual(JOB_OUTCOMES);
     expect(jobListQuery({ ...base, outcomes: ['failed'], reason: 'no_match' })).toMatchObject({ outcomes: ['failed'], reason: 'no_match' });

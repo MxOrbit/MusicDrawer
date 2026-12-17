@@ -148,7 +148,9 @@ test('runs saved schedules and keeps the same steps and overrides after keyboard
   expect(await folderFileIds(request, excluded)).toEqual(excludedIds);
 
   await page.goto('/automation');
-  const latest = card.getByRole('link', { name: text('plans.latest', { status: text('jobStatus.completed') }), exact: true });
+  const latest = card.getByRole('link', { name: text('plans.latest'), exact: true });
+  await expect(card.getByText(text('jobStatus.finished'), { exact: true })).toBeVisible();
+  await expect(card.getByText(text('jobResult.succeeded'), { exact: true })).toBeVisible();
   await latest.click();
   await expect(page).toHaveURL(`/jobs/${single.id}`);
   await page.goBack();

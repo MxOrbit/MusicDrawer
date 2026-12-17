@@ -9,13 +9,13 @@ use sqlx::{
 
 use super::{Pool, Store, enum_value, item_status_name};
 use crate::domain::{
-    diagnostics::JobFileDetails,
+    diagnostics::{ArchiveDeletionPreview, ArchiveRootCause, JobDiagnostic, JobFileDetails},
     inventory::{
         CachedMedia, FileFilter, FileRecord, FileResult, FileScanResult, FileVersion,
         InventoryChange, InventoryInput, InventoryObservation, JobFile, JobOutcome,
-        JobOutcomeCount, ObservationChange, Publish, SelectionReview,
+        JobOutcomeCount, ObservationChange, Publish, RetrySelectionError, SelectionReview,
     },
-    jobs::{ItemStatus, Job, JobItem},
+    jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus},
     media::{Media, MediaCache},
     organization::AlbumTags,
 };
@@ -217,7 +217,7 @@ where
     })
 }
 
-fn decode_job_file<R: Row>(row: &R) -> Result<JobFile>
+fn decode_job_diagnostic<R: Row>(row: &R) -> Result<JobDiagnostic>
 where
     for<'a> &'a str: ColumnIndex<R>,
     for<'a> &'a str: Decode<'a, R::Database> + Type<R::Database>,
@@ -225,18 +225,26 @@ where
     for<'a> i64: Decode<'a, R::Database> + Type<R::Database>,
 {
     let file_id: Option<&str> = row.try_get("result_file_id")?;
-    let current = file_id.map(|_| decode_record(row)).transpose()?;
+    let current = row
+        .try_get::<Option<&str>, _>("id")?
+        .map(|_| decode_record(row))
+        .transpose()?;
     let reason: Option<String> = row.try_get("reason")?;
-    let album = row
-        .try_get::<Option<&str>, _>("album_details")?
+    let details = row
+        .try_get::<Option<&str>, _>("saved_details")?
         .map(serde_json::from_str::<JobFileDetails>)
         .transpose()?
         .unwrap_or_default();
-    let mut other_reasons: Vec<_> = album
-        .album_reasons()
-        .filter(|extra| Some(*extra) != reason.as_deref())
-        .map(str::to_owned)
-        .collect();
+    let is_archive = row.try_get::<&str, _>("job_kind")? == "archive_music";
+    let mut other_reasons: Vec<_> = if is_archive {
+        details
+            .album_reasons()
+            .filter(|extra| Some(*extra) != reason.as_deref())
+            .map(str::to_owned)
+            .collect()
+    } else {
+        Vec::new()
+    };
     if row.try_get::<Option<&str>, _>("archive_missing")?.is_some()
         && reason.as_deref() != Some("missing_tags")
     {
@@ -245,7 +253,7 @@ where
     if let Some(scan_reason) = row.try_get::<Option<&str>, _>("duplicate_scan_reason")? {
         other_reasons.push(scan_reason.to_owned());
     }
-    Ok(JobFile {
+    let file = JobFile {
         id: row.try_get("row_id")?,
         file_id: file_id.map(str::to_owned),
         current,
@@ -259,14 +267,19 @@ where
             missing: serde_json::from_str(row.try_get("missing")?)?,
             updated_fields: serde_json::from_str(row.try_get("updated_fields")?)?,
             links: serde_json::from_str(row.try_get("links")?)?,
-            copies: album.copies,
+            copies: if is_archive {
+                details.copies.clone()
+            } else {
+                Vec::new()
+            },
             replaced_file_id: row.try_get("replaced_file_id")?,
             observation: row
                 .try_get::<Option<&str>, _>("observation")?
                 .map(enum_value)
                 .transpose()?,
         },
-    })
+    };
+    Ok(JobDiagnostic { file, details })
 }
 
 /// The caller holds the root lock for this transaction. SQL never makes a
@@ -594,14 +607,142 @@ const RECORD_COLUMNS: &str =
     "f.id, f.path, f.revision, f.identity, f.version, f.availability, f.media";
 const RESULT_COLUMNS: &str =
     "i.id AS row_id, i.file_id AS result_file_id, i.path AS result_path, i.actual_path,
-     i.status, i.outcome, i.reason, i.missing, i.archive_missing, i.updated_fields, i.links, i.replaced_file_id, i.observation,
-     CASE WHEN i.kind = 'archive_music' THEN
-         (SELECT details FROM job_file_details WHERE result_id = i.id)
-     END AS album_details,
+     i.kind AS job_kind, i.status, i.outcome, i.reason, i.missing, i.archive_missing,
+     i.updated_fields, i.links, i.replaced_file_id, i.observation,
      CASE WHEN i.reason = 'duplicate_deleted' THEN
          (SELECT reason FROM job_album_actions WHERE result_id = i.id
           AND reason IN ('fingerprint_unavailable_for_file', 'lyrics_unverified') LIMIT 1)
      END AS duplicate_scan_reason";
+const LIST_DETAILS: &str =
+    ", CASE WHEN i.kind = 'archive_music' THEN d.details END AS saved_details";
+
+fn json_values(postgres: bool, parameter: &str) -> String {
+    if postgres {
+        format!("SELECT value FROM jsonb_array_elements_text(CAST({parameter} AS jsonb))")
+    } else {
+        format!("SELECT value FROM json_each({parameter})")
+    }
+}
+
+fn snapshot_begin(postgres: bool) -> &'static str {
+    if postgres {
+        "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
+    } else {
+        "BEGIN"
+    }
+}
+
+enum DiagnosticRows<'a> {
+    Page(&'a FileFilter, u32, u32),
+    One(&'a str),
+}
+
+pub(crate) struct JobDiagnosticsPage {
+    pub(crate) rows: Vec<JobDiagnostic>,
+    pub(crate) snapshot: String,
+}
+
+#[derive(Deserialize)]
+struct DeletionPreviews {
+    #[serde(default)]
+    deletion_previews: BTreeMap<String, ArchiveDeletionPreview>,
+}
+
+/// Resolve paths against failure rows only. A repeated historical path may
+/// refer to different files, so only unambiguous matches get an ID.
+macro_rules! archive_root_causes {
+    ($conn:expr, $pg:expr, $job:expr, $paths:expr) => {{
+        let paths = $paths;
+        let mut causes = BTreeMap::new();
+        if !paths.is_empty() {
+            let mut query = QueryBuilder::new("WITH paths AS (");
+            query.push(json_values($pg, "$2")).push(
+                ") SELECT p.value, i.id, i.file_id FROM paths p
+                 JOIN job_items i ON p.value IN (i.path, i.actual_path)
+                 WHERE i.job_id = $1 AND (i.status = 'failed' OR i.reason = 'archive_dependency_failed')",
+            );
+            let rows: Vec<(String, String, Option<String>)> = query
+                .build_query_as()
+                .bind($job)
+                .bind(serde_json::to_string(&paths)?)
+                .fetch_all($conn)
+                .await?;
+            for (path, row_id, file_id) in rows {
+                causes
+                    .entry(path)
+                    .and_modify(|cause| *cause = None)
+                    .or_insert(Some((row_id, file_id)));
+            }
+        }
+        causes
+    }};
+}
+
+macro_rules! enrich_diagnostics {
+    ($conn:expr, $pg:expr, $root:expr, $job:expr, $rows:ident) => {{
+        let paths: BTreeSet<_> = $rows
+            .iter()
+            .flat_map(|row| &row.details.archive_blocked_by)
+            .collect();
+        let causes = archive_root_causes!($conn, $pg, $job, paths);
+        let winners: BTreeSet<_> = $rows.iter().filter_map(disposition_winner).collect();
+        let mut previews = BTreeMap::new();
+        if !winners.is_empty() {
+            let mut query = QueryBuilder::new(
+                "SELECT winner, payload FROM archive_disposition_work
+                 WHERE root_key = $1 AND job_id = $2 AND winner IN (",
+            );
+            query.push(json_values($pg, "$3")).push(")");
+            let saved: Vec<(String, String)> = query
+                .build_query_as()
+                .bind($root)
+                .bind($job)
+                .bind(serde_json::to_string(&winners)?)
+                .fetch_all($conn)
+                .await?;
+            for (winner, payload) in saved {
+                let saved: DeletionPreviews = serde_json::from_str(&payload)?;
+                previews.insert(winner, saved.deletion_previews);
+            }
+        }
+        for row in &mut $rows {
+            row.details.archive_root_causes = row
+                .details
+                .archive_blocked_by
+                .iter()
+                .map(|path| {
+                    let cause = causes.get(path).and_then(Option::as_ref);
+                    ArchiveRootCause {
+                        path: path.clone(),
+                        row_id: cause.map(|(row, _)| row.clone()),
+                        file_id: cause.and_then(|(_, file)| file.clone()),
+                    }
+                })
+                .collect();
+            if let Some(winner) = disposition_winner(row) {
+                row.details.archive_deletion_previews =
+                    previews.get(winner).map_or_else(Vec::new, |saved| {
+                        if row.file.result.path == winner {
+                            saved.values().cloned().collect()
+                        } else {
+                            saved
+                                .get(&row.file.result.actual_path)
+                                .cloned()
+                                .into_iter()
+                                .collect()
+                        }
+                    });
+            }
+        }
+    }};
+}
+
+fn disposition_winner(row: &JobDiagnostic) -> Option<&str> {
+    let selection = row.details.archive_selection.as_ref()?;
+    let path = &row.file.result.path;
+    (path == &selection.winner || selection.candidates.iter().any(|peer| &peer.path == path))
+        .then_some(selection.winner.as_str())
+}
 
 // Project the same outcome for result rows, selections and counts without rewriting job history.
 macro_rules! job_outcome_scope {
@@ -612,6 +753,8 @@ macro_rules! job_outcome_scope {
                     SELECT i.*, j.root_key, j.kind,
                         CASE WHEN j.kind = 'archive_music' AND i.missing <> '[]' THEN 'missing_tags' END AS archive_missing,
                         CASE
+                            WHEN i.reason = 'archive_dependency_failed' THEN 'blocked'
+                            WHEN i.reason = 'recovery_unavailable' THEN 'needs_review'
                             WHEN j.kind = 'scan' AND i.observation IS NOT NULL THEN i.observation
                             WHEN i.status IN ('failed', 'updated') THEN i.status
                             WHEN i.reason = 'missing_tags' THEN 'missing_tags'
@@ -630,6 +773,140 @@ macro_rules! job_outcome_scope {
     }};
 }
 
+struct RetryRow {
+    id: String,
+    outcome: JobOutcome,
+    dependencies: Vec<String>,
+}
+
+fn retry_rows_are_closed(
+    rows: &[RetryRow],
+    causes: &BTreeMap<String, Option<(String, Option<String>)>>,
+) -> bool {
+    let failed: BTreeSet<_> = rows
+        .iter()
+        .filter(|row| row.outcome == JobOutcome::Failed)
+        .map(|row| &row.id)
+        .collect();
+    rows.iter()
+        .filter(|row| row.outcome == JobOutcome::Blocked)
+        .all(|row| {
+            !row.dependencies.is_empty()
+                && row.dependencies.iter().all(|path| {
+                    causes
+                        .get(path)
+                        .and_then(Option::as_ref)
+                        .and_then(|(_, id)| id.as_ref())
+                        .is_some_and(|id| failed.contains(id))
+                })
+        })
+}
+
+macro_rules! review_retry_selection {
+    ($conn:expr, $pg:expr, $root:expr, $source:expr, $ids:expr, $target:expr) => {{
+        let source: &str = $source;
+        let root: &str = $root;
+        let ids: &[String] = $ids;
+        let target: Option<JobKind> = $target;
+        let sql = if $pg && target.is_some() {
+            "SELECT kind, status FROM jobs WHERE root_key = $1 AND id = $2 FOR UPDATE"
+        } else {
+            "SELECT kind, status FROM jobs WHERE root_key = $1 AND id = $2"
+        };
+        let job: Option<(String, String)> =
+            sqlx::query_as(sql).bind(root).bind(source).fetch_optional($conn).await?;
+        let Some((kind, status)) = job else {
+            return Err(RetrySelectionError::JobNotFound.into());
+        };
+        let kind = enum_value::<JobKind>(&kind)?;
+        if ids.is_empty()
+            || !matches!(kind, JobKind::Tag | JobKind::ArchiveMusic | JobKind::FindDuplicates)
+            || target.is_some_and(|target| target != kind)
+            || !enum_value::<JobStatus>(&status)?.is_terminal()
+        {
+            return Err(RetrySelectionError::SelectionChanged.into());
+        }
+
+        let mut query = QueryBuilder::new("SELECT i.file_id, i.outcome, d.details");
+        job_outcome_scope!(query, root, source);
+        query.push(
+            " JOIN inventory_files f ON f.id = i.file_id AND f.root_key = i.root_key
+              LEFT JOIN job_file_details d ON d.result_id = i.id
+              WHERE f.availability = 'available' AND i.outcome IN ('failed', 'blocked')
+                AND i.actual_path <> '' AND i.links = '[]' AND i.updated_fields = '[]'
+                AND COALESCE(i.observation, '') NOT IN ('updated', 'moved', 'removed', 'replaced')
+                AND NOT EXISTS (SELECT 1 FROM file_intents p JOIN jobs j ON j.id = p.job_id
+                    WHERE j.root_key = i.root_key AND (
+                        (p.job_id = i.job_id AND p.path IN (i.path, i.actual_path, f.path))
+                        OR p.inventory_source = f.path OR p.inventory_target = f.path
+                    ))
+                AND NOT EXISTS (SELECT 1 FROM album_copy_proofs c JOIN jobs j ON j.id = c.job_id
+                    JOIN file_intents p ON p.job_id = c.job_id AND p.path = c.path
+                    WHERE j.root_key = i.root_key AND c.target = f.path
+                        AND p.inventory_source IS NOT NULL)
+                AND NOT EXISTS (SELECT 1 FROM task_file_work w
+                    WHERE w.job_id = i.job_id AND w.path = i.path)
+                AND NOT EXISTS (SELECT 1 FROM job_move_receipts r
+                    WHERE r.job_id = i.job_id AND r.original_path IN (i.path, i.actual_path, f.path))
+                AND NOT EXISTS (SELECT 1 FROM own_removals r
+                    WHERE r.job_id = i.job_id AND r.root_key = i.root_key
+                    AND (r.file_id = f.id OR r.path IN (i.path, i.actual_path, f.path)))
+                AND NOT EXISTS (SELECT 1 FROM archive_disposition_work w
+                    WHERE w.job_id = i.job_id AND w.root_key = i.root_key
+                    AND (
+                        w.winner IN (i.path, i.actual_path, f.path)
+                        OR (w.recovering AND w.winner = ",
+        );
+        query.push(if $pg {
+            "CAST(d.details AS jsonb) -> 'archive_selection' ->> 'winner'"
+        } else {
+            "json_extract(d.details, '$.archive_selection.winner')"
+        });
+        query.push(")))");
+        if kind == JobKind::FindDuplicates {
+            query.push(
+                " AND NOT EXISTS (SELECT 1 FROM duplicate_groups g, ",
+            );
+            if $pg {
+                query.push("jsonb_array_elements(CAST(g.group_json AS jsonb) -> 'files') AS member(value)
+                    WHERE (member.value ->> 'file_id' = f.id
+                        OR member.value ->> 'path' IN (i.path, i.actual_path, f.path))");
+            } else {
+                query.push("json_each(g.group_json, '$.files') AS member
+                    WHERE (json_extract(member.value, '$.file_id') = f.id
+                        OR json_extract(member.value, '$.path') IN (i.path, i.actual_path, f.path))");
+            }
+            query.push(" AND g.job_id = i.job_id)");
+        }
+        query.push(" AND i.file_id IN (").push(json_values($pg, "$3")).push(")");
+        let eligible: Vec<(String, String, Option<String>)> = query.build_query_as()
+            .bind(serde_json::to_string(ids)?)
+            .fetch_all($conn).await?;
+        if eligible.len() != ids.len() {
+            return Err(RetrySelectionError::SelectionChanged.into());
+        }
+        let mut rows = Vec::with_capacity(eligible.len());
+        for (id, outcome, saved) in eligible {
+            let details: JobFileDetails = saved.as_deref().map(serde_json::from_str)
+                .transpose()?.unwrap_or_default();
+            if !details.copies.is_empty() || !details.archive_deletion_previews.is_empty() {
+                return Err(RetrySelectionError::SelectionChanged.into());
+            }
+            rows.push(RetryRow {
+                id,
+                outcome: enum_value(&outcome)?,
+                dependencies: details.archive_blocked_by,
+            });
+        }
+        let paths = rows.iter().filter(|row| row.outcome == JobOutcome::Blocked)
+            .flat_map(|row| &row.dependencies).collect::<BTreeSet<_>>();
+        let causes = archive_root_causes!($conn, $pg, source, paths);
+        if !retry_rows_are_closed(&rows, &causes) {
+            return Err(RetrySelectionError::SelectionChanged.into());
+        }
+    }};
+}
+
 macro_rules! list_scope {
     ($query:ident, $root:expr, $job:expr, $filter:expr) => {{
         let filter = $filter;
@@ -637,6 +914,7 @@ macro_rules! list_scope {
             job_outcome_scope!($query, $root, job);
             $query.push(
                 " LEFT JOIN inventory_files f ON f.id = i.file_id AND f.root_key = i.root_key
+                  LEFT JOIN job_file_details d ON d.result_id = i.id
                   WHERE TRUE",
             );
             if filter.reason.as_deref() == Some("missing_tags") {
@@ -1295,7 +1573,11 @@ impl Store {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             let mut query = QueryBuilder::new("SELECT ");
-            query.push(RECORD_COLUMNS).push(", ").push(RESULT_COLUMNS);
+            query
+                .push(RECORD_COLUMNS)
+                .push(", ")
+                .push(RESULT_COLUMNS)
+                .push(LIST_DETAILS);
             list_scope!(query, root, Some(job_id), filter);
             query
                 .push(" ORDER BY i.path, i.id LIMIT ")
@@ -1304,7 +1586,112 @@ impl Store {
                 .push_bind(i64::from(offset));
             let rows = query.build().fetch_all(&mut *tx).await?;
             tx.commit().await?;
-            rows.iter().map(decode_job_file).collect()
+            rows.iter()
+                .map(|row| Ok(decode_job_diagnostic(row)?.file))
+                .collect()
+        })
+    }
+
+    pub(crate) async fn job_diagnostics(
+        &self,
+        root: &str,
+        job_id: &str,
+        filter: &FileFilter,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Option<JobDiagnosticsPage>> {
+        self.read_job_diagnostics(root, job_id, DiagnosticRows::Page(filter, offset, limit))
+            .await
+    }
+
+    pub(crate) async fn review_job_retry_selection(
+        &self,
+        root: &str,
+        source: &str,
+        ids: &[String],
+    ) -> Result<()> {
+        let pg = matches!(&self.pool, Pool::Postgres(_));
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin_with(snapshot_begin(pg)).await?;
+            review_retry_selection!(&mut *tx, pg, root, source, ids, None);
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
+    pub async fn job_file_details(
+        &self,
+        root: &str,
+        job_id: &str,
+        row_id: &str,
+    ) -> Result<Option<JobFileDetails>> {
+        Ok(self
+            .read_job_diagnostics(root, job_id, DiagnosticRows::One(row_id))
+            .await?
+            .and_then(|mut page| page.rows.pop())
+            .map(|row| row.details))
+    }
+
+    async fn read_job_diagnostics(
+        &self,
+        root: &str,
+        job_id: &str,
+        selection: DiagnosticRows<'_>,
+    ) -> Result<Option<JobDiagnosticsPage>> {
+        let pg = matches!(&self.pool, Pool::Postgres(_));
+        let include_all = FileFilter {
+            include_normal: true,
+            ..FileFilter::default()
+        };
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin_with(snapshot_begin(pg)).await?;
+            let revisions: Option<(i64, i64)> = sqlx::query_as(
+                "SELECT j.revision, COALESCE(r.revision, 0) FROM jobs j
+                 LEFT JOIN inventory_revisions r ON r.root_key = j.root_key
+                 WHERE j.root_key = $1 AND j.id = $2",
+            )
+            .bind(root)
+            .bind(job_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some((job_revision, inventory_revision)) = revisions else {
+                tx.commit().await?;
+                return Ok(None);
+            };
+            let mut query = QueryBuilder::new("SELECT ");
+            query
+                .push(RECORD_COLUMNS)
+                .push(", ")
+                .push(RESULT_COLUMNS)
+                .push(", d.details AS saved_details");
+            let filter = match selection {
+                DiagnosticRows::Page(filter, ..) => filter,
+                DiagnosticRows::One(_) => &include_all,
+            };
+            list_scope!(query, root, Some(job_id), filter);
+            match selection {
+                DiagnosticRows::Page(_, offset, limit) => {
+                    query
+                        .push(" ORDER BY i.path, i.id LIMIT ")
+                        .push_bind(i64::from(limit))
+                        .push(" OFFSET ")
+                        .push_bind(i64::from(offset));
+                }
+                DiagnosticRows::One(row) => {
+                    query.push(" AND i.id = ").push_bind(row);
+                }
+            }
+            let rows = query.build().fetch_all(&mut *tx).await?;
+            let mut rows = rows
+                .iter()
+                .map(decode_job_diagnostic)
+                .collect::<Result<Vec<_>>>()?;
+            enrich_diagnostics!(&mut *tx, pg, root, job_id, rows);
+            tx.commit().await?;
+            Ok(Some(JobDiagnosticsPage {
+                rows,
+                snapshot: format!("{job_revision}:{inventory_revision}"),
+            }))
         })
     }
 
@@ -1329,7 +1716,11 @@ impl Store {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             let mut query = QueryBuilder::new("SELECT ");
-            query.push(RECORD_COLUMNS).push(", ").push(RESULT_COLUMNS);
+            query
+                .push(RECORD_COLUMNS)
+                .push(", ")
+                .push(RESULT_COLUMNS)
+                .push(LIST_DETAILS);
             list_scope!(query, root, Some(job_id), &filter);
             query
                 .push(" AND i.file_id IN (SELECT value FROM ")
@@ -1339,7 +1730,9 @@ impl Store {
                 .push(") ORDER BY i.path, i.id");
             let rows = query.build().fetch_all(&mut *tx).await?;
             tx.commit().await?;
-            rows.iter().map(decode_job_file).collect()
+            rows.iter()
+                .map(|row| Ok(decode_job_diagnostic(row)?.file))
+                .collect()
         })
     }
 
@@ -1510,8 +1903,26 @@ impl Store {
         ids: &[String],
         preferences: impl Into<super::JobPreferences>,
     ) -> Result<()> {
-        let super::JobPreferences(preferences) = preferences.into();
+        self.create_selected_job(job, root, ids, None, preferences.into())
+            .await
+    }
+
+    pub(crate) async fn create_selected_job(
+        &self,
+        job: &Job,
+        root: &str,
+        ids: &[String],
+        retry_source: Option<&str>,
+        preferences: super::JobPreferences,
+    ) -> Result<()> {
+        let super::JobPreferences(preferences) = preferences;
         with_inventory_write!(&self.pool, tx, pg, root, {
+            if let Some(source) = retry_source {
+                // Resume and duplicate actions use this lock. Inventory
+                // identity and path remain protected until the IDs are sealed.
+                lock_queue!(&mut *tx);
+                review_retry_selection!(&mut *tx, pg, root, source, ids, Some(job.kind));
+            }
             let (frozen, ids) = resolve_selected_job!(&mut *tx, pg, root, job, ids);
             insert_job!(&mut *tx, &frozen, root);
             save_selected_inputs!(&mut *tx, pg, root, &frozen, &ids);

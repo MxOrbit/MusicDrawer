@@ -13,6 +13,10 @@ export type CleanupReason = Schemas['CleanupReason'];
 export type CleanupRequest = Schemas['CleanupRequest'];
 export type CleanupOperation = Schemas['CleanupOperation'];
 
+export function isCleanupOperationActive(operation: CleanupOperation): boolean {
+  return operation.status === 'queued' || operation.status === 'running';
+}
+
 export interface CleanupFilters {
   search?: string;
   category?: CleanupCategory;

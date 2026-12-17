@@ -15,6 +15,7 @@ use lofty::{
     config::WriteOptions,
     tag::{Accessor, ItemKey, Tag, TagExt, TagType},
 };
+use musicdrawer::domain::jobs::{RunResult, RunStatus};
 use musicdrawer::{
     application::Application,
     domain::{
@@ -111,8 +112,13 @@ impl Fixture {
                 let (status, body) = self.request("GET", &url, None).await?;
                 ensure!(status == StatusCode::OK, "get job: {status} {body}");
                 let job: Job = serde_json::from_value(body)?;
-                if job.status.is_terminal() {
-                    ensure!(job.status == expected, "unexpected job status: {job:?}");
+                if job.run_status.state.is_terminal() {
+                    let expected_run = RunStatus::from(expected);
+                    ensure!(
+                        (job.run_status.state, job.run_status.result)
+                            == (expected_run.state, expected_run.result),
+                        "unexpected job status: {job:?}"
+                    );
                     return Ok(job);
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -656,14 +662,14 @@ async fn persists_discovery_failure_after_a_queued_scope_disappears() -> Result<
             let (status, body) = f.request("GET", &url, None).await?;
             ensure!(status == StatusCode::OK, "{status} {body}");
             let job: Job = serde_json::from_value(body)?;
-            if job.status.is_terminal() {
+            if job.run_status.state.is_terminal() {
                 break anyhow::Ok(job);
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await??;
-    assert_eq!(failed.status, JobStatus::Failed);
+    assert_eq!(failed.run_status.result, Some(RunResult::Failed));
     assert_eq!(failed.reason.as_deref(), Some("directory_unavailable"));
     let diagnostic = failed.failure.context("missing scope diagnostic")?;
     assert_eq!(diagnostic.stage, FileErrorStage::Discover);
@@ -1225,7 +1231,7 @@ async fn deletion_queues_behind_a_writer_and_rechecks_the_survivor_before_remova
                         .find(|node| node["deletion"] == true)
                     {
                         assert_eq!(operation["job_id"], job.id);
-                        assert_eq!(operation["status"], "queued");
+                        assert_eq!(operation["state"], "queued");
                         assert_eq!(operation["blockers"][0]["id"], writer["id"]);
                         break anyhow::Ok(
                             operation["id"].as_str().context("deletion id")?.to_owned(),

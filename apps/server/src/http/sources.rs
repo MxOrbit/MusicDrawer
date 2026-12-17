@@ -80,11 +80,22 @@ pub(super) async fn list(
     };
     let mut views = Vec::new();
     for source in app.store.sources_for_root(&root).await.map_err(internal)? {
-        let latest_runs = app
+        let latest = app
             .store
-            .latest_plan_runs(&source.id)
+            .latest_plan_run_ids(&source.id)
             .await
             .map_err(internal)?;
+        let mut latest_runs = Vec::with_capacity(latest.len());
+        for (plan_id, job_id) in latest {
+            if let Some(job) = app.public_job_snapshot(&job_id).await.map_err(internal)? {
+                latest_runs.push(PlanResult {
+                    plan_id,
+                    job_id,
+                    run_status: job.run_status,
+                    stages: job.stages,
+                });
+            }
+        }
         views.push(SourceView {
             source,
             latest_runs,

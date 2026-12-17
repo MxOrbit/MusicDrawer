@@ -7,8 +7,8 @@ interface ShellState {
   /** What the inspector shows now. */
   request: InspectorRequest | null;
   actionInstance: number;
-  /** Opens the inspector. The element that has focus now gets it back when it closes. */
-  open: (request: InspectorRequest) => void;
+  /** Opens the inspector and restores focus to the initiating control on close. */
+  open: (request: InspectorRequest, trigger?: HTMLElement) => void;
   close: () => void;
   deletionScope: LibraryDeleteScope | null;
   previewLibraryDeletion: (scope: LibraryDeleteScope, trigger: HTMLElement) => void;
@@ -34,14 +34,16 @@ export function ShellProvider({ children, onJobStarted }: { children: ReactNode;
   const [deletionScope, setDeletionScope] = useState<LibraryDeleteScope | null>(null);
   const deletionTrigger = useRef<HTMLElement | null>(null);
   const opener = useRef<HTMLElement | null>(null);
-  const selectionArchive = useRef(false);
+  const selectionAction = useRef<'archive' | 'retry' | null>(null);
 
-  const open = useCallback((next: InspectorRequest) => {
+  const open = useCallback((next: InspectorRequest, trigger?: HTMLElement) => {
     if (opener.current === null || !opener.current.isConnected || next.mode === 'action') {
-      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      const trigger = active?.closest('[role="menu"]')?.getAttribute('aria-labelledby');
-      opener.current = trigger ? document.getElementById(trigger) : active;
-      selectionArchive.current = next.mode === 'action' && next.kind === 'archive_music' && next.target.kind === 'files';
+      const active = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+      const menuTrigger = active?.closest('[role="menu"]')?.getAttribute('aria-labelledby');
+      opener.current = menuTrigger ? document.getElementById(menuTrigger) : active;
+      selectionAction.current = next.mode !== 'action' ? null
+        : next.target.kind === 'retry_items' ? 'retry'
+        : next.kind === 'archive_music' && next.target.kind === 'files' ? 'archive' : null;
     }
     if (next.mode === 'action') setActionInstance((instance) => instance + 1);
     setRequest(next);
@@ -50,12 +52,12 @@ export function ShellProvider({ children, onJobStarted }: { children: ReactNode;
   const close = useCallback(() => {
     setRequest(null);
     const target = opener.current;
-    const fromSelection = selectionArchive.current;
+    const action = selectionAction.current;
     opener.current = null;
-    selectionArchive.current = false;
+    selectionAction.current = null;
     window.requestAnimationFrame(() => {
-      const fallback = fromSelection && !target?.isConnected
-        ? document.querySelector<HTMLElement>('[data-selection-action="archive"], [data-selection-action="more"]')
+      const fallback = action && !target?.isConnected
+        ? document.querySelector<HTMLElement>(`[data-selection-action="${action}"], [data-selection-action="more"]`)
         : null;
       (fallback ?? target)?.focus({ preventScroll: true });
     });

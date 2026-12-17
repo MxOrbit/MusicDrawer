@@ -98,9 +98,10 @@ fn job(id: &str, created_at: i64) -> Job {
         origin: None,
         trigger: JobTrigger::Manual,
         can_resume: false,
-        progress: None,
+        stages: Vec::new(),
         recovery: None,
         revision: 0,
+        run_status: JobStatus::Queued.into(),
         status: JobStatus::Queued,
         reason: None,
         failure: None,
@@ -1697,6 +1698,7 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
     store.reset_duplicate_scan(id).await?;
     assert!(reopened.items(id, 0, 10, None).await?.is_empty());
     snapshot.status = JobStatus::Running;
+    snapshot.run_status = snapshot.status.into();
     let after_reset = reopened.snapshot(id).await?.unwrap();
     assert!(after_reset.revision > snapshot.revision);
     snapshot.revision = after_reset.revision;
@@ -1899,6 +1901,7 @@ async fn duplicate_contract(url: &str, store: &Store, fixture: &mut Fixture) -> 
     let mut another_scan = scan.clone();
     another_scan.id = "duplicates-z".into();
     another_scan.status = JobStatus::Running;
+    another_scan.run_status = another_scan.status.into();
     store.create_scoped(&another_scan, root).await?;
     let repeated_group = duplicate_group(&deleting.id, &[IdenticalFile, IdenticalPcm]);
     store.put_item(&another_scan.id, &last_removed).await?;
@@ -2569,6 +2572,7 @@ async fn concurrency_contract(store: &Store) -> Result<()> {
     for n in 0..101 {
         let mut recent = job(&format!("recent-{n:03}"), 201 + n / 2);
         recent.status = JobStatus::Completed;
+        recent.run_status = recent.status.into();
         store.create_scoped(&recent, "parallel-root").await?;
     }
     let first_page = store.list_job_page(0, 100).await?;
@@ -4355,6 +4359,7 @@ async fn storage_contract() -> Result<()> {
     }
     let mut unrelated = job("unrelated-job", -1);
     unrelated.status = JobStatus::Completed;
+    unrelated.run_status = unrelated.status.into();
     store.create_scoped(&unrelated, "unrelated-root").await?;
     admission_contract(url, &store, &mut fixture).await?;
     Box::pin(dispatch_contract(url, &store, &mut fixture)).await?;

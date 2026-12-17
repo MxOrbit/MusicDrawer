@@ -2,8 +2,10 @@ import type { components } from './schema';
 
 export type Job = components['schemas']['Job'];
 export type JobKind = Job['kind'];
-export type JobStatus = Job['status'];
-export type JobProgress = components['schemas']['JobProgress'];
+export type JobState = Job['state'];
+export type JobResult = NonNullable<Job['result']>;
+export type JobStage = Job['stages'][number];
+export type JobRun = Pick<Job, 'state' | 'result' | 'reminders' | 'retry' | 'wait' | 'stages'>;
 export type QueueNode = components['schemas']['QueueNode'];
 export type JobAttempt = components['schemas']['JobAttempt'];
 export type WorkflowStepSummary = components['schemas']['WorkflowStepSummary'];
@@ -54,10 +56,21 @@ export type TaggingPreferences = components['schemas']['TaggingPreferences'];
 export type ReasonCounts = Record<string, number>;
 export type MediaSummary = components['schemas']['Media'];
 
-export const ACTIVE_JOB_STATUSES: readonly JobStatus[] = ['queued', 'running'];
+export function isJobActive(job: Pick<Job, 'state'>): boolean {
+  return job.state !== 'finished' && job.state !== 'cancelled';
+}
 
-export function isJobActive(job: Pick<Job, 'status'>): boolean {
-  return ACTIVE_JOB_STATUSES.includes(job.status);
+export function isJobInProgress(job: Pick<Job, 'state'>): boolean {
+  return isJobActive(job) && job.state !== 'queued';
+}
+
+export function isJobCancelling(job: Pick<Job, 'stages'>): boolean {
+  return job.stages.some(({ phase, state }) => phase === 'cancelling' && state !== 'finished');
+}
+
+export function isJobInterrupted(job: Pick<Job, 'state' | 'reason'>): boolean {
+  return job.state === 'finished'
+    && (job.reason === 'recovery_unavailable' || job.reason === 'workflow_step_interrupted' || job.reason === 'task_interrupted');
 }
 
 export function isMainQueueNode(node: QueueNode): boolean {

@@ -315,39 +315,6 @@ impl Store {
         })
     }
 
-    pub(crate) async fn workflow_recovery(&self, id: &str) -> Result<JobRecovery> {
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
-            let paused: Option<(String, bool)> = sqlx::query_as(
-                "SELECT s.step_id, EXISTS (SELECT 1 FROM run_attempts a WHERE a.job_id = s.step_id)
-                 FROM workflow_steps s JOIN jobs j ON j.id = s.step_id
-                 WHERE s.run_id = $1 AND (s.cancelled_with_run OR j.status = 'interrupted')
-                 ORDER BY s.ordinal LIMIT 1",
-            )
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?;
-            let recovery = match paused {
-                Some((step, true)) => job_recovery!(&mut *tx, &step),
-                Some((_, false)) => JobRecovery::Resume,
-                None => {
-                    let queued: bool = sqlx::query_scalar(
-                        "SELECT EXISTS (SELECT 1 FROM workflow_steps s JOIN jobs j ON j.id = s.step_id
-                         WHERE s.run_id = $1 AND j.status = 'queued') AND EXISTS (
-                             SELECT 1 FROM jobs WHERE id = $1 AND status = 'cancelled')",
-                    ).bind(id).fetch_one(&mut *tx).await?;
-                    if queued {
-                        JobRecovery::Resume
-                    } else {
-                        JobRecovery::Unavailable
-                    }
-                }
-            };
-            tx.commit().await?;
-            Ok(recovery)
-        })
-    }
-
     pub(crate) async fn resume_workflow(&self, id: &str, root: &str) -> Result<bool> {
         begin_write!(&self.pool, pool, tx, {
             lock_queue!(&mut *tx);

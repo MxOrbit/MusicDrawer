@@ -1,11 +1,13 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, type APIRequestContext } from '@playwright/test';
+import type { Job } from '../../src/api/types.ts';
 import { runWorkDirectory } from './run.ts';
 
 export interface ApiJob {
   id: string;
-  status: string;
+  state: Job['state'];
+  result: Job['result'];
   kind: string;
   directory: string;
   updated: number;
@@ -77,9 +79,8 @@ export function fileText(relativePath: string): string {
 }
 
 export async function waitForCompletion(request: APIRequestContext, jobId: string) {
-  await expect
-    .poll(async () => ((await (await request.get(`/api/jobs/${jobId}`)).json()) as ApiJob).status, { timeout: 60_000 })
-    .toBe('completed');
+  await expect.poll(async () => jobStatus(request, jobId), { timeout: 60_000 })
+    .toMatchObject({ state: 'finished', result: 'succeeded' });
 }
 
 function toItem(row: ApiJobFile): ApiItem {

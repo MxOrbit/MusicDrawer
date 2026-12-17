@@ -401,7 +401,10 @@
     "partially_failed": "Fallida parcialmente",
     "failed": "Fallida",
     "cancelled": "Cancelada",
-    "interrupted": "Interrumpido"
+    "interrupted": "Interrumpido",
+    "waiting": "En espera",
+    "recovering": "Recuperando",
+    "finished": "Finalizada"
   },
   "itemStatus": {
     "updated": "Actualizado",
@@ -776,7 +779,7 @@
     "name": "Nombre del plan",
     "nameRequired": "Introduce un nombre de plan de 1 a 128 caracteres sin caracteres de control.",
     "enabled": "Activar plan",
-    "latest": "Última ejecución · {{status}}",
+    "latest": "Última ejecución",
     "noRuns": "Aún no hay ejecuciones",
     "missingReference": "La carpeta, el plan o el paso referenciado ya no está disponible.",
     "steps": "Pasos",
@@ -941,7 +944,12 @@
     "jobStarted": "Tarea «{{kind}}» iniciada",
     "viewJob": "Ver",
     "more": "Más",
-    "loadingMatching": "Buscando archivos coincidentes…"
+    "loadingMatching": "Buscando archivos coincidentes…",
+    "retryChanged": "El alcance del reintento cambió. Revisa los archivos seleccionados y vuelve a intentarlo.",
+    "retryInvalid": "Selecciona los archivos con error e incluye también los archivos con error que bloquean otros archivos.",
+    "retryFailed": "No se pudieron validar los archivos seleccionados.",
+    "retrySelected": "Reintentar con los archivos seleccionados",
+    "validatingRetry": "Comprobando los archivos seleccionados…"
   },
   "tagging": {
     "matchMode": "Modo de coincidencia",
@@ -1419,15 +1427,13 @@
       "finalizing": "Finalizando",
       "cancelling": "Cancelando"
     },
-    "waiting": "En espera",
-    "fraction": "{{completed}} / {{total}} · {{percent}}",
     "total_one": "{{count, number}} por procesar",
     "total_other": "{{count, number}} por procesar",
     "total_many": "{{count, number}} por procesar",
-    "count_one": "{{count, number}} encontrado",
-    "count_other": "{{count, number}} encontrados",
-    "count_many": "{{count, number}} encontrados",
-    "step": "Paso {{ordinal, number}} de {{total, number}} · {{kind}}"
+    "step": "Paso {{ordinal, number}} de {{total, number}} · {{kind}}",
+    "confirmed": "Confirmado: {{quantity}}",
+    "elapsed": "{{time}} de actividad",
+    "rate": "{{rate, number}} por segundo"
   },
   "workflow": {
     "steps": "Pasos del flujo de trabajo",
@@ -1477,7 +1483,9 @@
     "attemptReason": {
       "initial": "Intento inicial",
       "service_restarted": "Servicio reiniciado",
-      "user_continued": "Continuado por el usuario"
+      "user_continued": "Continuado por el usuario",
+      "task_retry": "Reintento automático",
+      "task_resumed": "Reanudado tras la espera"
     }
   },
   "fileList": {
@@ -1536,7 +1544,11 @@
     "scopeWithHidden_many": "{{count, number}} archivos seleccionados · {{hidden, number}} oculto(s) por los filtros actuales",
     "skippedUnavailable_one": "{{count, number}} archivo ya no está disponible y se omitirá.",
     "skippedUnavailable_other": "{{count, number}} archivos ya no están disponibles y se omitirán.",
-    "skippedUnavailable_many": "{{count, number}} archivos ya no están disponibles y se omitirán."
+    "skippedUnavailable_many": "{{count, number}} archivos ya no están disponibles y se omitirán.",
+    "reviewRetryScope": "Revisar los archivos seleccionados",
+    "retryScopePrevious": "Archivos anteriores",
+    "retryScopePage": "{{start}}–{{end}} de {{total}}",
+    "retryScopeNext": "Archivos siguientes"
   },
   "actionTitle": {
     "scan": "Escanear archivos",
@@ -1553,7 +1565,10 @@
     "noneSelectedHint": "No hay ningún tipo de resultado seleccionado, así que no se muestra ningún resultado.",
     "showAll": "Mostrar todos los resultados",
     "reset": "Restablecer valores predeterminados",
-    "wholeJob": "Los recuentos son de toda la tarea, no de la búsqueda ni de los filtros de etiquetas actuales."
+    "wholeJob": "Los recuentos son de toda la tarea, no de la búsqueda ni de los filtros de etiquetas actuales.",
+    "blocked": "Bloqueado por archivos relacionados",
+    "needsReview": "Revisión manual necesaria",
+    "byIssue": "Filtrar por problema"
   },
   "observation": {
     "discovered": "Nuevo",
@@ -1603,7 +1618,14 @@
     "contributedFields": "Campos aportados: {{fields}}",
     "writtenFields": "Campos escritos: {{fields}}",
     "fieldFromProvider": "{{field}} ({{provider}})",
-    "usageUnavailable": "No se registró el número de consultas."
+    "usageUnavailable": "No se registró el número de consultas.",
+    "export": "Exportar diagnósticos",
+    "exporting": "Preparando diagnósticos… Número de resultados: {{formatted}}",
+    "exportChanged": "Los resultados cambiaron durante la exportación. Inténtalo de nuevo.",
+    "exportFailed": "No se pudieron exportar los diagnósticos. Inténtalo de nuevo.",
+    "conflictingPaths": "Rutas en conflicto",
+    "blockedBy": "Resultados bloqueantes",
+    "runAttempts": "Intentos de la ejecución"
   },
   "history": {
     "heading": "Historial de tareas",
@@ -1618,7 +1640,9 @@
     "allTriggers": "Todos los orígenes",
     "active": "Activas",
     "finished": "Finalizadas",
-    "empty": "Ninguna tarea coincide."
+    "empty": "Ninguna tarea coincide.",
+    "result": "Resultado",
+    "allResults": "Todos los resultados"
   },
   "album": {
     "back": "Volver a la biblioteca",
@@ -1721,5 +1745,34 @@
     "seek": "Posición de reproducción",
     "show": "Mostrar",
     "close": "Detener la reproducción"
+  },
+  "jobResult": {
+    "succeeded": "Todo con éxito",
+    "failed": "Todo falló"
+  },
+  "jobReminders": {
+    "needsReview": "Por revisar manualmente: {{count, number}}",
+    "relatedIncomplete": "Bloqueo por archivos relacionados: {{count, number}}"
+  },
+  "runRetry": {
+    "attempt": "Intento {{attempt, number}} de {{max, number}}",
+    "nextAt": "Próximo intento {{time}}",
+    "reason": {
+      "file_io": "Error temporal del archivo",
+      "database_connection": "Conexión a la base de datos",
+      "database_deadlock": "Conflicto en la transacción de la base de datos",
+      "network": "Error de red",
+      "upstream": "Error del servicio de origen",
+      "unknown": "Error sin clasificar",
+      "file_changed": "Archivo modificado"
+    }
+  },
+  "runWait": {
+    "reason": {
+      "contention": "Recurso en uso",
+      "unavailable": "Recurso no disponible",
+      "rate_limited": "Límite de solicitudes"
+    },
+    "nextAt": "Próxima comprobación {{time}}"
   }
 }

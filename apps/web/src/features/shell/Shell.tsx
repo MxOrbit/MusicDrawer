@@ -82,7 +82,8 @@ function ShellFrame() {
   const narrow = useMediaQuery('(max-width: 63.99em)', undefined, { getInitialValueInEffect: false });
   const overlay = useMediaQuery('(max-width: 89.99em)', undefined, { getInitialValueInEffect: false });
   const formOverlay = overlay && (
-    (request?.mode === 'action' && (request.kind === 'archive_music' || request.kind === 'cleanup_scan'))
+    (request?.mode === 'action'
+      && (request.kind === 'archive_music' || request.kind === 'cleanup_scan' || request.target.kind === 'retry_items'))
     || (request?.mode === 'file' && request.focusOnOpen)
   );
   const menuButton = useRef<HTMLButtonElement>(null);

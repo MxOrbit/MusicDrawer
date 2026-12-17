@@ -75,7 +75,7 @@ impl MusicRun {
         let prepare = |(partition, prefetch_naming): (Vec<usize>, bool)| async move {
             let _phase = app
                 .telemetry
-                .archive_phase(&job.id, JobPhase::PlanningArchive);
+                .active_stage(&job.id, JobPhase::PlanningArchive);
             for &group in &partition {
                 queue::check_cancelled()?;
                 Box::pin(self.prepare_selection_group(app, job, &groups[group])).await?;

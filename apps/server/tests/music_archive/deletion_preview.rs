@@ -1,6 +1,7 @@
 use std::{fs, os::unix::fs::symlink};
 
 use anyhow::Result;
+use musicdrawer::domain::jobs::RunState;
 use musicdrawer::domain::{
     diagnostics::{ArchiveDeletionCounts, ArchiveDeletionPreview, JobFileDetails},
     jobs::{Job, JobStatus},
@@ -100,8 +101,11 @@ async fn archive_deletion_preview_precedes_unlink_and_replays_confirmed_counts()
         preview(&app, &job, WINNER).await
     })
     .await?;
-    let live: Job = app.get(&format!("/api/jobs/{}", job.id)).await?;
-    assert_eq!(live.status, JobStatus::Running);
+    let live = until("the prepared archive waits for the locked file", || async {
+        let live: Job = app.get(&format!("/api/jobs/{}", job.id)).await?;
+        Ok((live.run_status.state == RunState::Waiting).then_some(live))
+    })
+    .await?;
     assert!(live.revision > job.revision);
     assert_eq!(planned.path, LOSER);
     assert_eq!(

@@ -108,7 +108,7 @@ async fn wait_for_lock(app: &Console, job: &Job) -> Result<()> {
         }
         let current = app.job(&job.id).await?;
         ensure!(
-            !current.status.is_terminal(),
+            !current.run_status.state.is_terminal(),
             "ended before wait: {current:?}"
         );
         Ok(None)

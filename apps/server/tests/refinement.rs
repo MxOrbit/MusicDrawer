@@ -15,6 +15,7 @@ use lofty::{
     probe::Probe,
     tag::{ItemKey, Tag, TagType},
 };
+use musicdrawer::domain::jobs::RunStatus;
 use musicdrawer::{
     application::Application,
     domain::{
@@ -184,8 +185,14 @@ impl Fixture {
                 let (status, body) = self.json("GET", &uri, Value::Null).await?;
                 ensure!(status == StatusCode::OK, "job: {status} {body}");
                 let job: Job = serde_json::from_value(body)?;
-                if job.status.is_terminal() {
-                    ensure!(job.status == expected, "expected {expected:?}, got {job:?}");
+                if job.run_status.state.is_terminal() {
+                    let expected_run = RunStatus::from(expected);
+                    ensure!(
+                        job.run_status.state == expected_run.state
+                            && (expected == JobStatus::Cancelled
+                                || job.run_status.result == expected_run.result),
+                        "expected {expected:?}, got {job:?}"
+                    );
                     return Ok(job);
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;

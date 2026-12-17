@@ -6,12 +6,13 @@ use axum::{
     body::{Body, to_bytes},
     http::{Method, Request, StatusCode},
 };
+use musicdrawer::domain::jobs::RunResult;
 use musicdrawer::{
     application::Application,
     domain::{
         cleanup::{CleanupCandidate, CleanupStatus},
         inventory::{FileAvailability, JobFile},
-        jobs::{Job, JobStatus},
+        jobs::Job,
         sources::Source,
     },
     http::router,
@@ -113,8 +114,11 @@ impl Fixture {
         tokio::time::timeout(Duration::from_secs(15), async {
             loop {
                 let state = self.store.get(&job.id).await?.context("job disappeared")?;
-                if state.status.is_terminal() {
-                    ensure!(state.status == JobStatus::Completed, "{state:?}");
+                if state.run_status.state.is_terminal() {
+                    ensure!(
+                        state.run_status.result == Some(RunResult::Succeeded),
+                        "{state:?}"
+                    );
                     return Ok(state);
                 }
                 tokio::time::sleep(Duration::from_millis(15)).await;
