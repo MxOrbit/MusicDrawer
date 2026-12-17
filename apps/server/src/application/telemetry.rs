@@ -248,6 +248,13 @@ impl Telemetry {
         }
     }
 
+    pub(super) fn finish_progress(&self, job_id: &str) {
+        if let Some(progress) = self.progress.lock().unwrap().get_mut(job_id) {
+            progress.primary = None;
+            progress.update_clocks();
+        }
+    }
+
     pub fn clear_progress(&self, job_id: &str) {
         self.progress.lock().unwrap().remove(job_id);
     }

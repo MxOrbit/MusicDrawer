@@ -257,6 +257,8 @@ impl Application {
         if job.kind == JobKind::ArchiveMusic {
             self.finish_track_sidecars(job).boxed().await?;
         }
+        // Readers can see the terminal state before the dispatcher saves the stages.
+        self.telemetry.finish_progress(&job.id);
         self.store
             .set_status(&job.id, JobStatus::Completed, None)
             .await

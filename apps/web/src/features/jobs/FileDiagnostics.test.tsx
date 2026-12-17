@@ -43,7 +43,9 @@ const details: JobFileDetails = {
 
 async function openRow(user: ReturnType<typeof userEvent.setup>, name: string) {
   await user.click(await screen.findByRole('button', { name }));
-  return within(await screen.findByRole('complementary', { name: 'Inspector' }));
+  const inspector = await screen.findByRole('complementary', { name: 'Inspector' });
+  await waitFor(() => expect(inspector).toBeVisible());
+  return within(inspector);
 }
 
 afterEach(async () => {
