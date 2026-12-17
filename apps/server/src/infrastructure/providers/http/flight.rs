@@ -143,8 +143,8 @@ impl Flight {
         let driver = match self.driver.try_lock() {
             Ok(driver) => Some(driver),
             Err(_) if file_retries => {
-                // A Tag caller can share the first wire attempt and receive its
-                // 503 while a different caller drives the legacy short retry.
+                // A caller with a file retry budget can receive the first
+                // attempt's 503 while another caller drives the short retry.
                 let mut retry = self.legacy_503.subscribe();
                 admission
                     .wait(async {

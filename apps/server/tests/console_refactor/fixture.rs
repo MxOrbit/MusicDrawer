@@ -54,14 +54,14 @@ impl Library {
         // Fail closed if a local-only fixture unexpectedly tries a provider.
         const OFFLINE: &str = "http://127.0.0.1:0";
         let store = Store::connect(&self.database).await?;
-        Ok(Console(router(
+        Ok(Console::from_app(
             Application::start(
                 self.root.clone(),
                 store,
                 Providers::with_endpoints(OFFLINE, OFFLINE, OFFLINE)?,
             ),
             self.directory.path().join("web"),
-        )))
+        ))
     }
 
     pub fn wav(&self, relative: &str, title: Option<&str>) -> Result<PathBuf> {
@@ -94,6 +94,10 @@ pub fn write_wav(path: &Path, title: Option<&str>, album: Option<&str>) -> Resul
 pub struct Console(Router);
 
 impl Console {
+    pub fn from_app(app: Application, assets: PathBuf) -> Self {
+        Self(router(app, assets))
+    }
+
     pub async fn request(&self, method: Method, uri: &str, body: Value) -> Result<Response> {
         Ok(self
             .0

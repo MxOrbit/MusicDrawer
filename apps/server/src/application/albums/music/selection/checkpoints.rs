@@ -336,6 +336,7 @@ impl MusicRun {
         } else {
             let mut decisions = Box::pin(inspection::inspect_selections(
                 &group,
+                paths,
                 app,
                 job,
                 options,

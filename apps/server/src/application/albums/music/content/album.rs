@@ -7,6 +7,7 @@ use crate::application::albums::music::failures::Issue;
 use crate::{
     application::{Application, album_naming::NamingMember},
     domain::{
+        diagnostics::{LookupOutcome, SourceLookup},
         jobs::Job,
         organization::{
             AlbumRule, ArchiveOutput, MetadataPreference, ReleaseIdentity, UnitStrategy,
@@ -23,11 +24,12 @@ pub(in crate::application::albums::music) struct AlbumMetadata {
     tags: EditableTags,
     cover: Option<(Artwork, AttachmentQuality, String)>,
     contributions: BTreeMap<&'static str, String>,
+    pub(in crate::application::albums::music) lookup_failures: Vec<SourceLookup>,
 }
 
 pub(in crate::application::albums::music) enum Prepared {
     Ready(Arc<AlbumMetadata>),
-    Unavailable(String, Issue),
+    Unavailable(Option<String>, Issue),
     Inapplicable,
 }
 
@@ -71,6 +73,7 @@ impl AlbumMetadata {
             },
             cover: None,
             contributions: BTreeMap::from([("album", first.path.clone())]),
+            lookup_failures: Vec::new(),
         };
         for (member, track) in members.iter().zip(&tracks) {
             let release = track.release();
@@ -112,6 +115,13 @@ impl AlbumMetadata {
                 .track(&job.id, &first.path)
                 .scope(Box::pin(app.music_naming(job, &naming_inputs, rule)))
                 .await?;
+            let missing = naming.name_fields_exhausted(rule);
+            if !missing.is_empty() {
+                return Ok(Prepared::Unavailable(
+                    None,
+                    Issue::lookup_exhausted(&missing, naming.sources),
+                ));
+            }
             for (field, key, value) in [
                 (TagField::Album, "album", naming.metadata.album),
                 (
@@ -156,6 +166,11 @@ impl AlbumMetadata {
                 let catalog = catalog.as_str().expect("catalog serializes as a string");
                 plan.contributions.insert(key, format!("online/{catalog}"));
             }
+            plan.lookup_failures = naming
+                .sources
+                .into_iter()
+                .filter(|source| source.outcome == LookupOutcome::Failed)
+                .collect();
         }
         let cover_inputs: Vec<NamingMember> = members
             .into_iter()
@@ -189,7 +204,7 @@ impl AlbumMetadata {
                 Ok(cover) => cover,
                 Err(error) => {
                     return Ok(Prepared::Unavailable(
-                        path.clone(),
+                        Some(path.clone()),
                         Issue::read(&path, error)?,
                     ));
                 }

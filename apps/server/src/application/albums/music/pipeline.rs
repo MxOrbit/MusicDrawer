@@ -5,12 +5,16 @@ use std::{
 };
 
 use anyhow::Result;
-use futures_util::{StreamExt, stream};
+use futures_util::{FutureExt, StreamExt, stream};
 use tokio::sync::mpsc::Sender;
 
-use super::{Application, Assignment, Edition, Input, Job, MusicRun, directory, queue};
+use super::{
+    AlbumLookupWait, Application, Assignment, Edition, Input, Job, MusicRun, directory, queue,
+};
 use crate::{
-    application::album_planning::normalized,
+    application::{
+        album_naming::plan_album_lookups, album_planning::normalized, telemetry::now_ms,
+    },
     domain::{
         jobs::JobPhase,
         organization::{
@@ -21,73 +25,152 @@ use crate::{
     },
 };
 
+struct PlanningPartition {
+    groups: Vec<usize>,
+    prefetch_naming: bool,
+    online: bool,
+}
+
+fn online_rule(job: &Job) -> Option<&AlbumRule> {
+    job.archive_music
+        .as_ref()
+        .and_then(|options| options.albums.as_ref())
+        .filter(|rule| rule.lookup_enabled() && !rule.catalogs.is_empty())
+}
+
 impl MusicRun {
-    pub(super) async fn feed_ready_groups(
+    pub(super) async fn dispatch_ready_groups(
         &self,
         app: &Application,
         job: &Job,
         paths: &[String],
-        sender: Sender<String>,
+        drain_deferred: bool,
     ) -> Result<()> {
         let groups = self.selection_groups(job, paths);
-        let online_rule = job
-            .archive_music
-            .as_ref()
-            .and_then(|options| options.albums.as_ref())
-            .filter(|rule| rule.lookup_enabled() && !rule.catalogs.is_empty());
+        let online_rule = online_rule(job);
         let partitions = self.publication_partitions(job, &groups);
-        let mut online = Vec::new();
-        let mut local = Vec::new();
-        {
+        let mut ready = {
             let state = self.state.lock().unwrap();
-            for partition in partitions {
-                let members = partition.iter().flat_map(|&group| &groups[group]);
-                let has_album = members
-                    .clone()
-                    .any(|path| matches!(state.assignments.get(path), Some(Assignment::Album(_))));
-                let has_track = members
-                    .filter_map(|path| state.inputs.get(path))
-                    .any(|input| input.branch == Some(MusicBranch::Track));
-                let prefetch_naming = online_rule.is_some() && has_album && has_track;
-                let merges_online = online_rule.is_some_and(|rule| {
-                    has_album
-                        && rule.album_metadata_preference == MetadataPreference::Online
-                        && rule.unify_album_metadata
-                        && rule.unit_selection.strategy == UnitStrategy::Merge
-                        && rule.output != ArchiveOutput::Link
-                });
-                if prefetch_naming || merges_online {
-                    online.push((partition, prefetch_naming));
-                } else {
-                    local.push((partition, false));
-                }
-            }
-        }
-        let member_count = |(partition, _): &(Vec<usize>, bool)| {
+            partitions
+                .into_iter()
+                .map(|partition| {
+                    let members = partition.iter().flat_map(|&group| &groups[group]);
+                    let has_album = members.clone().any(|path| {
+                        matches!(state.assignments.get(path), Some(Assignment::Album(_)))
+                    });
+                    let has_track = members
+                        .filter_map(|path| state.inputs.get(path))
+                        .any(|input| input.branch == Some(MusicBranch::Track));
+                    let prefetch_naming = online_rule.is_some() && has_album && has_track;
+                    let merges_online = online_rule.is_some_and(|rule| {
+                        has_album
+                            && rule.album_metadata_preference == MetadataPreference::Online
+                            && rule.unify_album_metadata
+                            && rule.unit_selection.strategy == UnitStrategy::Merge
+                            && rule.output != ArchiveOutput::Link
+                    });
+                    PlanningPartition {
+                        groups: partition,
+                        prefetch_naming,
+                        online: prefetch_naming || merges_online,
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        ready.sort_by_cached_key(|partition| {
             partition
+                .groups
                 .iter()
                 .map(|&group| groups[group].len())
                 .sum::<usize>()
-        };
-        local.sort_by_cached_key(member_count);
-        online.sort_by_cached_key(member_count);
+        });
+
+        // Do not run the execute retry scan before online decisions are ready.
+        // A previously deferred file still needs its partition's selection.
+        let drain_with_feed = drain_deferred && !ready.iter().any(|partition| partition.online);
+        let mut delayed = Vec::<(PlanningPartition, AlbumLookupWait)>::new();
         let groups = &groups;
-        let prepare = |(partition, prefetch_naming): (Vec<usize>, bool)| async move {
-            let _phase = app
-                .telemetry
-                .active_stage(&job.id, JobPhase::PlanningArchive);
-            for &group in &partition {
-                queue::check_cancelled()?;
-                Box::pin(self.prepare_selection_group(app, job, &groups[group])).await?;
+        loop {
+            let mut postponed = Vec::new();
+            let has_delayed = !delayed.is_empty();
+            let postponed_result = &mut postponed;
+            app.dispatch_path_batch(job, Some(self), drain_with_feed, |sender| {
+                async move {
+                    *postponed_result = self
+                        .feed_ready_groups(app, job, groups, ready, sender)
+                        .await?;
+                    if !has_delayed && postponed_result.is_empty() {
+                        self.selection_planned.store(true, Ordering::Release);
+                    }
+                    Ok(())
+                }
+                .boxed()
+            })
+            .await?;
+            delayed.extend(postponed);
+            let Some((_, wait)) = delayed.iter().min_by_key(|(_, wait)| wait.at) else {
+                break;
+            };
+            // Both the producer and its admitted file workers have drained.
+            let delay = wait.delay();
+            if !delay.is_zero() {
+                let _pause = app.telemetry.pause_progress(&job.id);
+                queue::wait_for_task_slot(tokio::time::sleep(delay)).await?;
             }
-            let members = partition
-                .iter()
-                .flat_map(|&group| groups[group].iter().cloned())
-                .collect::<Vec<_>>();
-            if prefetch_naming && let Some(rule) = online_rule {
-                Box::pin(self.prepare_publication_naming(app, job, &members, rule)).await?;
+            let now = now_ms();
+            ready = delayed
+                .extract_if(.., |(_, wait)| wait.at <= now)
+                .map(|(partition, _)| partition)
+                .collect();
+        }
+        if drain_deferred && !drain_with_feed {
+            app.dispatch_paths(job, Some(self), |_| async { Ok(()) })
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn feed_ready_groups(
+        &self,
+        app: &Application,
+        job: &Job,
+        groups: &[Vec<String>],
+        partitions: Vec<PlanningPartition>,
+        sender: Sender<String>,
+    ) -> Result<Vec<(PlanningPartition, AlbumLookupWait)>> {
+        let online_rule = online_rule(job);
+        let (online, local): (Vec<_>, Vec<_>) = partitions
+            .into_iter()
+            .partition(|partition| partition.online);
+        let prepare = |partition: PlanningPartition| async move {
+            let result = plan_album_lookups(async {
+                let _phase = app
+                    .telemetry
+                    .active_stage(&job.id, JobPhase::PlanningArchive);
+                for &group in &partition.groups {
+                    queue::check_cancelled()?;
+                    Box::pin(self.prepare_selection_group(app, job, &groups[group])).await?;
+                }
+                let members = partition
+                    .groups
+                    .iter()
+                    .flat_map(|&group| groups[group].iter().cloned())
+                    .collect::<Vec<_>>();
+                if partition.prefetch_naming
+                    && let Some(rule) = online_rule
+                {
+                    Box::pin(self.prepare_publication_naming(app, job, &members, rule)).await?;
+                }
+                Ok::<_, anyhow::Error>(members)
+            })
+            .await;
+            match result {
+                Err(error) if error.is::<AlbumLookupWait>() => {
+                    let wait = error.downcast::<AlbumLookupWait>()?;
+                    Ok(Err((partition, wait)))
+                }
+                result => result.map(Ok),
             }
-            Ok::<_, anyhow::Error>(members)
         };
         // Provider waits in one partition leave room to prepare disjoint
         // partitions whose evidence can be computed locally.
@@ -98,18 +181,24 @@ impl MusicRun {
             .map(prepare)
             .buffer_unordered(queue::ACTIVE_FILES);
         let mut planning = stream::select(local, online);
-        while let Some(members) = queue::interruptible(planning.next()).await? {
-            let members = members?;
+        let mut delayed = Vec::new();
+        while let Some(partition) = queue::interruptible(planning.next()).await? {
+            let members = match partition? {
+                Ok(members) => members,
+                Err(wait) => {
+                    delayed.push(wait);
+                    continue;
+                }
+            };
             self.register_publication_partition(&members);
             for path in members {
                 queue::check_cancelled()?;
                 if queue::interruptible(sender.send(path)).await?.is_err() {
-                    return Ok(());
+                    return Ok(delayed);
                 }
             }
         }
-        self.selection_planned.store(true, Ordering::Release);
-        Ok(())
+        Ok(delayed)
     }
 
     async fn prepare_publication_naming(
@@ -161,6 +250,9 @@ impl MusicRun {
                 .await
             {
                 queue::check_cancelled()?;
+                if error.is::<AlbumLookupWait>() {
+                    return Err(error);
+                }
                 // The file executor owns naming errors and deferred retries.
                 tracing::debug!(job = %job.id, path, %error, "archive naming needs file execution");
             }

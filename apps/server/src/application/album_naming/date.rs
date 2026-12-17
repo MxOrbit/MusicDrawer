@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 
 use anyhow::Result;
 
+use super::retry::{LookupVerdict, SourceQuery};
 use super::{Application, Member, queue, root_key};
 use crate::{
-    application::tagging::lookup_failure,
     domain::{
-        diagnostics::{LookupOutcome, SourceLookup},
+        diagnostics::{LookupError, LookupOutcome, SourceLookup},
         jobs::Job,
         matching::{Contributions, same_artist},
         organization::{
@@ -53,6 +53,7 @@ pub(super) struct AlbumMembers<'a> {
     pub tracks: &'a [ArchiveReleaseTrack],
     pub file_ids: &'a BTreeMap<String, Option<String>>,
     pub prior: Option<&'a ReleaseIdentity>,
+    pub version: &'a str,
 }
 
 struct AlbumAssociation<'a> {
@@ -112,6 +113,7 @@ impl Application {
             tracks,
             file_ids,
             prior,
+            version,
         } = selections;
         let known_date = prior.and_then(ReleaseIdentity::date);
         let known_artist = prior.and_then(ReleaseIdentity::naming_artist);
@@ -199,27 +201,33 @@ impl Application {
                                 .is_some_and(|native| native.to_string() == id)
                         })
                 });
-            let query = self.providers.lookup_scope(
-                rule.prefer_cache,
-                Box::pin(self.providers.album_info(
-                    catalog,
-                    AlbumQuery {
-                        title: album.title,
-                        artist: album.artist,
-                        date: album.date.or(known_date),
-                        tracks: &media,
-                        verified,
-                        native_release,
-                        hints: &hints.ids,
-                        mode: if online {
-                            MatchMode::Strict
-                        } else {
-                            rule.match_mode
-                        },
+            let pending_field = match result.pending.as_slice() {
+                [field] => Some(*field),
+                _ => None,
+            };
+            let query = SourceQuery {
+                version,
+                members,
+                path: folder,
+                pending_field,
+                catalog,
+                prefer_cache: rule.prefer_cache,
+                album: AlbumQuery {
+                    title: album.title,
+                    artist: album.artist,
+                    date: album.date.or(known_date),
+                    tracks: &media,
+                    verified,
+                    native_release,
+                    hints: &hints.ids,
+                    mode: if online {
+                        MatchMode::Strict
+                    } else {
+                        rule.match_mode
                     },
-                )),
-            );
-            let (response, usage) = queue::interruptible(Box::pin(query)).await?;
+                },
+            };
+            let (response, usage) = Box::pin(self.lookup_album_source(job, query)).await?;
             let mut source = SourceLookup {
                 catalog,
                 confidence: None,
@@ -231,7 +239,7 @@ impl Application {
                 usage,
             };
             match response {
-                Ok(Ok(matched)) => {
+                LookupVerdict::Matched(matched) => {
                     queue::check_cancelled()?;
                     source.confidence = Some(matched.confidence);
                     // A refresh can improve the precision of a known edition,
@@ -258,6 +266,7 @@ impl Application {
                         && album.artist.zip(matched.artist.as_deref()).is_none_or(
                             |(local, remote)| same_artist(local, remote, MatchMode::Strict),
                         );
+                    let table = matched.table();
                     let candidate = TagValues {
                         album: Some(matched.title),
                         album_artist: matched
@@ -276,7 +285,7 @@ impl Application {
                     match result.contributions.take_fields(
                         matched.confidence,
                         candidate,
-                        matched.table,
+                        table,
                         &mut result.values,
                         &mut result.pending,
                     ) {
@@ -320,19 +329,17 @@ impl Application {
                         Box::pin(self.remember_album_members(members, unconfirmed)).await?;
                     }
                 }
-                Ok(Err(reason)) => {
+                LookupVerdict::Rejected(reason) => {
                     source.outcome = LookupOutcome::NoMatch;
-                    source.reason = Some(reason.into());
+                    source.reason = Some(reason);
                 }
-                Err(error) => {
-                    let field = match result.pending.as_slice() {
-                        [field] => Some(*field),
-                        _ => None,
-                    };
-                    let (detail, reason) = lookup_failure(job, folder, catalog, field, &error);
+                LookupVerdict::Failed { reason, message } => {
                     source.outcome = LookupOutcome::Failed;
-                    source.reason = Some(reason.into());
-                    source.errors.push(detail);
+                    source.reason = Some(reason);
+                    source.errors.push(LookupError {
+                        field: pending_field,
+                        message,
+                    });
                 }
             }
             result.sources.push(source);

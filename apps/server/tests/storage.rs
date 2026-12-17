@@ -62,6 +62,9 @@ mod automation {
     use super::ScopedJobFixture;
     include!("storage/automation.rs");
 }
+#[allow(dead_code)]
+#[path = "console_refactor/fixture.rs"]
+mod console_fixture;
 #[path = "storage_source_cache/contract.rs"]
 mod source_cache;
 
@@ -4437,7 +4440,96 @@ async fn storage_contract() -> Result<()> {
     if matches!(fixture, Fixture::Postgres(_)) {
         Box::pin(manual_job_configuration_contract(url, &store, &mut fixture)).await?;
     }
+    Box::pin(parked_task_slots_contract(&store, &mut fixture, tmp.path())).await?;
     Ok(())
+}
+
+async fn parked_task_slots_contract(
+    store: &Store,
+    fixture: &mut Fixture,
+    directory: &std::path::Path,
+) -> Result<()> {
+    use console_fixture::{Console, until, write_wav};
+    use musicdrawer::{
+        application::Application,
+        domain::{jobs::RunState, stats::JobStatistics},
+        infrastructure::providers::Providers,
+    };
+    use rustix::fs::{FlockOperation, flock};
+    use serde_json::json;
+
+    let root = directory.canonicalize()?.join("music");
+    write_wav(&root.join("Unrelated/scan.wav"), Some("Independent"), None)?;
+    const OFFLINE: &str = "http://127.0.0.1:0";
+    let app = Application::start(
+        root.clone(),
+        store.clone(),
+        Providers::with_endpoints(OFFLINE, OFFLINE, OFFLINE)?,
+    );
+    let console = Console::from_app(app.clone(), directory.join("web"));
+    let outcome = async {
+        let mut archives = Vec::new();
+        for number in 0..4 {
+            let source = format!("Archive{number}");
+            let path = format!("{source}/held.wav");
+            write_wav(&root.join(&path), Some("Archived"), None)?;
+            let lock = std::fs::File::options().read(true).write(true).open(root.join(&path))?;
+            flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
+            let job = console.submit(json!({
+                "kind":"archive_music", "directory":source,
+                "archive_music":{"tracks":{"filename_template":"{title}", "include_album_tracks":true}}
+            })).await?;
+            archives.push((job, path, lock));
+        }
+        let stats = |id: String| {
+            let console = &console;
+            async move { console.get::<JobStatistics>(&format!("/api/jobs/{id}/stats")).await }
+        };
+        let mut tokens = std::collections::HashSet::new();
+        for (job, path, _) in &archives {
+            until("archive fully waiting on its only file", || async {
+                let snapshot = console.job(&job.id).await?;
+                anyhow::ensure!(
+                    !snapshot.run_status.state.is_terminal(),
+                    "archive ended before waiting on its lock: {snapshot:?}",
+                );
+                let stats = stats(job.id.clone()).await?;
+                Ok((snapshot.run_status.state == RunState::Waiting
+                    && stats.file_waiting.paths == [path.as_str()])
+                    .then_some(()))
+            }).await?;
+            with_fixture!(fixture, conn, {
+                let mut tx = conn.begin().await?;
+                let token: String = sqlx::query_scalar(
+                    "SELECT claim_token FROM task_work WHERE step_id = $1 AND run_id = $1 AND state = 'running'",
+                )
+                .bind(&job.id)
+                .fetch_one(&mut *tx)
+                .await?;
+                assert!(tokens.insert(uuid::Uuid::parse_str(&token)?));
+                tx.commit().await?;
+            });
+        }
+
+        let scan = console.submit(json!({"kind":"scan", "directory":"Unrelated"})).await?;
+        let finished = tokio::time::timeout(std::time::Duration::from_secs(12), console.finished(&scan, JobStatus::Completed)).await??;
+        assert_eq!(finished.updated, 1);
+        let mut jobs = Vec::new();
+        for (job, path, lock) in archives {
+            assert_eq!(stats(job.id.clone()).await?.file_waiting.paths, [path.as_str()]);
+            assert!(root.join(path).is_file());
+            assert!(console.items(&job, &[]).await?.is_empty());
+            jobs.push(job);
+            drop(lock);
+        }
+        for job in jobs {
+            assert_eq!(console.finished(&job, JobStatus::Completed).await?.updated, 1);
+            assert_eq!(store.job_attempts(&job.id).await?.len(), 1);
+        }
+        anyhow::Ok(())
+    }.await;
+    app.shutdown().await;
+    outcome
 }
 
 #[tokio::test]

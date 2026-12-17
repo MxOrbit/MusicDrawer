@@ -40,6 +40,44 @@ pub(in crate::application) struct MusicNaming {
     pub metadata: TagValues,
 }
 
+impl MusicNaming {
+    pub(in crate::application) fn name_fields_exhausted(&self, rule: &AlbumRule) -> Vec<TagField> {
+        let fields = [
+            (TagField::Date, "{date}", self.date.is_none()),
+            (
+                TagField::AlbumArtist,
+                "{album_artist}",
+                self.artist.is_none(),
+            ),
+        ];
+        let fallback = fields
+            .iter()
+            .any(|(_, token, missing)| *missing && rule.directory_template.contains(token))
+            .then(|| {
+                rule.fallback_directory
+                    .as_deref()
+                    .filter(|_| rule.custom_directory)
+            })
+            .flatten();
+        fields
+            .into_iter()
+            .filter_map(|(field, token, missing)| {
+                (missing
+                    && (rule.directory_template.contains(token)
+                        || fallback.is_some_and(|template| template.contains(token)))
+                    && self.sources.iter().any(|source| {
+                        source.reason.as_deref() == Some("retry_exhausted")
+                            && source
+                                .errors
+                                .iter()
+                                .any(|error| error.field.is_none_or(|pending| pending == field))
+                    }))
+                .then_some(field)
+            })
+            .collect()
+    }
+}
+
 impl NamingMember {
     pub(in crate::application) fn track(&self) -> Result<ArchiveReleaseTrack> {
         let cache = self
@@ -159,6 +197,25 @@ impl Application {
             .iter()
             .map(|member| (member.path.clone(), member.file_id.clone()))
             .collect();
+        let version = if rule.lookup_enabled() && !rule.catalogs.is_empty() {
+            let inputs = group
+                .iter()
+                .map(|member| {
+                    (
+                        &member.path,
+                        member.slot,
+                        &member.identity,
+                        &member.observed,
+                        &member.file_id,
+                    )
+                })
+                .collect::<Vec<_>>();
+            blake3::hash(&serde_json::to_vec(&(inputs, &prior, rule))?)
+                .to_hex()
+                .to_string()
+        } else {
+            String::new()
+        };
         let mut result = Box::pin(self.lookup_album_info(
             job,
             &first.path,
@@ -168,6 +225,7 @@ impl Application {
                 tracks: &tracks,
                 file_ids: &file_ids,
                 prior: prior.as_ref(),
+                version: &version,
             },
             rule,
             &template,
@@ -224,7 +282,7 @@ mod tests {
             inventory::{InventoryObservation, ObservationChange, Publish},
             jobs::JobKind,
             media::MediaCache,
-            organization::AlbumTags,
+            organization::{AlbumTags, MusicArchiveOptions},
             refinement::Catalog,
             source_cache::{Confidence, MatchedSource, SourceLink},
         },
@@ -375,7 +433,7 @@ mod tests {
 
     #[tokio::test]
     async fn unavailable_catalog_preserves_local_evidence_and_rechecks_the_group() -> Result<()> {
-        let (temp, app, job, mut member) = fixture(AlbumTags {
+        let (temp, app, mut job, mut member) = fixture(AlbumTags {
             albums: vec!["Record".into()],
             album_artists: vec!["Band".into()],
             tracks: vec![Some(1)],
@@ -414,6 +472,11 @@ mod tests {
             catalogs: vec![Catalog::Discogs],
             ..Default::default()
         };
+        job.archive_music = Some(MusicArchiveOptions {
+            albums: Some(rule.clone()),
+            ..Default::default()
+        });
+        app.store.create_scoped(&job, root).await?;
         let result = app
             .music_naming(&job, std::slice::from_ref(&member), &rule)
             .await?;

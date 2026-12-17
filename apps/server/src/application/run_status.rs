@@ -136,6 +136,15 @@ fn project(facts: RunStatusFacts, stages: &[StageProgress]) -> RunStatus {
         }
     }
 
+    if projection.retry.is_none() {
+        projection.retry = facts.file_retry.as_ref().and_then(|work| {
+            let Status::Waiting(Wait::Retry { not_before }) = work.status() else {
+                return None;
+            };
+            retry(work, &work.last_retry()?.failure, Some(*not_before))
+        });
+    }
+
     if stages.iter().any(|s| s.state == StageState::Active) {
         projection.state = RunState::Running;
     } else if stages.iter().any(|s| s.state == StageState::Waiting) {
@@ -197,9 +206,16 @@ fn resource_wait(wait: &ResourceWait) -> RunWait {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroUsize;
+    use std::{num::NonZeroUsize, time::Duration};
 
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode},
+    };
+    use futures_util::StreamExt;
+    use serde_json::Value;
     use task_engine::{Dispatch, Report};
+    use tower::ServiceExt;
 
     use super::*;
     use crate::{
@@ -266,6 +282,20 @@ mod tests {
             kind: FailureKind::Retry(RetryClass::Unknown),
             detail: "unexpected read failure".into(),
         };
+        let file_at = store
+            .retry_file(
+                &job.id,
+                "execute",
+                "a.wav",
+                &Failure {
+                    kind: FailureKind::Retry(RetryClass::Upstream),
+                    detail: "HTTP 502".into(),
+                },
+            )
+            .await?
+            .unwrap();
+        let file_retry = project(store.run_status_facts(&job.id, None).await?.unwrap(), &[]);
+        assert_eq!(file_retry.retry.unwrap().next_at, Some(file_at));
         let report = Report::verified_failure(claim, failure.clone());
         assert!(store.complete_task(&report, 1_000, 0).await?);
         let project_job = |facts: Option<RunStatusFacts>| project(facts.unwrap(), &[]);
@@ -294,6 +324,16 @@ mod tests {
         else {
             anyhow::bail!("the scheduled retry was not claimed");
         };
+        let retrying = project_job(store.run_status_facts(&job.id, None).await?);
+        assert_eq!(
+            retrying.retry,
+            Some(RunRetry {
+                attempt: 2,
+                max_attempts: 2,
+                next_at: None,
+                reason: "unknown".into(),
+            })
+        );
         let report = Report::verified_failure(claim, failure);
         assert!(store.complete_task(&report, 3_000, 0).await?);
         let finished = project_job(store.run_status_facts(&job.id, None).await?);
@@ -375,6 +415,137 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn run_status_serves_a_file_retry_on_job_workflow_queue_and_sse() -> Result<()> {
+        use crate::domain::jobs::{ItemStatus, JobItem, WorkflowStep};
+
+        let root = tempfile::tempdir()?;
+        let mut app = Application::start(
+            root.path().into(),
+            Store::connect("sqlite::memory:").await?,
+            Providers::new()?,
+        );
+        app.queue.wait_ready().await;
+        app.store = Store::connect("sqlite::memory:").await?;
+        let run = queued(JobKind::Workflow, "Inbox".into())?;
+        let step = queued(JobKind::Tag, "Inbox".into())?;
+        app.store
+            .create_workflow(
+                &run,
+                "music",
+                &[WorkflowStep {
+                    key: "tag".into(),
+                    job: step.clone(),
+                    files: None,
+                }],
+            )
+            .await?;
+        let position = app.store.admission_queue().await?[0].position;
+        assert!(matches!(
+            app.store
+                .claim_task(&run.id, position, "music", 10, NonZeroUsize::MIN)
+                .await?,
+            Dispatch::Claimed(_)
+        ));
+        let waiting = StageProgress {
+            phase: JobPhase::Executing,
+            state: StageState::Waiting,
+            completed: Some(0),
+            total: Some(1),
+            elapsed_ms: 22,
+            units_per_second: None,
+        };
+        app.store
+            .save_stages(&step.id, std::slice::from_ref(&waiting))
+            .await?;
+        let path = "Inbox/song.wav";
+        let at = app
+            .store
+            .retry_file(
+                &step.id,
+                "execute",
+                path,
+                &Failure {
+                    kind: FailureKind::Retry(RetryClass::Upstream),
+                    detail: "MusicBrainz returned HTTP 502 Bad Gateway".into(),
+                },
+            )
+            .await?
+            .unwrap();
+
+        let router = crate::http::router(app.clone(), root.path().into());
+        let get_json = |uri: String| {
+            let router = router.clone();
+            async move {
+                let response = router
+                    .oneshot(Request::get(uri).body(Body::empty())?)
+                    .await?;
+                assert_eq!(response.status(), StatusCode::OK);
+                let body = to_bytes(response.into_body(), 64 * 1024).await?;
+                Ok::<Value, anyhow::Error>(serde_json::from_slice(&body)?)
+            }
+        };
+        let expected = RunStatus {
+            state: RunState::Waiting,
+            retry: Some(RunRetry {
+                attempt: 2,
+                max_attempts: 4,
+                next_at: Some(at),
+                reason: "upstream".into(),
+            }),
+            ..RunStatus::default()
+        };
+        let url = format!("/api/jobs/{}", run.id);
+        let job = get_json(url.clone()).await?;
+        let workflow = get_json(format!("{url}/workflow")).await?;
+        let queue = get_json("/api/queue".into()).await?;
+        let response = router
+            .clone()
+            .oneshot(Request::get(format!("{url}/events")).body(Body::empty())?)
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut events = response.into_body().into_data_stream();
+        let first = tokio::time::timeout(Duration::from_secs(3), events.next())
+            .await?
+            .unwrap()?;
+        let sse_job = |event: &[u8]| -> Result<Value> {
+            let data = std::str::from_utf8(event)?
+                .lines()
+                .find_map(|line| line.strip_prefix("data: "))
+                .unwrap();
+            Ok(serde_json::from_str(data)?)
+        };
+        for snapshot in [
+            job,
+            workflow["steps"][0]["job"].clone(),
+            queue[0].clone(),
+            sse_job(&first)?,
+        ] {
+            assert_eq!(serde_json::from_value::<RunStatus>(snapshot)?, expected);
+        }
+
+        let mut active = waiting.clone();
+        active.phase = JobPhase::ComputingScope;
+        active.state = StageState::Active;
+        app.store.save_stages(&step.id, &[waiting, active]).await?;
+        let mixed = serde_json::from_value::<RunStatus>(get_json(url.clone()).await?)?;
+        assert_eq!(mixed.state, RunState::Running);
+        assert_eq!(mixed.retry, expected.retry);
+
+        let mut item = JobItem::failed(path.into(), "");
+        item.status = ItemStatus::Unchanged;
+        item.reason = None;
+        app.put_input_item(&step.id, path, item).await?;
+        let next = tokio::time::timeout(Duration::from_secs(3), events.next())
+            .await?
+            .unwrap()?;
+        let updated = serde_json::from_value::<RunStatus>(sse_job(&next)?)?;
+        assert_eq!(updated.state, RunState::Running);
+        assert!(updated.retry.is_none());
+        assert!(get_json(url).await?["retry"].is_null());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn run_status_keeps_confirmed_business_results_when_the_user_cancels() -> Result<()> {
         use crate::domain::jobs::{ItemStatus, JobItem};
 
@@ -426,6 +597,7 @@ mod tests {
             status: JobStatus::Running,
             step_status: None,
             work: None,
+            file_retry: None,
             cancelling: false,
             recovering: false,
             has_failure: false,

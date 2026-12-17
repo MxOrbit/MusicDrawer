@@ -1,10 +1,12 @@
 mod admission;
 mod dispatch;
 mod file_work;
+mod slots;
 mod timeouts;
 
 pub(super) use dispatch::failure_kind;
 pub(super) use file_work::is_retryable_file_read;
+pub(super) use slots::wait_for_task_slot;
 
 use super::albums::music::MusicRun;
 use super::{
@@ -21,23 +23,42 @@ use crate::{
     infrastructure::filesystem::{PublicationUnverified, activity::Gate},
 };
 use anyhow::Result;
-use futures_util::{FutureExt, StreamExt, stream::FuturesUnordered};
+use futures_util::{
+    FutureExt, StreamExt,
+    future::BoxFuture,
+    stream::FuturesUnordered,
+    task::{ArcWake, AtomicWaker, waker_ref},
+};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     fmt,
     future::Future,
     path::PathBuf,
     sync::{Arc, Mutex},
+    task::{Context, Poll},
     time::Duration,
 };
 use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
+    sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
     time::{Instant, sleep_until},
 };
 
 type DeleteReplies = HashMap<String, oneshot::Sender<Result<DuplicateGroup>>>;
 
 pub(super) const ACTIVE_FILES: usize = 12;
+
+#[derive(Default)]
+struct FileWorkerWake {
+    parent: AtomicWaker,
+    ready: Notify,
+}
+
+impl ArcWake for FileWorkerWake {
+    fn wake_by_ref(wake: &Arc<Self>) {
+        wake.ready.notify_one();
+        wake.parent.wake();
+    }
+}
 
 async fn admit_file(
     lanes: &Arc<Semaphore>,
@@ -721,60 +742,7 @@ impl Application {
         let track = self.telemetry.track(&job.id, &path);
         track.start().await?;
         let result = track
-            .scope(async {
-                check_cancelled()?;
-                if let Some(run) = archive
-                    && run.record_other_copy(self, job, &path).await?
-                {
-                    return Ok(());
-                }
-                let _lease = self.queue.reserve(&job.id, &path, &[&path])?;
-                // A verified primary can already have a result while some
-                // secondary lyric copies still need their saved checkpoint.
-                if let Some(payload) = self.store.file_intent(&job.id, &path).await? {
-                    if self.store.file_repair_needs_review(&job.id, &path).await? {
-                        return Ok(());
-                    }
-                    let op = Operation::restore(job.kind, &payload)?;
-                    if !self.replan_music_input(job, &path, &op).await? {
-                        return self.apply(job, path.clone(), op).await;
-                    }
-                }
-                if self.store.has_input_item(&job.id, &path).await? {
-                    return Ok(());
-                }
-                if retry
-                    && let Some(failure) = self.file_retry_failure(job, "execute", &path).await?
-                {
-                    return self.record_file_failure(job, &path, failure).await;
-                }
-                if job.origin.is_some() && !self.source_path_owned(job, &path).await? {
-                    let issue = FileError {
-                        stage: FileErrorStage::Verify,
-                        message: "This file now belongs to another folder automation".into(),
-                    };
-                    return self.put_rejected_input(job, path.clone(), issue).await;
-                }
-                if job.kind == JobKind::Refine {
-                    return self.refine(job, path.clone()).boxed().await;
-                }
-                let resolved = match self.resolve_job_path(job, &path).await {
-                    Ok(Ok(resolved)) => resolved,
-                    Ok(Err(issue)) => {
-                        return self.put_rejected_input(job, path.clone(), issue).await;
-                    }
-                    Err(error) if error.is::<super::sources::AlreadySeen>() => return Ok(()),
-                    Err(error) => return Err(error),
-                };
-                let _resolved_lease = self.queue.reserve(&job.id, &path, &[&resolved.path])?;
-                if job.kind == JobKind::ArchiveMusic {
-                    let _writer = self.mutation.lock().await;
-                    self.check_commit_grace(job, &resolved.path, false).await?;
-                }
-                self.process_new(job, path.clone(), resolved, archive)
-                    .boxed()
-                    .await
-            })
+            .scope(self.process_file(job, &path, retry, archive))
             .await;
         match result {
             Ok(()) => {
@@ -797,6 +765,89 @@ impl Application {
             }
         }
         Ok(())
+    }
+
+    fn process_file<'a>(
+        &'a self,
+        job: &'a Job,
+        path: &'a str,
+        retry: bool,
+        archive: Option<&'a MusicRun>,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            check_cancelled()?;
+            if let Some(run) = archive
+                && run.record_other_copy(self, job, path).await?
+            {
+                return Ok(());
+            }
+            let _lease = self.queue.reserve(&job.id, path, &[path])?;
+            // A verified primary can already have a result while some
+            // secondary lyric copies still need their saved checkpoint.
+            if let Some(payload) = self.store.file_intent(&job.id, path).await? {
+                if self.store.file_repair_needs_review(&job.id, path).await? {
+                    return Ok(());
+                }
+                let op = Operation::restore(job.kind, &payload)?;
+                if !self.replan_music_input(job, path, &op).await? {
+                    return self.apply(job, path.to_owned(), op).await;
+                }
+            }
+            if self.store.has_input_item(&job.id, path).await? {
+                return Ok(());
+            }
+            if retry && let Some(failure) = self.file_retry_failure(job, "execute", path).await? {
+                return self.record_file_failure(job, path, failure).await;
+            }
+            if job.origin.is_some() && !self.source_path_owned(job, path).await? {
+                let issue = FileError {
+                    stage: FileErrorStage::Verify,
+                    message: "This file now belongs to another folder automation".into(),
+                };
+                return self.put_rejected_input(job, path.to_owned(), issue).await;
+            }
+            if job.kind == JobKind::Refine {
+                return self.refine(job, path.to_owned()).boxed().await;
+            }
+            let resolved = match self.resolve_job_path(job, path).await {
+                Ok(Ok(resolved)) => resolved,
+                Ok(Err(issue)) => {
+                    return self.put_rejected_input(job, path.to_owned(), issue).await;
+                }
+                Err(error) if error.is::<super::sources::AlreadySeen>() => return Ok(()),
+                Err(error) => return Err(error),
+            };
+            let _resolved_lease = self.queue.reserve(&job.id, path, &[&resolved.path])?;
+            if job.kind == JobKind::ArchiveMusic {
+                let _writer = self.mutation.lock().await;
+                self.check_commit_grace(job, &resolved.path, false).await?;
+            }
+            self.process_new(job, path.to_owned(), resolved, archive)
+                .boxed()
+                .await
+        })
+    }
+
+    fn file_worker<'a>(
+        &'a self,
+        job: &'a Job,
+        archive: Option<&'a MusicRun>,
+        slot: Arc<telemetry::DispatchSlot>,
+        path: String,
+        retry: bool,
+    ) -> BoxFuture<'a, (String, Result<()>)> {
+        slot.scope(async move {
+            let result = async {
+                check_cancelled()?;
+                if !retry && self.store.deferred_file(&job.id, &path).await? {
+                    return Ok(());
+                }
+                self.work_file(job, path.clone(), retry, archive).await
+            }
+            .await;
+            (path, result)
+        })
+        .boxed()
     }
 
     async fn complete_archive_path(&self, job: &Job, run: &MusicRun, path: &str) -> Result<()> {
@@ -892,21 +943,10 @@ impl Application {
             job.kind,
             JobKind::Tag | JobKind::Scan | JobKind::ArchiveMusic
         );
-        // Artwork and lyrics can be in different stages of enrichment.
-        // A sibling still reading the cache has no HTTP admission yet.
-        let http_branches = match job.kind {
-            JobKind::Tag => {
-                use crate::domain::tagging::TagField;
-                let fields = &job.tagging.fields;
-                let parallel_assets =
-                    fields.contains(&TagField::Artwork) && fields.contains(&TagField::Lyrics);
-                Some(if parallel_assets { 2 } else { 1 })
-            }
-            JobKind::ArchiveMusic => Some(1),
-            _ => None,
-        };
+        let can_wait_for_provider = matches!(job.kind, JobKind::Tag | JobKind::ArchiveMusic);
         let lanes = &self.queue.active_files;
         let mut running = FuturesUnordered::new();
+        let worker_wake = Arc::new(FileWorkerWake::default());
         let mut dispatched = HashMap::<_, Arc<telemetry::DispatchSlot>>::new();
         let mut next = None;
         let mut input_open = true;
@@ -945,25 +985,32 @@ impl Application {
             }
             let retry_delayed = retry_poll > Instant::now();
             let check_retries = drain_deferred && input_drained && !retry_on_progress;
+            let waiting_for_deferred = deferred_wait && retry_delayed;
+            let can_park_workers = input_drained
+                && can_wait_for_provider
+                && (retry_on_progress || waiting_for_deferred);
             let report_pause = |pause: &mut Option<_>, workers_pending: bool| {
-                let waiting_for_deferred = deferred_wait && retry_poll > Instant::now();
                 let paused = input_drained
                     && if dispatched.is_empty() {
                         waiting_for_deferred
                     } else {
                         workers_pending
-                            && (retry_on_progress || waiting_for_deferred)
-                            && http_branches.is_some_and(|branches| {
-                                dispatched.values().all(|slot| slot.http_parked(branches))
-                            })
+                            && can_park_workers
+                            && dispatched.values().all(|slot| slot.http_parked())
                     };
                 if paused {
                     pause.get_or_insert_with(|| self.telemetry.pause_progress(&job.id));
                 } else {
                     pause.take();
                 }
+                paused
             };
             report_pause(&mut pause, true);
+            if input_drained && running.is_empty() && deferred_wait && retry_delayed {
+                wait_for_task_slot(sleep_until(retry_poll)).await?;
+                deferred_wait = false;
+                continue;
+            }
             // Drain every initiated syscall and its durable checkpoint even
             // after cancellation or an error. Cooling HTTP futures are
             // interruptible and hold no active-worker permit.
@@ -981,25 +1028,46 @@ impl Application {
                     let (path, retry) = next.take().unwrap();
                     let slot = telemetry::DispatchSlot::new(lanes.clone(), permit);
                     dispatched.insert(path.clone(), slot.clone());
-                    running.push(slot.scope(
-                        async move {
-                            let result = async {
-                                check_cancelled()?;
-                                if !retry && self.store.deferred_file(&job.id, &path).await? {
-                                    return Ok(());
-                                }
-                                self.work_file(job, path.clone(), retry, archive).await
-                            }.await;
-                            (path, result)
-                        }).boxed());
+                    running.push(self.file_worker(job, archive, slot, path, retry));
                 }
-                Some((path, result)) = std::future::poll_fn(|cx| {
-                    let result = running.poll_next_unpin(cx);
-                    // A worker can enter or leave a provider wait without
-                    // completing its future or changing the interval counter.
-                    report_pause(&mut pause, result.is_pending());
-                    result
+                file = std::future::poll_fn(|cx| {
+                    let result = if can_park_workers {
+                        worker_wake.parent.register(cx.waker());
+                        let _ = worker_wake.ready.notified().now_or_never();
+                        let waker = waker_ref(&worker_wake);
+                        running.poll_next_unpin(&mut Context::from_waker(&waker))
+                    } else {
+                        running.poll_next_unpin(cx)
+                    };
+                    if report_pause(&mut pause, result.is_pending()) && result.is_pending() {
+                        Poll::Ready(None)
+                    } else {
+                        result
+                    }
                 }), if !running.is_empty() => {
+                    let Some((path, result)) = file else {
+                        // All workers are parked in the provider layer. Wait for
+                        // a signal without polling them, which could start wire
+                        // work or publish a result before the task is readmitted.
+                        let wait = async {
+                            tokio::select! {
+                                _ = worker_wake.ready.notified() => {}
+                                _ = sleep_until(retry_poll), if waiting_for_deferred => {}
+                            }
+                        };
+                        if let Err(stopped) = wait_for_task_slot(wait).await {
+                            if stopped.is::<Stopping>() || stopped.is::<slots::ClaimEnded>()
+                                || stopped.is::<slots::ParkedCancelled>()
+                            {
+                                return Err(stopped);
+                            }
+                            error = Some(stopped);
+                            incoming.close();
+                            abort.send_replace(true);
+                        }
+                        deferred_wait &= retry_poll > Instant::now();
+                        continue;
+                    };
                     dispatched.remove(&path);
                     if let Err(failure) = result {
                         error.get_or_insert(failure);

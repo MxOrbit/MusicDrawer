@@ -1266,7 +1266,7 @@ export interface components {
         /** @enum {string} */
         CleanupPreviewKind: "lyrics" | "cover" | "symlink" | "embedded_lyrics";
         /** @enum {string} */
-        CleanupReason: "grace_period" | "missing" | "changed" | "associated" | "link_restored" | "link_unverifiable" | "link_parent_missing" | "new_contents" | "protected" | "busy" | "io" | "interrupted";
+        CleanupReason: "grace_period" | "missing" | "changed" | "associated" | "link_restored" | "link_unverifiable" | "link_parent_missing" | "new_contents" | "protected" | "dependency_blocked" | "busy" | "io" | "interrupted";
         CleanupRequest: {
             items: components["schemas"]["CleanupTarget"][];
             request_id: string;
@@ -1627,12 +1627,14 @@ export interface components {
         };
         /** @enum {string} */
         JobPhase: "enumerating" | "computing_scope" | "planning_archive" | "checking_conflicts" | "executing" | "finalizing" | "cancelling";
+        /** @enum {string} */
+        JobPreferenceKind: "scan" | "cleanup_scan" | "find_duplicates" | "tag" | "refine" | "archive_music";
         JobPreferenceResponse: {
             config: null | components["schemas"]["ManualJobConfig"];
         };
         JobPreferenceScope: {
             directory?: string;
-            kind: components["schemas"]["JobKind"];
+            kind: components["schemas"]["JobPreferenceKind"];
             selection?: null | components["schemas"]["JobSelection"];
         };
         /** @enum {string} */

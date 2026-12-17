@@ -256,19 +256,33 @@ impl Application {
                 .iter()
                 .map(|dependency| dependency.path.clone())
                 .collect::<Vec<_>>();
-            let cleaned = self
+            let receipts = self
                 .store
-                .cleaned_cleanup_entries(&job.id, &paths)
-                .await?
-                .into_iter()
+                .cleanup_dependency_receipts(&job.id, &paths)
+                .await?;
+            let receipts = receipts
+                .iter()
+                .map(|(path, stamp, in_grace)| {
+                    ((path.as_str(), super::scan::exact_stamp(stamp)), *in_grace)
+                })
                 .collect::<HashMap<_, _>>();
-            if let Some(dependency) = plan.dependencies.iter().find(|dependency| {
-                !cleaned
-                    .get(&dependency.path)
-                    .is_some_and(|stamp| super::scan::exact_stamp(stamp) == dependency.stamp)
-            }) {
+            let unmet = plan.dependencies.iter().filter_map(|dependency| {
+                let key = (dependency.path.as_str(), dependency.stamp.as_str());
+                let in_grace = match receipts.get(&key) {
+                    Some(false) => return None,
+                    Some(true) => trigger == CleanupTrigger::Automatic,
+                    None => false,
+                };
+                Some((dependency, in_grace))
+            });
+            // An unverified dependency takes precedence over a graceful deferral.
+            if let Some((dependency, in_grace)) = unmet.min_by_key(|(_, in_grace)| *in_grace) {
                 let stop = Rejected {
-                    reason: CleanupReason::Protected,
+                    reason: if in_grace {
+                        CleanupReason::GracePeriod
+                    } else {
+                        CleanupReason::DependencyBlocked
+                    },
                     detail: format!("No verified cleanup result for {}", dependency.path),
                 };
                 if checkpointed {

@@ -310,7 +310,7 @@ impl Application {
         destination: Placement,
     ) -> Result<()> {
         if destination.primary.policy.mode != ArchiveOutput::Move {
-            return Box::pin(self.place_outputs(job, original, input, destination)).await;
+            return self.place_outputs(job, original, input, destination).await;
         }
         let super::album_naming::NamingMember {
             path,
@@ -548,12 +548,16 @@ impl Application {
         self.store.clear_intent(&job.id, path).await
     }
 
-    pub(super) async fn apply_physical(
+    pub(super) fn apply_physical(
         &self,
         job: &Job,
         path: String,
         operation: Operation,
-    ) -> Result<()> {
+    ) -> impl Future<Output = Result<()>> {
+        Box::pin(self.publish_physical(job, path, operation))
+    }
+
+    async fn publish_physical(&self, job: &Job, path: String, operation: Operation) -> Result<()> {
         let Operation::Group(group) = operation else {
             anyhow::bail!("expected an archive plan");
         };

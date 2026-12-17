@@ -420,6 +420,19 @@ struct SlotState {
     permit: Option<OwnedSemaphorePermit>,
     active_http: usize,
     parked_http: usize,
+    branches: usize,
+}
+
+impl SlotState {
+    fn all_http_parked(&self) -> bool {
+        self.active_http == 0 && self.parked_http >= self.branches.max(1)
+    }
+
+    fn release_if_parked(&mut self) {
+        if self.all_http_parked() {
+            self.permit = None;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -439,6 +452,7 @@ impl DispatchSlot {
                 permit: Some(permit),
                 active_http: 0,
                 parked_http: 0,
+                branches: 0,
             }),
             acquired: Notify::new(),
         })
@@ -448,9 +462,9 @@ impl DispatchSlot {
         DISPATCH_SLOT.scope(self, future).await
     }
 
-    pub(super) fn http_parked(&self, branches: usize) -> bool {
+    pub(super) fn http_parked(&self) -> bool {
         let state = self.state.lock().unwrap();
-        state.active_http == 0 && state.parked_http >= branches && state.permit.is_none()
+        state.all_http_parked() && state.permit.is_none()
     }
 
     pub(super) fn release_current() {
@@ -479,6 +493,30 @@ impl DispatchSlot {
                 }
                 _ = acquired => {}
             }
+        }
+    }
+}
+
+/// Register a branch before joining parallel sequences of provider requests.
+/// A branch is active even while it is looking up cached data.
+pub(crate) struct HttpBranch(Option<Arc<DispatchSlot>>);
+
+impl HttpBranch {
+    pub(crate) fn start() -> Self {
+        let slot = DISPATCH_SLOT.try_with(Arc::clone).ok();
+        if let Some(slot) = &slot {
+            slot.state.lock().unwrap().branches += 1;
+        }
+        Self(slot)
+    }
+}
+
+impl Drop for HttpBranch {
+    fn drop(&mut self) {
+        if let Some(slot) = &self.0 {
+            let mut state = slot.state.lock().unwrap();
+            state.branches -= 1;
+            state.release_if_parked();
         }
     }
 }
@@ -518,9 +556,7 @@ impl HttpAdmission {
             state.active_http -= 1;
             state.parked_http += 1;
             self.parked = true;
-            if state.active_http == 0 {
-                state.permit = None;
-            }
+            state.release_if_parked();
         }
         let output = wait.await;
         if let Some(slot) = &self.slot {
@@ -552,10 +588,8 @@ impl Drop for HttpAdmission {
                 state.parked_http -= 1;
             } else {
                 state.active_http -= 1;
-                if state.active_http == 0 && state.parked_http > 0 {
-                    state.permit = None;
-                }
             }
+            state.release_if_parked();
         }
     }
 }
@@ -921,40 +955,41 @@ mod tests {
         let lanes = Arc::new(Semaphore::new(1));
         let permit = lanes.clone().acquire_owned().await.unwrap();
         let slot = DispatchSlot::new(lanes.clone(), permit);
-        let (short_done, finished) = oneshot::channel();
-        let (resume_long, long_started) = oneshot::channel();
+        let (finish_cache, cache) = oneshot::channel();
+        let (waiting, parked) = oneshot::channel();
         let task = tokio::spawn(slot.clone().scope(async move {
+            let cache_branch = HttpBranch::start();
+            let provider_branch = HttpBranch::start();
             tokio::join!(
                 async move {
-                    let mut admission = HttpAdmission::start().await;
-                    admission
-                        .wait(tokio::time::sleep(Duration::from_millis(30)))
-                        .await;
-                    drop(admission);
-                    short_done.send(()).unwrap();
+                    let _branch = cache_branch;
+                    cache.await.unwrap();
                 },
                 async move {
+                    let _branch = provider_branch;
                     let mut admission = HttpAdmission::start().await;
-                    resume_long.send(()).unwrap();
-                    admission.wait(std::future::pending::<()>()).await;
-                }
+                    admission
+                        .wait(async {
+                            waiting.send(()).unwrap();
+                            std::future::pending::<()>().await;
+                        })
+                        .await;
+                },
             );
         }));
-        timeout(Duration::from_secs(2), long_started)
+        timeout(Duration::from_secs(2), parked)
             .await
             .unwrap()
             .unwrap();
-        timeout(Duration::from_secs(2), finished)
-            .await
-            .unwrap()
-            .unwrap();
+        assert_eq!(lanes.available_permits(), 0);
+        assert!(!slot.http_parked());
+        finish_cache.send(()).unwrap();
         let next_file = timeout(Duration::from_secs(2), lanes.acquire())
             .await
             .unwrap()
             .unwrap();
         assert!(!task.is_finished());
-        assert!(slot.http_parked(1));
-        assert!(!slot.http_parked(2));
+        assert!(slot.http_parked());
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
         drop(next_file);

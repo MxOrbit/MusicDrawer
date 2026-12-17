@@ -1,7 +1,7 @@
 use axum::{
     Json, Router,
     extract::{
-        Path, Query, State,
+        DefaultBodyLimit, Path, Query, State,
         rejection::{JsonRejection, QueryRejection},
     },
     http::StatusCode,
@@ -24,12 +24,22 @@ use crate::{
     },
 };
 
-use super::{ApiError, ErrorBody, internal, library};
+use super::{ApiError, ErrorBody, SELECTION_BODY_BYTES, SELECTION_BODY_LIMIT, internal, library};
+
+// Confirmation resends the reviewed scope with its ID and fingerprint.
+const CONFIRMATION_BODY_LIMIT: DefaultBodyLimit =
+    DefaultBodyLimit::max(SELECTION_BODY_BYTES + 1024);
 
 pub(super) fn routes() -> Router<Application> {
     Router::new()
-        .route("/library/deletions/preview", post(preview))
-        .route("/library/deletions", post(confirm))
+        .route(
+            "/library/deletions/preview",
+            post(preview).layer(SELECTION_BODY_LIMIT),
+        )
+        .route(
+            "/library/deletions",
+            post(confirm).layer(CONFIRMATION_BODY_LIMIT),
+        )
         .route("/library/deletions/{job_id}/items", get(items))
 }
 

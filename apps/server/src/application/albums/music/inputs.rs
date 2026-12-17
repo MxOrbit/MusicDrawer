@@ -162,7 +162,6 @@ impl Application {
         } else if capturing {
             let Some(batch) = self
                 .capture_archive_scope(job, options, &mut evidence)
-                .boxed()
                 .await?
             else {
                 return Ok(());
@@ -279,11 +278,9 @@ impl Application {
             self.telemetry
                 .start_archive_pipeline(&job.id, job.selected_count);
         }
-        self.dispatch_paths(job, Some(&run), |sender| {
-            run.feed_ready_groups(self, job, &paths, sender).boxed()
-        })
-        .boxed()
-        .await?;
+        run.dispatch_ready_groups(self, job, &paths, true)
+            .boxed()
+            .await?;
         queue::check_cancelled()?;
         self.telemetry
             .set_progress(&job.id, JobPhase::Finalizing, None, None);
@@ -312,11 +309,9 @@ impl Application {
             BTreeMap::new(),
         );
         run.known = known.clone();
-        self.dispatch_path_batch(job, Some(&run), false, |sender| {
-            run.feed_ready_groups(self, job, paths, sender).boxed()
-        })
-        .boxed()
-        .await?;
+        run.dispatch_ready_groups(self, job, paths, false)
+            .boxed()
+            .await?;
         let state = run.state.lock().unwrap();
         Ok(paths
             .iter()
@@ -410,7 +405,8 @@ impl Application {
             }
             pending = retry;
             let _pause = self.telemetry.pause_progress(&job.id);
-            queue::interruptible(tokio::time::sleep(std::time::Duration::from_millis(200))).await?;
+            queue::wait_for_task_slot(tokio::time::sleep(std::time::Duration::from_millis(200)))
+                .await?;
         }
         if unreadable.is_empty() && timed_out.is_empty() {
             return Ok(());

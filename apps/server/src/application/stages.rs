@@ -69,13 +69,18 @@ impl Application {
         Ok(())
     }
 
-    pub(super) async fn save_job_stages(&self, id: &str) -> Result<()> {
+    pub(super) async fn save_job_stages(&self, id: &str, waiting: bool) -> Result<()> {
         if let Some(job) = self.store.snapshot(id).await? {
             let mut stages = self
                 .telemetry
                 .job_stages(id, confirmed_files(job.kind, job.processed()));
             for stage in &mut stages {
-                stage.state = StageState::Finished;
+                if !waiting {
+                    stage.state = StageState::Finished;
+                } else if stage.state == StageState::Active {
+                    stage.state = StageState::Waiting;
+                    stage.units_per_second = None;
+                }
             }
             if !stages.is_empty() {
                 self.store.save_stages(id, &stages).await?;

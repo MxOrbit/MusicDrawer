@@ -162,6 +162,7 @@ fn reason_name(reason: CleanupReason) -> &'static str {
         CleanupReason::LinkParentMissing => "link_parent_missing",
         CleanupReason::NewContents => "new_contents",
         CleanupReason::Protected => "protected",
+        CleanupReason::DependencyBlocked => "dependency_blocked",
         CleanupReason::Busy => "busy",
         CleanupReason::Io => "io",
         CleanupReason::Interrupted => "interrupted",
@@ -240,17 +241,18 @@ macro_rules! member_filter {
 }
 
 impl Store {
-    pub(crate) async fn cleaned_cleanup_entries(
+    /// Read dependency paths, frozen stamps and whether removal was deferred by grace.
+    pub(crate) async fn cleanup_dependency_receipts(
         &self,
         job_id: &str,
         paths: &[String],
-    ) -> Result<Vec<(String, String)>> {
+    ) -> Result<Vec<(String, String, bool)>> {
         if paths.is_empty() {
             return Ok(Vec::new());
         }
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin_with(self.cleanup_read_begin()).await?;
-            let mut cleaned = Vec::new();
+            let mut receipts = Vec::new();
             for page in paths.chunks(256) {
                 let mut query = QueryBuilder::new("WITH requested(id) AS (");
                 query.push_values(page, |mut row, path| {
@@ -259,26 +261,28 @@ impl Store {
                 query.push(
                     "), owner AS (SELECT id, kind FROM jobs WHERE id = ",
                 ).push_bind(job_id).push(
-                    ") SELECT c.path, c.stamp FROM owner j JOIN cleanup_candidates c ON c.job_id = j.id
-                        WHERE c.id IN (SELECT id FROM requested)
-                          AND c.execution_status IN ('cleaned_automatically', 'cleaned_manually') AND c.stamp IS NOT NULL
+                    ") SELECT c.path, c.stamp, COALESCE(c.execution_reason = 'grace_period', FALSE)
+                       FROM owner j JOIN cleanup_candidates c ON c.job_id = j.id
+                        WHERE c.id IN (SELECT id FROM requested) AND c.stamp IS NOT NULL
+                          AND (c.execution_status IN ('cleaned_automatically', 'cleaned_manually')
+                            OR c.execution_reason = 'grace_period')
                        UNION ALL
-                       SELECT m.path, m.stamp FROM owner j JOIN cleanup_members m ON m.job_id = j.id
+                       SELECT m.path, m.stamp, FALSE FROM owner j JOIN cleanup_members m ON m.job_id = j.id
                         WHERE j.kind = 'library_delete' AND m.id IN (SELECT id FROM requested)
                           AND m.execution_status = 'cleaned_manually' AND m.stamp IS NOT NULL",
                 );
-                cleaned.extend(
+                receipts.extend(
                     query
-                        .build_query_as::<(String, String)>()
+                        .build_query_as::<(String, String, bool)>()
                         .persistent(false)
                         .fetch_all(&mut *tx)
                         .await?,
                 );
             }
             tx.commit().await?;
-            cleaned.sort_unstable();
-            cleaned.dedup();
-            Ok(cleaned)
+            receipts.sort_unstable();
+            receipts.dedup();
+            Ok(receipts)
         })
     }
 

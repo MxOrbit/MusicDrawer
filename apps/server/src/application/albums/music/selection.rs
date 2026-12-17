@@ -16,7 +16,7 @@ use super::{Application, Input, Job, JobItem, MusicRun, content, failures::Issue
 use crate::{
     application::queue,
     domain::{
-        diagnostics::ArchiveSelectionReport,
+        diagnostics::{ArchiveSelectionReport, SourceLookup},
         duplicates::matching::{ArchiveIdentity, Candidate},
         jobs::ItemStatus,
         organization::{ArchiveOutput, MusicBranch, music_releases},
@@ -48,6 +48,8 @@ struct Cohort {
     report: ArchiveSelectionReport,
     stamps: BTreeMap<String, Stamp>,
     content: Option<content::Plan>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lookup_failures: Vec<SourceLookup>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -241,6 +243,16 @@ impl MusicRun {
             .get(path)?
             .content
             .clone()
+    }
+
+    pub(super) fn selection_lookup_failures(&self, path: &str) -> Vec<SourceLookup> {
+        self.selections
+            .lock()
+            .unwrap()
+            .winners
+            .get(path)
+            .map(|cohort| cohort.lookup_failures.clone())
+            .unwrap_or_default()
     }
 
     pub(super) fn selection_issue(&self, path: &str) -> Option<Issue> {
@@ -480,9 +492,9 @@ async fn put_other_copy(
     if !winner_succeeded {
         report.contributions.clear();
     }
-    item.details
-        .get_or_insert_with(Box::default)
-        .archive_selection = Some(report);
+    let details = item.details.get_or_insert_with(Box::default);
+    details.archive_selection = Some(report);
+    details.sources.clone_from(&group.lookup_failures);
     app.put_observed_item(&job.id, original, file_id, item)
         .await
 }

@@ -380,14 +380,16 @@ impl Store {
 
     async fn file_work(&self, job: &str, stage: &str, path: &str) -> Result<Option<Work>> {
         with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
             let payload: Option<String> = sqlx::query_scalar(
                 "SELECT payload FROM task_file_work WHERE job_id = $1 AND stage = $2 AND path = $3",
             )
             .bind(job)
             .bind(stage)
             .bind(path)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await?;
+            tx.commit().await?;
             Ok(payload.as_deref().map(serde_json::from_str).transpose()?)
         })
     }
@@ -443,26 +445,31 @@ impl Store {
 
     pub async fn file_retry_at(&self, job: &str, stage: &str, path: &str) -> Result<Option<i64>> {
         with_pool!(&self.pool, pool, {
-            Ok(sqlx::query_scalar(
+            let mut tx = pool.begin().await?;
+            let at = sqlx::query_scalar(
                 "SELECT retry_at FROM task_file_work WHERE job_id = $1 AND stage = $2 AND path = $3",
             )
             .bind(job)
             .bind(stage)
             .bind(path)
-            .fetch_optional(pool)
-            .await?)
+            .fetch_optional(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(at)
         })
     }
 
     pub(crate) async fn file_waits(&self, job: &str, stage: &str) -> Result<HashMap<String, i64>> {
         with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
             let rows: Vec<(String, i64)> = sqlx::query_as(
                 "SELECT path, retry_at FROM task_file_work WHERE job_id = $1 AND stage = $2",
             )
             .bind(job)
             .bind(stage)
-            .fetch_all(pool)
+            .fetch_all(&mut *tx)
             .await?;
+            tx.commit().await?;
             Ok(rows.into_iter().collect())
         })
     }
@@ -490,36 +497,44 @@ impl Store {
         };
         let active = serde_json::to_string(active)?;
         with_pool!(&self.pool, pool, {
-            Ok(sqlx::query_as(query)
+            let mut tx = pool.begin().await?;
+            let scheduled = sqlx::query_as(query)
                 .bind(job)
                 .bind(&active)
                 .bind(i64::from(limit))
-                .fetch_all(pool)
-                .await?)
+                .fetch_all(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            Ok(scheduled)
         })
     }
 
     pub async fn earliest_deferred(&self, job: &str) -> Result<Option<i64>> {
         with_pool!(&self.pool, pool, {
-            Ok(sqlx::query_scalar(
+            let mut tx = pool.begin().await?;
+            let at = sqlx::query_scalar(
                 "SELECT MIN(retry_at) FROM task_file_work WHERE job_id = $1 AND stage = 'execute'",
             )
             .bind(job)
-            .fetch_one(pool)
-            .await?)
+            .fetch_one(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(at)
         })
     }
 
     pub(crate) async fn clear_file_retry(&self, job: &str, stage: &str, path: &str) -> Result<()> {
         with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
             sqlx::query(
                 "DELETE FROM task_file_work WHERE job_id = $1 AND stage = $2 AND path = $3",
             )
             .bind(job)
             .bind(stage)
             .bind(path)
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
+            tx.commit().await?;
             Ok(())
         })
     }

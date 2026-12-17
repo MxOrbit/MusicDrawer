@@ -4,8 +4,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     application::{diagnostics::error_message, queue},
     domain::{
-        diagnostics::{FileError, FileErrorStage},
+        diagnostics::{FileError, FileErrorStage, SourceLookup},
         jobs::{ItemStatus, JobItem},
+        tagging::TagField,
     },
     infrastructure::{
         discovery::{ReadChanged, ScanReadBusy},
@@ -18,6 +19,8 @@ pub(in crate::application::albums) struct Issue {
     kind: Kind,
     error: FileError,
     paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sources: Vec<SourceLookup>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -28,6 +31,7 @@ enum Kind {
     Changed,
     Busy,
     Blocked,
+    LookupExhausted,
 }
 
 impl Issue {
@@ -62,6 +66,7 @@ impl Issue {
             kind,
             error: FileError { stage, message },
             paths,
+            sources: Vec::new(),
         })
     }
 
@@ -75,6 +80,26 @@ impl Issue {
                 message: "Archive decision depends on evidence from the listed files.".into(),
             },
             paths,
+            sources: Vec::new(),
+        }
+    }
+
+    pub(super) fn lookup_exhausted(fields: &[TagField], sources: Vec<SourceLookup>) -> Self {
+        let fields = fields
+            .iter()
+            .map(|field| field.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        Self {
+            kind: Kind::LookupExhausted,
+            error: FileError {
+                stage: FileErrorStage::Plan,
+                message: format!(
+                    "Album naming evidence is still missing after provider retries ({fields})."
+                ),
+            },
+            paths: Vec::new(),
+            sources,
         }
     }
 
@@ -85,10 +110,12 @@ impl Issue {
             Kind::Changed => "source_file_changed",
             Kind::Busy => "external_busy",
             Kind::Blocked => "archive_dependency_failed",
+            Kind::LookupExhausted => "retry_exhausted",
         };
         let mut item = JobItem::failed(path, reason)
             .with_file_error(self.error.stage, self.error.message.clone());
         let details = item.details.as_mut().expect("file error details");
+        details.sources.clone_from(&self.sources);
         match self.kind {
             Kind::Lyrics => details.archive_conflicting_paths.clone_from(&self.paths),
             Kind::Blocked => {

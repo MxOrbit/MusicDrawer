@@ -7,6 +7,7 @@ use anyhow::{Result, ensure};
 impl Store {
     pub(crate) async fn archive_selection_anchors(&self, job: &str) -> Result<BTreeSet<String>> {
         with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
             let paths: Vec<String> = sqlx::query_scalar(
                 "SELECT path FROM file_intents WHERE job_id = $1
                  UNION SELECT original_path FROM job_move_receipts WHERE job_id = $1
@@ -15,8 +16,9 @@ impl Store {
                      WHERE job_id = $1 AND status IN ('updated', 'unchanged')",
             )
             .bind(job)
-            .fetch_all(pool)
+            .fetch_all(&mut *tx)
             .await?;
+            tx.commit().await?;
             Ok(paths.into_iter().collect())
         })
     }
@@ -27,7 +29,8 @@ impl Store {
         cancelled: Option<&str>,
     ) -> Result<Vec<(String, String)>> {
         with_pool!(&self.pool, pool, {
-            Ok(sqlx::query_as(
+            let mut tx = pool.begin().await?;
+            let repairs = sqlx::query_as(
                 "SELECT d.job_id, d.winner FROM archive_disposition_work d
                  JOIN jobs j ON j.id = d.job_id AND j.root_key = d.root_key
                  WHERE d.root_key = $1 AND d.recovering
@@ -37,8 +40,10 @@ impl Store {
             )
             .bind(root)
             .bind(cancelled)
-            .fetch_all(pool)
-            .await?)
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(repairs)
         })
     }
 
@@ -49,7 +54,8 @@ impl Store {
         winner: &str,
     ) -> Result<Option<String>> {
         with_pool!(&self.pool, pool, {
-            Ok(sqlx::query_scalar(
+            let mut tx = pool.begin().await?;
+            let payload = sqlx::query_scalar(
                 "SELECT payload FROM archive_disposition_work
                  WHERE job_id = $1 AND root_key = $2 AND winner_key = $3 AND winner = $4",
             )
@@ -57,8 +63,10 @@ impl Store {
             .bind(root)
             .bind(path_key(winner))
             .bind(winner)
-            .fetch_optional(pool)
-            .await?)
+            .fetch_optional(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(payload)
         })
     }
 

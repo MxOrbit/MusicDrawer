@@ -141,7 +141,7 @@ pub(in crate::infrastructure::storage) use settle_duplicate_receipt;
 // A cleanup operation's business status remains running while it has a
 // reservation. Only the durable claim consumes a task slot.
 macro_rules! claim_operation {
-    ($conn:expr, $id:expr, $position:expr, $root:expr, $now:expr, $slots:expr, $token:expr) => {{
+    ($conn:expr, $id:expr, $position:expr, $root:expr, $now:expr, $slots:expr, $postgres:expr, $token:expr) => {{
         'operation: {
             let id = $id;
             let idle = Dispatch::Idle { next_wake_at: None };
@@ -192,7 +192,7 @@ macro_rules! claim_operation {
                 }
                 Readiness::Ready { .. } => {}
             }
-            if task_slots_full!($conn, $root, $slots) {
+            if task_slots_full!($conn, $root, $slots, $postgres) {
                 break 'operation idle;
             }
             if let Some(status) = cleanup {

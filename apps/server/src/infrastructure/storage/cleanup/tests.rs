@@ -278,8 +278,8 @@ async fn library_delete_recovery_storage_contract() -> Result<()> {
     assert_eq!(store.recovery_capability(id).await?, JobRecovery::Resume);
     assert_eq!(store.cleanup_operation(id, id).await?.unwrap().processed, 1);
     assert_eq!(
-        store.cleaned_cleanup_entries(id, &paths).await?,
-        [(paths[0].clone(), "member-proof".into())]
+        store.cleanup_dependency_receipts(id, &paths).await?,
+        [(paths[0].clone(), "member-proof".into(), false)]
     );
     for blocked in [&missing, &unreadable] {
         assert_eq!(
@@ -1374,12 +1374,12 @@ async fn cleanup_automatic_force_storage_contract() -> Result<()> {
                 .await?;
         }
         let stamps = store
-            .cleaned_cleanup_entries(&job.id, &[path.into(), "Inbox/Broken".into()])
+            .cleanup_dependency_receipts(&job.id, &[path.into(), "Inbox/Broken".into()])
             .await?;
         assert_eq!(
             stamps,
             if force {
-                vec![(path.into(), "candidate-stamp".into())]
+                vec![(path.into(), "candidate-stamp".into(), false)]
             } else {
                 Vec::new()
             }

@@ -78,9 +78,16 @@ impl Drop for MetadataRead {
 struct Lookup {
     cache: Option<Cache>,
     prefer_cache: bool,
-    file_retries: bool,
+    retries: LookupRetries,
     usage: Cell<SourceUsage>,
     association: Cell<Option<Provider>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LookupRetries {
+    Provider,
+    Tag,
+    Archive { defer_cooldown: bool },
 }
 
 tokio::task_local! { static LOOKUP: Lookup; }
@@ -123,7 +130,8 @@ impl Providers {
         prefer_cache: bool,
         lookup: F,
     ) -> (F::Output, SourceUsage) {
-        self.scoped_lookup(prefer_cache, false, lookup).await
+        self.scoped_lookup(prefer_cache, LookupRetries::Provider, lookup)
+            .await
     }
 
     pub(crate) async fn tag_lookup_scope<F: Future>(
@@ -131,19 +139,34 @@ impl Providers {
         prefer_cache: bool,
         lookup: F,
     ) -> (F::Output, SourceUsage) {
-        self.scoped_lookup(prefer_cache, true, lookup).await
+        self.scoped_lookup(prefer_cache, LookupRetries::Tag, lookup)
+            .await
+    }
+
+    pub(crate) async fn archive_lookup_scope<F: Future>(
+        &self,
+        prefer_cache: bool,
+        defer_cooldown: bool,
+        lookup: F,
+    ) -> (F::Output, SourceUsage) {
+        self.scoped_lookup(
+            prefer_cache,
+            LookupRetries::Archive { defer_cooldown },
+            lookup,
+        )
+        .await
     }
 
     async fn scoped_lookup<F: Future>(
         &self,
         prefer_cache: bool,
-        file_retries: bool,
+        retries: LookupRetries,
         lookup: F,
     ) -> (F::Output, SourceUsage) {
         let context = Lookup {
             cache: self.cache.clone(),
             prefer_cache,
-            file_retries,
+            retries,
             usage: Cell::default(),
             association: Cell::default(),
         };
@@ -157,9 +180,26 @@ impl Providers {
     }
 }
 
-pub(super) fn file_retries() -> bool {
+pub(super) fn file_retries(joined_short_retry: bool) -> bool {
     LOOKUP
-        .try_with(|lookup| lookup.file_retries)
+        .try_with(|lookup| match lookup.retries {
+            LookupRetries::Provider => false,
+            LookupRetries::Tag => !joined_short_retry,
+            LookupRetries::Archive { .. } => true,
+        })
+        .unwrap_or(false)
+}
+
+pub(super) fn defer_cooldown() -> bool {
+    LOOKUP
+        .try_with(|lookup| {
+            matches!(
+                lookup.retries,
+                LookupRetries::Archive {
+                    defer_cooldown: true
+                }
+            )
+        })
         .unwrap_or(false)
 }
 

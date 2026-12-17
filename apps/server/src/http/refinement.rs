@@ -22,7 +22,7 @@ use crate::{
     },
 };
 
-use super::{ApiError, ErrorBody, internal};
+use super::{ApiError, ErrorBody, SELECTION_BODY_LIMIT, internal};
 
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -82,7 +82,10 @@ pub(super) fn routes() -> Router<Application> {
         .route("/refinement/catalogs", get(catalogs))
         .route("/refinement/releases", get(search_releases))
         .route("/refinement/releases/{source}/{id}", get(release_detail))
-        .route("/refinement/preview", post(preview))
+        .route(
+            "/refinement/preview",
+            post(preview).layer(SELECTION_BODY_LIMIT),
+        )
         .route("/refinement/jobs", post(create_job))
 }
 

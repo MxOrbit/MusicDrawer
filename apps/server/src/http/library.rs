@@ -26,14 +26,20 @@ use crate::{
     },
 };
 
-use super::{ApiError, ErrorBody, internal};
+use super::{ApiError, ErrorBody, SELECTION_BODY_LIMIT, internal};
 
 pub(super) fn routes() -> Router<Application> {
     Router::new()
         .route("/library/files", get(files))
         .route("/library/albums/{track_id}", get(album))
-        .route("/library/records", post(records))
-        .route("/library/selection", post(selection))
+        .route(
+            "/library/records",
+            post(records).layer(SELECTION_BODY_LIMIT),
+        )
+        .route(
+            "/library/selection",
+            post(selection).layer(SELECTION_BODY_LIMIT),
+        )
         .route("/library/scan-file", post(scan_file))
         .route("/library/events", get(events))
 }

@@ -1,5 +1,6 @@
 mod date;
 mod naming;
+mod retry;
 
 use anyhow::Result;
 use tokio::task::spawn_blocking;
@@ -11,6 +12,7 @@ use crate::{
 };
 
 pub(super) use naming::{MusicNaming, NamingMember};
+pub(super) use retry::{AlbumLookupWait, plan_album_lookups};
 
 struct Member {
     path: String,

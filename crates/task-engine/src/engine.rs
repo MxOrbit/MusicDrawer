@@ -116,6 +116,13 @@ impl Report {
         matches!(self.resolution, Resolution::Suspended)
     }
 
+    pub fn may_wait(&self) -> bool {
+        matches!(
+            self.resolution,
+            Resolution::Retry(..) | Resolution::Wait(_) | Resolution::Reconcile(_)
+        )
+    }
+
     /// Record a failure after the adapter verified that no effects need
     /// reconciliation. Read-only operations can report this directly.
     pub fn verified_failure(claim: Claim, failure: Failure) -> Self {

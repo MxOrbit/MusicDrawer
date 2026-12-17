@@ -239,13 +239,14 @@ fn could_compete(
 
 pub(super) async fn inspect_selections(
     group: &Group,
+    paths: &[String],
     app: &Application,
     job: &Job,
     options: &MusicArchiveOptions,
     versions: &BTreeMap<String, Option<String>>,
     mut rows: BTreeMap<String, Decision>,
 ) -> Result<BTreeMap<String, Decision>> {
-    let synchronized = album_metadata(group, app, job, options, &mut rows).await?;
+    let synchronized = album_metadata(group, paths, app, job, options, &mut rows).await?;
     for members in group.buckets.values().filter(|members| members.len() > 1) {
         queue::check_cancelled()?;
         let branch = group.inputs[&members[0]]
@@ -443,6 +444,10 @@ pub(super) async fn inspect_selections(
                     },
                     stamps,
                     content,
+                    lookup_failures: synchronized
+                        .get(name)
+                        .map(|album| album.lookup_failures.clone())
+                        .unwrap_or_default(),
                 };
                 rows.insert(name.clone(), Decision::Selection(Box::new(cohort)));
             }
@@ -474,22 +479,26 @@ pub(super) async fn inspect_selections(
             let Some(input) = group.inputs.get(&name) else {
                 continue;
             };
-            let Some(plan) = content::Plan::prepare(output, &input.member, None, Some(&metadata))?
-            else {
+            let plan = content::Plan::prepare(output, &input.member, None, Some(&metadata))?;
+            if plan.is_none() && metadata.lookup_failures.is_empty() {
                 continue;
-            };
+            }
             let cohort = Cohort {
                 report: ArchiveSelectionReport {
                     winner: name.clone(),
                     quality: None,
                     candidates: vec![],
                     fingerprint_unavailable: false,
-                    contributions: plan.contributions().clone(),
+                    contributions: plan
+                        .as_ref()
+                        .map(|plan| plan.contributions().clone())
+                        .unwrap_or_default(),
                     rejected: vec![],
                     unapplied: vec![],
                 },
                 stamps: BTreeMap::from([(name.clone(), Stamp::new(input))]),
-                content: Some(plan),
+                content: plan,
+                lookup_failures: metadata.lookup_failures.clone(),
             };
             rows.insert(name, Decision::Selection(Box::new(cohort)));
         }
@@ -499,6 +508,7 @@ pub(super) async fn inspect_selections(
 
 async fn album_metadata(
     group: &Group,
+    paths: &[String],
     app: &Application,
     job: &Job,
     options: &MusicArchiveOptions,
@@ -543,11 +553,22 @@ async fn album_metadata(
         {
             content::Prepared::Ready(metadata) => metadata,
             content::Prepared::Unavailable(path, issue) => {
-                let root = edition
-                    .members
-                    .iter()
-                    .find(|(_, input)| input.member.path == path)
-                    .map_or(path.as_str(), |(name, _)| name);
+                let root = if let Some(path) = &path {
+                    edition
+                        .members
+                        .iter()
+                        .find(|(_, input)| input.member.path == *path)
+                        .map_or(path.as_str(), |(name, _)| name)
+                } else {
+                    let Some((name, _)) = edition
+                        .members
+                        .iter()
+                        .find(|(name, _)| paths.binary_search(name).is_ok())
+                    else {
+                        continue;
+                    };
+                    name
+                };
                 for (name, _) in &edition.members {
                     let issue = if name == root {
                         issue.clone()

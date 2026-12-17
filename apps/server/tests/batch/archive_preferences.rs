@@ -21,6 +21,35 @@ async fn configuration(app: &Router, scope: Value) -> Result<Value> {
 }
 
 #[tokio::test]
+async fn large_job_selections_reach_inventory_validation() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let providers = Providers::with_endpoints(
+        "http://127.0.0.1:1",
+        "http://127.0.0.1:1",
+        "http://127.0.0.1:1",
+    )?;
+    let app = router(
+        Application::start(
+            root.clone(),
+            Store::connect("sqlite::memory:").await?,
+            providers,
+        ),
+        root,
+    );
+    let ids: Vec<_> = (1..=100_000)
+        .map(|number| uuid::Uuid::from_u128(number).to_string())
+        .collect();
+    let body = json!({"kind":"tag", "selection":{"mode":"files", "ids":ids}});
+    for path in ["/api/jobs/preferences", "/api/jobs"] {
+        let (status, error) = request(&app, "POST", path, body.clone()).await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{path}: {error}");
+        assert_eq!(error["code"], "selection_changed");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn archive_configuration_follows_accepted_manual_submissions() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?.join("music");

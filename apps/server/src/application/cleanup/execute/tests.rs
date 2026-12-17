@@ -361,6 +361,8 @@ async fn resumed_album_rechecks_outer_protection_before_authorized_unlink() -> R
     let result = results.items[0].result.as_ref().context("replayed group")?;
     assert_eq!(result.outcome, CleanupOutcome::Invalidated);
     assert_eq!(result.reason, Some(CleanupReason::Protected));
+    let status = app.public_job_snapshot(&job.id).await?.unwrap().run_status;
+    assert_eq!(status.reminders.related_incomplete, 0);
     assert_eq!(result.freed_bytes, Some(0));
     assert_eq!(disk::read(app.root.join(path))?, bytes);
     assert_eq!(disk::read_dir(app.root.join(album))?.count(), 1);
@@ -480,8 +482,14 @@ async fn sidecars_require_verified_owner_removal_and_a_fresh_ownership_check() -
     );
     assert_eq!(
         items.items[1].result.as_ref().unwrap().reason,
-        Some(CleanupReason::Protected)
+        Some(CleanupReason::DependencyBlocked)
     );
+    assert_eq!(
+        items.items[1].result.as_ref().unwrap().detail.as_deref(),
+        Some("No verified cleanup result for Track.flac")
+    );
+    let status = app.public_job_snapshot(&job.id).await?.unwrap().run_status;
+    assert_eq!(status.reminders.related_incomplete, 1);
     assert!(
         app.root.join(audio).exists()
             && app.root.join(lyric).exists()
@@ -507,7 +515,7 @@ async fn sidecars_require_verified_owner_removal_and_a_fresh_ownership_check() -
     );
     assert_eq!(
         items.items[1].result.as_ref().unwrap().reason,
-        Some(CleanupReason::Protected)
+        Some(CleanupReason::DependencyBlocked)
     );
     assert!(app.root.join(lyric).exists() && app.root.join(added).exists());
 
@@ -553,6 +561,8 @@ async fn sidecars_require_verified_owner_removal_and_a_fresh_ownership_check() -
         items.items[1].result.as_ref().unwrap().reason,
         Some(CleanupReason::Associated)
     );
+    let status = app.public_job_snapshot(&job.id).await?.unwrap().run_status;
+    assert_eq!(status.reminders.related_incomplete, 0);
     assert!(app.root.join(lyric).exists());
     Ok(())
 }

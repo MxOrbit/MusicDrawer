@@ -91,7 +91,7 @@ async fn verified_musicbrainz_id_can_supply_a_release_date_without_a_track_table
             assert_eq!(actual.album_id, RELEASE);
             assert_eq!(actual.confidence, Confidence::Strict);
             assert_eq!(actual.matched_tracks, [0]);
-            assert!(actual.table.is_none());
+            assert!(actual.table().is_none());
         }
     }
 }
@@ -328,7 +328,7 @@ async fn normalized_strict_title_artists_date_and_positions_discriminate_edition
     assert_eq!(matched.artist.as_deref(), Some("Band & Guest"));
     assert_eq!(matched.date.as_deref(), Some("2004-02-29"));
     assert_eq!(matched.matched_tracks, [0, 1]);
-    assert!(matched.table.is_some());
+    assert!(matched.table().is_some());
 }
 
 #[tokio::test]
@@ -371,7 +371,7 @@ async fn relaxed_requires_a_clear_winner_and_confirms_only_matching_tracks() {
         assert_eq!(matched.album_id, RELEASE);
         assert_eq!(matched.confidence, Confidence::Relaxed);
         assert_eq!(matched.matched_tracks, [0, 2]);
-        assert!(matched.table.is_some());
+        assert!(matched.table().is_some());
     }
     let fixture = editions(
         [
@@ -466,7 +466,7 @@ async fn old_relaxed_evidence_can_be_reused_or_independently_upgraded() {
         let matched = matched.unwrap().unwrap();
         assert_eq!(matched.confidence, actual);
         assert_eq!(matched.matched_tracks, [0]);
-        assert!(matched.table.is_some());
+        assert!(matched.table().is_some());
         assert_eq!(usage.associations, 1);
         assert_eq!(usage.network_requests, 1);
     }
@@ -748,7 +748,7 @@ async fn native_musicbrainz_subset_reuses_id_with_or_without_a_saved_strict_link
         assert_eq!(matched.date.as_deref(), Some("2004"));
         assert_eq!(matched.matched_tracks, [0]);
         assert_eq!(
-            matched.table,
+            matched.table(),
             crate::domain::matching::TrackTable::from_rows(
                 [
                     (

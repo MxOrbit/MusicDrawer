@@ -373,7 +373,17 @@ impl Application {
         .await?
     }
 
-    pub(super) async fn place_outputs(
+    pub(super) fn place_outputs(
+        &self,
+        job: &Job,
+        original: String,
+        input: NamingMember,
+        placement: Placement,
+    ) -> impl Future<Output = Result<()>> {
+        Box::pin(self.publish_outputs(job, original, input, placement))
+    }
+
+    async fn publish_outputs(
         &self,
         job: &Job,
         original: String,
@@ -541,10 +551,7 @@ impl Application {
             .await?;
         self.telemetry
             .track(&job.id, &original)
-            .stage(
-                Stage::Write,
-                Box::pin(self.apply_physical(job, original, operation)),
-            )
+            .stage(Stage::Write, self.apply_physical(job, original, operation))
             .await
     }
 }

@@ -52,6 +52,8 @@ pub struct Fixture {
     _temp: tempfile::TempDir,
     pub root: PathBuf,
     app: Router,
+    #[allow(dead_code)]
+    application: Application,
 }
 
 impl Fixture {
@@ -62,8 +64,29 @@ impl Fixture {
         for directory in ["Inbox", "Library"] {
             fs::create_dir_all(root.join(directory))?;
         }
-        let url = format!("sqlite://{}", parent.join("jobs.sqlite").display());
-        let store = Store::connect(&url).await?;
+        let (application, app) = Self::open(&root, fixture).await?;
+        Ok(Self {
+            _temp: temp,
+            root,
+            app,
+            application,
+        })
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn database_url(&self) -> String {
+        format!(
+            "sqlite://{}",
+            self.root.with_file_name("jobs.sqlite").display()
+        )
+    }
+
+    async fn open(root: &Path, fixture: &CatalogServer) -> Result<(Application, Router)> {
+        let store = Store::connect(&format!(
+            "sqlite://{}",
+            root.with_file_name("jobs.sqlite").display()
+        ))
+        .await?;
         let base = &fixture.base;
         let providers = Providers::with_endpoints(base, base, base)?
             .with_netease(base)?
@@ -72,15 +95,16 @@ impl Fixture {
             .with_kugou(base)?
             .with_kuwo(base)?
             .with_cache_ttl_days(30);
-        let app = router(
-            Application::start(root.clone(), store, providers),
-            parent.join("web"),
-        );
-        Ok(Self {
-            _temp: temp,
-            root,
-            app,
-        })
+        let application = Application::start(root.to_owned(), store, providers);
+        let app = router(application.clone(), root.with_file_name("web"));
+        Ok((application, app))
+    }
+
+    #[allow(dead_code)]
+    pub(super) async fn restart(&mut self, provider: &CatalogServer) -> Result<()> {
+        timeout(Duration::from_secs(5), self.application.shutdown()).await?;
+        (self.application, self.app) = Self::open(&self.root, provider).await?;
+        Ok(())
     }
 
     pub(super) async fn request<T: DeserializeOwned>(

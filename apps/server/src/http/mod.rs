@@ -34,7 +34,7 @@ use crate::{
 use axum::{
     Json, Router,
     extract::{
-        Path, Query, State,
+        DefaultBodyLimit, Path, Query, State,
         rejection::{JsonRejection, QueryRejection},
     },
     http::{StatusCode, header},
@@ -55,6 +55,11 @@ use tower_http::{
 use utoipa::{IntoParams, OpenApi, ToSchema};
 
 use crate::domain::jobs::{CancelJob, CancelPreview, CancelScope, JobAttempt, WorkflowSummary};
+
+// The console sends the complete selection as UUIDs. A 100,000-file list
+// exceeds Axum's default JSON limit, even before the task options are added.
+const SELECTION_BODY_BYTES: usize = 8 * 1024 * 1024;
+const SELECTION_BODY_LIMIT: DefaultBodyLimit = DefaultBodyLimit::max(SELECTION_BODY_BYTES);
 
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -94,11 +99,35 @@ enum JobSelection {
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 struct JobPreferenceScope {
-    kind: JobKind,
+    kind: JobPreferenceKind,
     #[serde(default)]
     #[schema(required = false)]
     directory: String,
     selection: Option<JobSelection>,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum JobPreferenceKind {
+    Scan,
+    CleanupScan,
+    FindDuplicates,
+    Tag,
+    Refine,
+    ArchiveMusic,
+}
+
+impl From<JobPreferenceKind> for JobKind {
+    fn from(kind: JobPreferenceKind) -> Self {
+        match kind {
+            JobPreferenceKind::Scan => Self::Scan,
+            JobPreferenceKind::CleanupScan => Self::CleanupScan,
+            JobPreferenceKind::FindDuplicates => Self::FindDuplicates,
+            JobPreferenceKind::Tag => Self::Tag,
+            JobPreferenceKind::Refine => Self::Refine,
+            JobPreferenceKind::ArchiveMusic => Self::ArchiveMusic,
+        }
+    }
 }
 
 #[derive(Serialize, ToSchema)]
@@ -193,13 +222,13 @@ async fn job_preferences(
     input: Result<Json<JobPreferenceScope>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
     let Json(mut scope) = input.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_job"))?;
-    if matches!(scope.kind, JobKind::Workflow | JobKind::LibraryDelete)
-        || scope.selection.is_some()
-            && !supports_file_selection(scope.kind)
-            && !matches!(
-                (&scope.selection, scope.kind),
-                (Some(JobSelection::Files { .. }), JobKind::Refine)
-            )
+    let kind = JobKind::from(scope.kind);
+    if scope.selection.is_some()
+        && !supports_file_selection(kind)
+        && !matches!(
+            (&scope.selection, kind),
+            (Some(JobSelection::Files { .. }), JobKind::Refine)
+        )
     {
         return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_job"));
     }
@@ -212,8 +241,7 @@ async fn job_preferences(
         .map_err(preference_scope_error)?;
     let directory = match scope.selection {
         Some(selection) => {
-            let (ids, _) =
-                resolve_selection(&app, scope.kind, &mut scope.directory, selection).await?;
+            let (ids, _) = resolve_selection(&app, kind, &mut scope.directory, selection).await?;
             app.selected_configuration_directory(root, &scope.directory, &ids)
                 .await
                 .map_err(preference_scope_error)?
@@ -225,7 +253,7 @@ async fn job_preferences(
     };
     let config = app
         .store
-        .manual_job_config(root, scope.kind, &directory)
+        .manual_job_config(root, kind, &directory)
         .await
         .map_err(internal)?;
     Ok((
@@ -819,6 +847,7 @@ async fn resume(
     ),
     components(schemas(
         CreateJob,
+        JobPreferenceKind,
         JobPreferenceScope,
         JobPreferenceResponse,
         ManualJobConfig,
@@ -876,15 +905,27 @@ pub fn router(app: Application, assets: PathBuf) -> Router {
         .route("/jobs/{id}/cancel", axum::routing::post(cancel))
         .route("/jobs/{id}/resume", axum::routing::post(resume))
         .route("/directories", get(directories))
-        .route("/jobs/preferences", axum::routing::post(job_preferences))
+        .route(
+            "/jobs/preferences",
+            axum::routing::post(job_preferences).layer(SELECTION_BODY_LIMIT),
+        )
         .route("/queue", get(queue))
         .route("/queue/{id}/cancel", axum::routing::post(cancel_deletion))
-        .route("/jobs", get(jobs).post(create_job))
+        .route(
+            "/jobs",
+            get(jobs).post(create_job).layer(SELECTION_BODY_LIMIT),
+        )
         .route("/jobs/{id}", get(job))
         .route("/jobs/{id}/items", get(items))
         .route("/jobs/{id}/items/{row_id}/details", get(job_item_details))
-        .route("/jobs/{id}/records", axum::routing::post(job_records))
-        .route("/jobs/{id}/selection", axum::routing::post(select_items))
+        .route(
+            "/jobs/{id}/records",
+            axum::routing::post(job_records).layer(SELECTION_BODY_LIMIT),
+        )
+        .route(
+            "/jobs/{id}/selection",
+            axum::routing::post(select_items).layer(SELECTION_BODY_LIMIT),
+        )
         .route("/jobs/{id}/outcomes", get(job_outcomes))
         .route("/jobs/{id}/reason-counts", get(reason_counts))
         .route("/jobs/{id}/events", get(events))

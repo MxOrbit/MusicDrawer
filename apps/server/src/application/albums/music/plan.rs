@@ -7,7 +7,7 @@ use tokio::task::spawn_blocking;
 use super::super::{GroupSource, PublishedPrimary};
 use super::{
     Application, Assignment, Edition, Input, Job, MusicNaming, MusicRun, NamingMember, Report,
-    directory, queue, wait,
+    directory, failures::Issue, queue, wait,
 };
 use crate::{
     application::albums::{AlbumDestination, outputs::OutputPath},
@@ -123,6 +123,7 @@ impl NamingInput {
         app: &Application,
         job: &Job,
         binding: &NamingBinding,
+        exhausted: bool,
     ) -> Result<bool> {
         let Some((target, status, intent)) = app
             .store
@@ -131,7 +132,8 @@ impl NamingInput {
         else {
             return Ok(false);
         };
-        if intent || !matches!(status.as_str(), "updated" | "unchanged") {
+        let retained = exhausted && status == "failed" && target == self.path;
+        if intent || !(retained || matches!(status.as_str(), "updated" | "unchanged")) {
             return Ok(false);
         }
         let key = path_key(&self.original);
@@ -140,7 +142,7 @@ impl NamingInput {
             .archive_checkpoint(&job.id, NAMING_PUBLICATIONS, &key)
             .await?;
         let root = app.root.clone();
-        if let Some(saved) = saved {
+        if let Some(saved) = saved.filter(|_| !retained) {
             let published: NamingPublication = serde_json::from_str(&saved.payload)?;
             if &published.binding != binding
                 || published.target != target
@@ -163,7 +165,8 @@ impl NamingInput {
                     && current.companions == receipt.companions
             }));
         }
-        // Copy and link leave the naming input at the result's source path.
+        // Non-moving results and explicitly retained failures keep their
+        // original evidence only while the input still matches the binding.
         if target != self.path {
             return Ok(false);
         }
@@ -225,12 +228,20 @@ async fn reopen_naming(
     {
         return Ok(None);
     }
+    let exhausted = saved
+        .naming
+        .sources
+        .iter()
+        .any(|source| source.reason.as_deref() == Some("retry_exhausted"));
     for member in saved
         .members
         .iter()
         .filter(|member| !active.contains_key(member.original.as_str()))
     {
-        if !member.publication_is_current(app, job, &binding).await? {
+        if !member
+            .publication_is_current(app, job, &binding, exhausted)
+            .await?
+        {
             return Ok(None);
         }
     }
@@ -241,6 +252,7 @@ async fn reopen_naming(
 pub(super) enum Error {
     Template(ArchiveReleaseTrackError),
     Ambiguous,
+    LookupExhausted(Issue),
     Runtime(anyhow::Error),
 }
 
@@ -424,7 +436,19 @@ impl MusicRun {
         .await
     }
 
-    pub(super) async fn plan(
+    pub(super) fn plan(
+        &self,
+        app: &Application,
+        job: &Job,
+        original: &str,
+        input: &Input,
+        assignment: Option<Assignment>,
+        report: &mut Report,
+    ) -> impl Future<Output = Result<Plan, Error>> {
+        Box::pin(self.build_plan(app, job, original, input, assignment, report))
+    }
+
+    async fn build_plan(
         &self,
         app: &Application,
         job: &Job,
@@ -514,6 +538,13 @@ impl MusicRun {
             return Err(wait().into());
         }
         let naming = Box::pin(self.name(app, job, &edition, rule)).await?;
+        let missing = naming.name_fields_exhausted(rule);
+        if !missing.is_empty() {
+            return Err(Error::LookupExhausted(Issue::lookup_exhausted(
+                &missing,
+                naming.sources,
+            )));
+        }
         report.sources = naming.sources;
         let rendered = naming
             .release
@@ -581,6 +612,13 @@ impl MusicRun {
                     rule,
                 ))
                 .await?;
+                let missing = info.name_fields_exhausted(rule);
+                if !missing.is_empty() {
+                    return Err(Error::LookupExhausted(Issue::lookup_exhausted(
+                        &missing,
+                        info.sources,
+                    )));
+                }
                 report.sources.extend(info.sources);
                 let rendered = info
                     .release

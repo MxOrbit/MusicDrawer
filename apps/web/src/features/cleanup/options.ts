@@ -17,7 +17,7 @@ export const CLEANUP_STATUSES = [
 
 export const CLEANUP_REASONS = [
   'grace_period', 'missing', 'changed', 'associated', 'link_restored', 'link_unverifiable', 'link_parent_missing',
-  'new_contents', 'protected', 'busy', 'io', 'interrupted',
+  'new_contents', 'protected', 'dependency_blocked', 'busy', 'io', 'interrupted',
 ] as const satisfies readonly CleanupReason[];
 
 export function cleanupCategories(saved?: readonly CleanupCategory[] | null): CleanupCategory[] {

@@ -8,7 +8,7 @@ use tokio::{sync::mpsc, time::sleep};
 
 use crate::{
     application::{
-        queue::interruptible,
+        queue::{interruptible, wait_for_task_slot},
         telemetry::{StageActivity, Telemetry, now_ms},
     },
     domain::jobs::JobPhase,
@@ -107,8 +107,11 @@ impl<'a, T> ReadSchedule<'a, T> {
                 .pending
                 .first_key_value()
                 .map(|((at, _), _)| Duration::from_millis(at.saturating_sub(now).max(0) as u64));
-            let paused = !self.input_open && delay.is_some_and(|delay| !delay.is_zero());
-            let _pause = paused.then(|| self.telemetry.pause_progress(self.job_id));
+            if let Some(delay) = delay.filter(|delay| !self.input_open && !delay.is_zero()) {
+                let _pause = self.telemetry.pause_progress(self.job_id);
+                wait_for_task_slot(sleep(delay)).await?;
+                continue;
+            }
             tokio::select! {
                 entry = interruptible(incoming.recv()), if self.input_open => {
                     match entry? {

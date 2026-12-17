@@ -1,6 +1,8 @@
 #[allow(dead_code)]
 #[path = "archive_concurrency/fixture.rs"]
 mod fixture;
+#[path = "music_archive_online/retries.rs"]
+mod retries;
 #[path = "music_archive_online/sidecars.rs"]
 mod sidecars;
 
@@ -576,7 +578,7 @@ async fn incomplete_disc_evidence_and_failed_refresh_preserve_verified_naming() 
         if request_path(&uri) == mb_path(EDITION) && attempt == 1 {
             return edition(EDITION, false);
         }
-        StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        StatusCode::BAD_REQUEST.into_response()
     })
     .await?;
     let fixture = Fixture::new(&server).await?;

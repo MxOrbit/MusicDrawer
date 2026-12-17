@@ -1,7 +1,10 @@
 mod flight;
 
-use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{
+    fmt,
+    sync::{Arc, Mutex, Once},
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::future::BoxFuture;
@@ -43,6 +46,25 @@ impl std::fmt::Display for ProviderRequestError {
 }
 
 impl std::error::Error for ProviderRequestError {}
+
+pub(crate) struct ProviderCooldown {
+    pub at: i64,
+    pub wait: RateWait,
+}
+
+impl fmt::Debug for ProviderCooldown {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_tuple("ProviderCooldown").field(&self.at).finish()
+    }
+}
+
+impl fmt::Display for ProviderCooldown {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(out, "Provider cooldown until {}", self.at)
+    }
+}
+
+impl std::error::Error for ProviderCooldown {}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Service<'a> {
@@ -115,14 +137,14 @@ impl Gate {
         interval: Duration,
         admission: &mut HttpAdmission,
         file_retries: bool,
-    ) -> Result<bool> {
+    ) -> Result<Option<Deadline>> {
         loop {
             let changed = self.changed.notified();
             let next = {
                 let mut state = self.state.lock().unwrap();
                 let now = Instant::now();
-                if state.cooldown.is_some_and(|deadline| deadline.is_live(now)) {
-                    return Ok(false);
+                if let Some(deadline) = state.cooldown.filter(|deadline| deadline.is_live(now)) {
+                    return Ok(Some(deadline));
                 }
                 let next = if file_retries {
                     state.next_request
@@ -133,7 +155,7 @@ impl Gate {
                     // Pace admission from the request's start. The response can
                     // overlap independent requests admitted at later slots.
                     state.next_request = now + interval;
-                    return Ok(true);
+                    return Ok(None);
                 }
                 next
             };
@@ -392,7 +414,7 @@ impl Http {
         let (flight, joined_503_retry) = self.flights.join(&url, limit, service, form);
         let joined = flight.retries();
         // A caller joining the short retry shares its response and admission.
-        let file_retries = cache::file_retries() && !joined_503_retry;
+        let file_retries = cache::file_retries(joined_503_retry);
         loop {
             let mut driver = flight
                 .lock(admission, file_retries && service == Service::MusicBrainz)
@@ -404,11 +426,19 @@ impl Http {
             if driver.pending.is_none() {
                 let client = self.client(&driver.url, service).await?;
                 let mut waiting = RateWait::start(provider);
-                if !gate
+                if let Some(deadline) = gate
                     .admit(service.interval(), admission, file_retries)
                     .await?
                 {
                     drop(driver);
+                    if cache::defer_cooldown() {
+                        waiting.show(deadline);
+                        return Err(ProviderCooldown {
+                            at: deadline.unix_ms,
+                            wait: waiting,
+                        }
+                        .into());
+                    }
                     let outcome = admission
                         .wait(gate.wait_for_cooldown(short, &mut waiting))
                         .await;

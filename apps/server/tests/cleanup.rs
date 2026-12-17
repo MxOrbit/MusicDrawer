@@ -2935,6 +2935,22 @@ async fn cleanup_force_invalid_symlinks_only_expands_missing_parent_targets() ->
 }
 
 #[tokio::test]
+async fn folders_kept_by_the_cleanup_grace_period_are_not_counted_as_blocked() -> Result<()> {
+    let f = Fixture::new().await?;
+    let path = "Inbox/A/Nested/.DS_Store";
+    f.write(path, b"recent clutter")?;
+    let job = submit_clutter_cleanup(&f).await?;
+    let job = f.finish(&job.id).await?;
+    assert_eq!(job.run_status.reminders.related_incomplete, 0);
+    let page = f.page(&job.id, "").await?;
+    let automatic = page.summary.automatic.context("automatic cleanup")?;
+    assert_eq!(automatic.total, 3);
+    assert_eq!(automatic.deferred, 3);
+    assert!(f.root.join(path).exists());
+    Ok(())
+}
+
+#[tokio::test]
 async fn cleanup_grace_defers_recent_automatic_candidates_but_allows_manual_override() -> Result<()>
 {
     let f = Fixture::new().await?;

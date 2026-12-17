@@ -351,7 +351,8 @@ fn provider_reply(request: &Request, responses: &mut Responses) -> (Call, Respon
             call,
             match detail {
                 Some(body) => Json(body.clone()).into_response(),
-                None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                // An unavailable edition is a permanent access failure here.
+                None => StatusCode::FORBIDDEN.into_response(),
             },
         );
     }

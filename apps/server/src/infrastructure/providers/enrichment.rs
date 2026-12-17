@@ -1,9 +1,13 @@
-use crate::domain::{
-    matching::{Candidate, Contributions},
-    refinement::{Catalog, EditableTags},
-    stats::Provider,
-    tagging::{TagField, TagValues, lyrics_have_body},
+use crate::{
+    application::telemetry::HttpBranch,
+    domain::{
+        matching::{Candidate, Contributions},
+        refinement::{Catalog, EditableTags},
+        stats::Provider,
+        tagging::{TagField, TagValues, lyrics_have_body},
+    },
 };
+use futures_util::future::BoxFuture;
 use uuid::Uuid;
 
 use super::{Providers, TagLookup, cache};
@@ -49,7 +53,19 @@ impl Providers {
         Ok(lookup)
     }
 
-    pub(super) async fn enrich(
+    // The parallel asset futures belong to the enrichment phase, separate
+    // from the serial recording lookup that decides whether to enter it.
+    pub(super) fn enrich<'a>(
+        &'a self,
+        lookup: &'a mut TagLookup,
+        selected: Option<&'a EditableTags>,
+        fields: &'a [TagField],
+        duration_ms: Option<u64>,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(self.enrich_assets(lookup, selected, fields, duration_ms))
+    }
+
+    async fn enrich_assets(
         &self,
         lookup: &mut TagLookup,
         selected: Option<&EditableTags>,
@@ -95,8 +111,11 @@ impl Providers {
             source,
             Catalog::Musicbrainz | Catalog::Discogs | Catalog::Qqmusic
         );
+        let artwork_branch = HttpBranch::start();
+        let lyrics_branch = HttpBranch::start();
         let (artwork, lyrics) = tokio::join!(
             async {
+                let _branch = artwork_branch;
                 if !fields.contains(&TagField::Artwork) || source == Catalog::Discogs {
                     return Ok(None);
                 }
@@ -110,6 +129,7 @@ impl Providers {
                 .await
             },
             async {
+                let _branch = lyrics_branch;
                 if !fields.contains(&TagField::Lyrics) {
                     return Ok(None);
                 }
@@ -126,7 +146,7 @@ impl Providers {
                 };
                 let query = self.catalog_lyrics(source, id, track, song_id);
                 cache::lyrics(catalog_provider, song_key.as_deref(), query).await
-            }
+            },
         );
         let cover_provider = if source == Catalog::Musicbrainz {
             "Cover Art Archive"

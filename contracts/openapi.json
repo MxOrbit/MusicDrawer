@@ -5608,6 +5608,7 @@
           "link_parent_missing",
           "new_contents",
           "protected",
+          "dependency_blocked",
           "busy",
           "io",
           "interrupted"
@@ -7152,6 +7153,17 @@
           "cancelling"
         ]
       },
+      "JobPreferenceKind": {
+        "type": "string",
+        "enum": [
+          "scan",
+          "cleanup_scan",
+          "find_duplicates",
+          "tag",
+          "refine",
+          "archive_music"
+        ]
+      },
       "JobPreferenceResponse": {
         "type": "object",
         "required": [
@@ -7180,7 +7192,7 @@
             "type": "string"
           },
           "kind": {
-            "$ref": "#/components/schemas/JobKind"
+            "$ref": "#/components/schemas/JobPreferenceKind"
           },
           "selection": {
             "oneOf": [

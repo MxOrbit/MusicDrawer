@@ -21,7 +21,7 @@ use musicdrawer::domain::jobs::RunResult;
 use musicdrawer::{
     domain::{
         inventory::FileRecord,
-        jobs::{Job, JobKind, JobStatus},
+        jobs::{Job, JobKind, JobPhase, JobStatus, RunState, StageState},
     },
     infrastructure::{
         filesystem::{identity, links},
@@ -50,6 +50,58 @@ fn confirmation(scope: &Value, preview: &Value) -> Value {
 async fn confirm(app: &Console, body: &Value) -> Result<Job> {
     app.post("/api/library/deletions", body.clone(), StatusCode::ACCEPTED)
         .await
+}
+
+#[tokio::test]
+async fn a_large_library_delete_confirmation_reaches_scope_validation() -> Result<()> {
+    let library = Library::new()?;
+    let app = library.start().await?;
+    let ids: Vec<_> = (1..=100_000)
+        .map(|number| uuid::Uuid::from_u128(number).to_string())
+        .collect();
+    let scope = json!({"kind": "tracks", "ids": ids});
+    let response: Value = app
+        .post(
+            "/api/library/deletions",
+            json!({
+                "scope": scope,
+                "confirmation_id": "00000000-0000-0000-0000-000000000001",
+                "fingerprint": "0".repeat(64)
+            }),
+            StatusCode::CONFLICT,
+        )
+        .await?;
+    assert_eq!(response["code"], "library_delete_changed");
+    let queue: Vec<Value> = app.get("/api/queue").await?;
+    assert!(queue.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn library_delete_can_confirm_a_preview_at_the_selection_body_limit() -> Result<()> {
+    let library = Library::new()?;
+    let app = library.start().await?;
+    let target = library.wav("Music/Target.wav", Some("Target"))?;
+    let retained = library.wav("Music/Retained.wav", Some("Retained"))?;
+    let retained_bytes = fs::read(&retained)?;
+    app.scan("Music").await?;
+
+    let id = app.file("Music/Target.wav").await?.id;
+    let scope = json!({"kind": "tracks", "ids": vec![id; 215_091]});
+    let preview_bytes = serde_json::to_vec(&scope)?.len();
+    assert!((8 * 1024 * 1024 - 128..=8 * 1024 * 1024).contains(&preview_bytes));
+    let reviewed = preview(&app, &scope).await?;
+    assert_eq!(
+        paths(&reviewed["items"]),
+        BTreeSet::from(["Music/Target.wav"])
+    );
+    let body = confirmation(&scope, &reviewed);
+    assert!(serde_json::to_vec(&body)?.len() > 8 * 1024 * 1024);
+    let job = confirm(&app, &body).await?;
+    app.finished(&job, JobStatus::Completed).await?;
+    assert!(!target.exists());
+    assert_eq!(fs::read(retained)?, retained_bytes);
+    Ok(())
 }
 
 fn paths(list: &Value) -> BTreeSet<&str> {
@@ -567,6 +619,25 @@ async fn track_deletion_waits_to_delete_lyrics_until_its_audio_is_removed() -> R
         },
     )
     .await?;
+    let waiting = app.job(&job.id).await?;
+    assert_eq!(waiting.run_status.state, RunState::Waiting);
+    let phase = waiting
+        .stages
+        .iter()
+        .find(|stage| stage.phase == JobPhase::Executing)
+        .context("the waiting deletion has an execution stage")?;
+    assert_eq!(phase.state, StageState::Waiting);
+    assert_eq!((phase.completed, phase.total), (Some(0), Some(2)));
+    let queue: Vec<Value> = app.get("/api/queue").await?;
+    let node = queue
+        .iter()
+        .find(|node| node["id"] == job.id)
+        .context("the waiting deletion is still queued")?;
+    assert!(node["stages"].as_array().is_some_and(|stages| {
+        stages
+            .iter()
+            .any(|stage| stage["phase"] == "executing" && stage["state"] == "waiting")
+    }));
     let route = format!("/api/library/deletions/{}/items", job.id);
     let parked: Value = app.get(&route).await?;
     assert!(
@@ -631,7 +702,8 @@ async fn album_queue_rechecks_new_contents_before_deleting_a_confirmed_directory
     .await?;
     fs::write(root.join(added), b"the user added this file")?;
     rustix::fs::flock(&guard, rustix::fs::FlockOperation::Unlock)?;
-    app.finished(&job, JobStatus::Failed).await?;
+    let finished = app.finished(&job, JobStatus::Failed).await?;
+    assert!(finished.run_status.reminders.related_incomplete > 0);
     let items: Value = app
         .get(&format!("/api/library/deletions/{}/items", job.id))
         .await?;
@@ -650,7 +722,7 @@ async fn album_queue_rechecks_new_contents_before_deleting_a_confirmed_directory
         .iter()
         .find(|item| item["path"] == sheet)
         .context("external CUE result")?;
-    assert_eq!(sheet_result["result"]["reason"], "protected");
+    assert_eq!(sheet_result["result"]["reason"], "dependency_blocked");
     for path in [first, second, "Album/Booklet.pdf", added, sheet] {
         assert!(root.join(path).is_file(), "the changed scope lost {path}");
     }

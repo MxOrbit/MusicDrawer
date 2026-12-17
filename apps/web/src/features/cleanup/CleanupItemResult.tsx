@@ -7,6 +7,9 @@ import classes from './Cleanup.module.css';
 export function CleanupItemResult({ result, path, libraryDeletion = false }: { result: CleanupResult; path: string; libraryDeletion?: boolean }) {
   const { t } = useTranslation();
   const format = useFormatters();
+  const reason = result.reason === 'dependency_blocked' ? 'outcome.blocked'
+    : libraryDeletion && result.reason === 'changed' ? 'libraryDeletion.itemChanged'
+      : result.reason && `cleanup.resultReason.${result.reason}`;
   return (
     <div className={classes.itemResult}>
       <div className={classes.metadata}>
@@ -16,7 +19,7 @@ export function CleanupItemResult({ result, path, libraryDeletion = false }: { r
         </Text>
         {result.freed_bytes == null ? null : <Text size="xs">{t('cleanup.freed', { size: format.fileSize(result.freed_bytes) })}</Text>}
       </div>
-      {result.reason ? <Text size="xs">{t(libraryDeletion && result.reason === 'changed' ? 'libraryDeletion.itemChanged' : `cleanup.resultReason.${result.reason}`)}</Text> : null}
+      {reason ? <Text size="xs">{t(reason)}</Text> : null}
       {result.detail && result.detail !== path ? <Text size="xs" c="dimmed"><bdi>{result.detail}</bdi></Text> : null}
     </div>
   );

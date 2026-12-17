@@ -169,6 +169,7 @@ pub enum CleanupReason {
     LinkParentMissing,
     NewContents,
     Protected,
+    DependencyBlocked,
     Busy,
     Io,
     Interrupted,

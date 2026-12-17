@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::domain::{
@@ -31,7 +32,7 @@ pub(crate) struct AlbumQuery<'a> {
     pub mode: MatchMode,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct AlbumMatch {
     pub album_id: String,
     pub title: String,
@@ -40,7 +41,28 @@ pub(crate) struct AlbumMatch {
     pub confidence: Confidence,
     pub multi_disc: bool,
     pub matched_tracks: Vec<usize>,
-    pub table: Option<TrackTable>,
+    tracks: Vec<AlbumTrack>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct AlbumTrack {
+    disc: Option<u32>,
+    track: Option<u32>,
+    title: Option<String>,
+    artist: Option<String>,
+}
+
+impl AlbumMatch {
+    pub(crate) fn table(&self) -> Option<TrackTable> {
+        TrackTable::from_rows(self.tracks.iter().map(|row| {
+            (
+                row.disc,
+                row.track,
+                row.title.as_deref(),
+                row.artist.clone(),
+            )
+        }))
+    }
 }
 
 type Verdict = Result<super::AlbumMatch, &'static str>;
@@ -213,7 +235,17 @@ impl Providers {
         Ok(choose_edition(evidence, &editions, query.mode))
     }
 
-    async fn album_edition(
+    fn album_edition(
+        &self,
+        source: Catalog,
+        id: &str,
+        evidence: Evidence<'_>,
+        mode: MatchMode,
+    ) -> impl Future<Output = Result<Edition>> {
+        Box::pin(self.resolve_album_edition(source, id, evidence, mode))
+    }
+
+    async fn resolve_album_edition(
         &self,
         source: Catalog,
         id: &str,
@@ -223,7 +255,7 @@ impl Providers {
         let detail = if source == Catalog::Musicbrainz {
             self.musicbrainz_date_detail(Uuid::parse_str(id)?).await?
         } else {
-            self.release_detail(source, id).await?
+            Box::pin(self.release_detail(source, id)).await?
         };
         let Some(detail) = detail else {
             return Ok(Edition::Uncertain);
@@ -704,16 +736,14 @@ fn album_match(
     matched_tracks: Vec<usize>,
 ) -> AlbumMatch {
     let release = &detail.release;
-    let table = TrackTable::from_tracks(&detail.tracks);
     let multi_disc = confidence != Confidence::Relaxed
-        && table.is_some()
         && detail
             .tracks
             .iter()
             .all(|row| row.disc > Some(0) && row.track > Some(0))
         && detail.tracks.iter().any(|row| row.disc == Some(1))
         && detail.tracks.iter().any(|row| row.disc > Some(1));
-    AlbumMatch {
+    let mut matched = AlbumMatch {
         album_id: release.id.clone(),
         title: release.title.clone(),
         artist: release.artist.as_deref().and_then(text).map(str::to_owned),
@@ -721,8 +751,22 @@ fn album_match(
         confidence,
         multi_disc,
         matched_tracks,
-        table,
-    }
+        tracks: detail
+            .tracks
+            .iter()
+            .map(|row| AlbumTrack {
+                disc: row.disc,
+                track: row.track,
+                title: row.title.clone(),
+                artist: row
+                    .artist
+                    .as_deref()
+                    .map(crate::domain::organization::normalized_artist),
+            })
+            .collect(),
+    };
+    matched.multi_disc = multi_disc && matched.table().is_some();
+    matched
 }
 
 #[cfg(test)]

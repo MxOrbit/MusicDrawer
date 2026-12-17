@@ -300,7 +300,9 @@ export function CleanupResults({ job }: { job: Job }) {
           data={[{ value: '', label: t('cleanup.allStatuses') }, ...CLEANUP_STATUSES.map((value) => ({ value, label: t(`cleanup.status.${value}`) }))]}
           onChange={(event) => changeFilters({ status: CLEANUP_STATUSES.find((value) => value === event.currentTarget.value) ?? null })} />
         <NativeSelect size="sm" label={t('cleanup.filterReason')} value={cleanup.reason ?? ''}
-          data={[{ value: '', label: t('cleanup.allReasons') }, ...CLEANUP_REASONS.map((value) => ({ value, label: t(`cleanup.resultReason.${value}`) }))]}
+          data={[{ value: '', label: t('cleanup.allReasons') }, ...CLEANUP_REASONS.map((value) => ({
+            value, label: t(value === 'dependency_blocked' ? 'outcome.blocked' : `cleanup.resultReason.${value}`),
+          }))]}
           onChange={(event) => changeFilters({ reason: CLEANUP_REASONS.find((value) => value === event.currentTarget.value) ?? null })} />
       </div>
 

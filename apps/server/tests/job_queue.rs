@@ -11,7 +11,10 @@ use fixture::{
     DATE, Fixture, NEW_TITLE, QueueNode, RETRY_AFTER, Search, TITLE, eventually, in_place_archive,
     in_place_archive_request, lock_audio, lock_directory, tag_request, tagging, tags,
 };
-use lofty::{config::WriteOptions, prelude::TagExt};
+use lofty::{
+    config::WriteOptions,
+    prelude::{Accessor, TagExt},
+};
 use musicdrawer::domain::jobs::{RunResult, RunState};
 use musicdrawer::domain::{
     jobs::{ItemStatus, Job, JobKind, JobStatus},
@@ -25,6 +28,79 @@ use source_plans::{inline_step, plan, run_path, source_config};
 const LOCKED: &str = "Inbox/stalled.wav";
 const SIBLING: &str = "Inbox/ready.wav";
 const OTHER: &str = "Elsewhere/independent.wav";
+
+#[tokio::test]
+async fn provider_cooldown_lends_the_slots_held_by_four_wire_requests() -> Result<()> {
+    let f = Fixture::new(Search::PauseThenCooldown(120)).await?;
+    f.wav(OTHER, TITLE, None, None)?;
+    f.wav(LOCKED, TITLE, None, None)?;
+    let before = f.bytes(LOCKED)?;
+    let lock = lock_audio(&f.root.join(LOCKED))?;
+    let archive = f
+        .submit(in_place_archive_request("Inbox", "{title}"))
+        .await?;
+    f.wait_reason(&archive, LOCKED, "file_busy").await?;
+    let mut tags_in_flight = Vec::new();
+    for number in 0..4 {
+        let directory = format!("Tag{number}");
+        let path = format!("{directory}/track.wav");
+        f.wav(&path, TITLE, None, None)?;
+        let mut unique = tags(TITLE, None, None);
+        unique.set_album(format!("Release {number}"));
+        unique.save_to_path(f.root.join(&path), WriteOptions::default())?;
+        tags_in_flight.push(
+            f.submit(tag_request(&directory, &["artwork", "lyrics"]))
+                .await?,
+        );
+    }
+
+    eventually("four active provider requests", || async {
+        Ok((f.catalog.requests() == 4).then_some(()))
+    })
+    .await?;
+    let scan = f
+        .submit(json!({"kind":"scan", "directory":"Elsewhere"}))
+        .await?;
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(250),
+            f.finished(&scan, JobStatus::Completed)
+        )
+        .await
+        .is_err()
+    );
+    f.wait_blockers(&scan, &[]).await?;
+
+    drop(lock);
+    f.cancel(&archive).await?;
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        f.finished(&archive, JobStatus::Cancelled),
+    )
+    .await??;
+    assert_eq!(f.bytes(LOCKED)?, before);
+    assert!(!f.root.join("Inbox/Song.wav").exists());
+    f.wait_blockers(&scan, &[]).await?;
+
+    for _ in &tags_in_flight {
+        f.catalog.release();
+    }
+    for tag in &tags_in_flight {
+        eventually("tag fully waiting on Retry-After", || async {
+            let waiting = f.status(tag).await?.run_status.state == RunState::Waiting;
+            Ok((waiting && !f.stats(tag).await?.provider_waiting.is_empty()).then_some(()))
+        })
+        .await?;
+    }
+    assert_eq!(f.finished(&scan, JobStatus::Completed).await?.updated, 1);
+    assert_eq!(f.catalog.requests(), 4);
+    for tag in &tags_in_flight {
+        f.cancel(tag).await?;
+        f.finished(tag, JobStatus::Cancelled).await?;
+        assert_eq!(f.store.job_attempts(&tag.id).await?.len(), 1);
+    }
+    Ok(())
+}
 
 #[tokio::test]
 async fn locked_file_yields_to_both_its_job_and_a_later_job_and_rechecks_local_tags() -> Result<()>

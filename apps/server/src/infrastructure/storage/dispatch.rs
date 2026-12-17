@@ -331,16 +331,46 @@ macro_rules! locked_job_status {
     }};
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct TaskSlots<'a> {
+    pub limit: NonZeroUsize,
+    pub parked_tokens: &'a str,
+}
+
+pub(crate) enum ParkedTask {
+    Waiting,
+    Acquired { cancelling: bool },
+    Cancelled,
+    Ended,
+}
+
+fn task_slot_count(postgres: bool) -> &'static str {
+    macro_rules! count {
+        ($parked:literal) => {
+            concat!(
+                "SELECT COUNT(*) FROM task_work w JOIN jobs j ON j.id = w.job_id
+                 WHERE w.state = 'running' AND j.root_key = $1
+                   AND COALESCE(w.claim_token, '') NOT IN (",
+                $parked,
+                ")",
+            )
+        };
+    }
+    if postgres {
+        count!("SELECT jsonb_array_elements_text(CAST($2 AS jsonb))")
+    } else {
+        count!("SELECT value FROM json_each($2)")
+    }
+}
+
 macro_rules! task_slots_full {
-    ($conn:expr, $root:expr, $slots:expr) => {{
-        let occupied: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM task_work w JOIN jobs j ON j.id = w.job_id
-             WHERE w.state = 'running' AND j.root_key = $1",
-        )
-        .bind($root)
-        .fetch_one($conn)
-        .await?;
-        usize::try_from(occupied)? >= $slots.get()
+    ($conn:expr, $root:expr, $slots:expr, $postgres:expr) => {{
+        let occupied: i64 = sqlx::query_scalar(task_slot_count($postgres))
+            .bind($root)
+            .bind($slots.parked_tokens)
+            .fetch_one($conn)
+            .await?;
+        usize::try_from(occupied)? >= $slots.limit.get()
     }};
 }
 
@@ -366,10 +396,33 @@ impl Store {
         slots: NonZeroUsize,
     ) -> Result<Dispatch> {
         let token = Uuid::new_v4().to_string();
+        self.claim_task_with_slots(
+            run,
+            position,
+            current_root,
+            now,
+            TaskSlots {
+                limit: slots,
+                parked_tokens: "[]",
+            },
+            &token,
+        )
+        .await
+    }
+
+    pub(crate) async fn claim_task_with_slots(
+        &self,
+        run: &str,
+        position: i64,
+        current_root: &str,
+        now: Timestamp,
+        slots: TaskSlots<'_>,
+        token: &str,
+    ) -> Result<Dispatch> {
         let (dispatch, committed) =
-            Box::pin(self.claim_task_transaction(run, position, current_root, now, slots, &token))
+            Box::pin(self.claim_task_transaction(run, position, current_root, now, slots, token))
                 .await?;
-        self.resolve_claim_commit(dispatch, committed, &token).await
+        self.resolve_claim_commit(dispatch, committed, token).await
     }
 
     async fn claim_task_transaction(
@@ -378,9 +431,10 @@ impl Store {
         position: i64,
         current_root: &str,
         now: Timestamp,
-        slots: NonZeroUsize,
+        slots: TaskSlots<'_>,
         token: &str,
     ) -> Result<(Dispatch, sqlx::Result<()>)> {
+        let postgres = matches!(&self.pool, Pool::Postgres(_));
         begin_write!(&self.pool, pool, tx, {
             lock_queue!(&mut *tx);
             let dispatch = 'candidate: {
@@ -410,6 +464,7 @@ impl Store {
                         current_root,
                         now,
                         slots,
+                        postgres,
                         token
                     );
                 };
@@ -535,7 +590,7 @@ impl Store {
                     }
                     Readiness::Ready { .. } => {}
                 }
-                if task_slots_full!(&mut *tx, current_root, slots) {
+                if task_slots_full!(&mut *tx, current_root, slots, postgres) {
                     break 'candidate idle;
                 }
 
@@ -582,6 +637,70 @@ impl Store {
                 Dispatch::Claimed(claim)
             };
             Ok::<_, anyhow::Error>((dispatch, tx.commit().await))
+        })
+    }
+
+    /// Resolve a parked claim under the queue lock. A pass without slots can
+    /// settle a confirmed cancellation with no pending effects.
+    pub(crate) async fn dispatch_parked_task(
+        &self,
+        id: &WorkId,
+        generation: u64,
+        token: &str,
+        root: &str,
+        slots: Option<TaskSlots<'_>>,
+    ) -> Result<ParkedTask> {
+        let postgres = matches!(&self.pool, Pool::Postgres(_));
+        begin_write!(&self.pool, pool, tx, {
+            lock_queue!(&mut *tx);
+            let row: Option<(String, bool)> = sqlx::query_as(
+                "SELECT w.payload, j.cancel_requested = 1
+                 FROM task_work w JOIN jobs j ON j.id = w.job_id
+                 WHERE w.step_id = $1 AND w.run_id = $2 AND w.claim_token = $3
+                   AND w.state = 'running' AND j.root_key = $4",
+            )
+            .bind(&id.step)
+            .bind(&id.run)
+            .bind(token)
+            .bind(root)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some((payload, cancelled)) = row else {
+                tx.rollback().await?;
+                return Ok(ParkedTask::Ended);
+            };
+            let mut work: Work = serde_json::from_str(&payload)?;
+            if work.spec().id != *id
+                || work.generation() != generation
+                || !matches!(work.status(), Status::Running { .. })
+            {
+                tx.rollback().await?;
+                return Ok(ParkedTask::Ended);
+            }
+            let cancelling = id.stage == "run" && cancelled;
+            if cancelling {
+                let status = locked_job_status!(&mut *tx, &id.step);
+                if !pending_task_effects!(&mut *tx, &id.step) {
+                    work.settle(None);
+                    finish_task!(
+                        &mut *tx,
+                        &mut work,
+                        status,
+                        jiff::Timestamp::now().as_millisecond()
+                    );
+                    tx.commit().await?;
+                    return Ok(ParkedTask::Cancelled);
+                }
+            }
+            let ready = if let Some(slots) = slots
+                && !task_slots_full!(&mut *tx, root, slots, postgres)
+            {
+                ParkedTask::Acquired { cancelling }
+            } else {
+                ParkedTask::Waiting
+            };
+            tx.rollback().await?;
+            Ok(ready)
         })
     }
 
@@ -794,7 +913,17 @@ mod tests {
         let position = store.admission_queue().await?[0].position;
         let token = "claim-invocation";
         let (dispatch, committed) = store
-            .claim_task_transaction(&job.id, position, root, 20, NonZeroUsize::MIN, token)
+            .claim_task_transaction(
+                &job.id,
+                position,
+                root,
+                20,
+                TaskSlots {
+                    limit: NonZeroUsize::MIN,
+                    parked_tokens: "[]",
+                },
+                token,
+            )
             .await?;
         committed?;
 

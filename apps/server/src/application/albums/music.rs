@@ -31,12 +31,12 @@ use tokio::task::spawn_blocking;
 use super::{Application, Deferred, Placement};
 use crate::{
     application::{
-        album_naming::{MusicNaming, NamingMember},
+        album_naming::{AlbumLookupWait, MusicNaming, NamingMember},
         diagnostics::error_message,
         queue,
     },
     domain::{
-        diagnostics::{FileErrorStage, SourceLookup},
+        diagnostics::{FileErrorStage, LookupOutcome, SourceLookup},
         jobs::{ItemStatus, Job, JobItem, JobPhase},
         organization::{
             ArchiveReleaseTrackError, MusicArchiveOptions, MusicBranch, ReleaseIdentity,
@@ -133,6 +133,16 @@ fn wait() -> anyhow::Error {
     Deferred::new("waiting_for_task", Duration::from_millis(100)).into()
 }
 
+fn publish_track(
+    app: &Application,
+    job: &Job,
+    original: &str,
+    member: &NamingMember,
+    placement: Placement,
+) -> impl Future<Output = Result<()>> {
+    Box::pin(app.place_track(job, original.to_owned(), member.clone(), placement))
+}
+
 // The checkpoint holds the actual move proof. This additional read set lives
 // only until publication. A restart replans any wholly unpublished proposal.
 pub(super) struct Validation {
@@ -213,6 +223,8 @@ impl Validation {
 pub(super) struct Report {
     secondary_numbered: bool,
     sources: Vec<SourceLookup>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    merge_lookup_failures: Vec<SourceLookup>,
     missing: Vec<String>,
     kept_filename: bool,
     #[serde(default)]
@@ -234,8 +246,35 @@ impl Report {
         if self.secondary_numbered {
             item.details.get_or_insert_with(Box::default).collision_kept = true;
         }
-        if !self.sources.is_empty() {
-            item.details.get_or_insert_with(Box::default).sources = self.sources;
+        if !self.sources.is_empty() || !self.merge_lookup_failures.is_empty() {
+            let sources = &mut item.details.get_or_insert_with(Box::default).sources;
+            let mut naming = self.sources;
+            if sources.is_empty() {
+                *sources = std::mem::take(&mut naming);
+            }
+            for incoming in naming.into_iter().chain(self.merge_lookup_failures) {
+                if let Some(source) = sources
+                    .iter_mut()
+                    .find(|source| source.catalog == incoming.catalog)
+                {
+                    if source.outcome == LookupOutcome::NotQueried {
+                        *source = incoming;
+                    } else if *source != incoming {
+                        for field in incoming.fields {
+                            if !source.fields.contains(&field) {
+                                source.fields.push(field);
+                            }
+                        }
+                        for error in incoming.errors {
+                            if !source.errors.contains(&error) {
+                                source.errors.push(error);
+                            }
+                        }
+                    }
+                } else {
+                    sources.push(incoming);
+                }
+            }
         }
         if !self.missing.is_empty() {
             if self.kept_filename
@@ -643,6 +682,7 @@ impl MusicRun {
         let mut report = Report {
             selection: self.selection_report(&original),
             content: self.selection_content(&original),
+            merge_lookup_failures: self.selection_lookup_failures(&original),
             ..Default::default()
         };
         if let Some(Assignment::Album(edition)) = &assignment {
@@ -671,11 +711,15 @@ impl MusicRun {
                 "album_dependency_cycle",
             )))
         } else {
-            Box::pin(self.plan(app, job, &original, &input, assignment.clone(), &mut report)).await
+            self.plan(app, job, &original, &input, assignment.clone(), &mut report)
+                .await
         };
         if matches!(
             plan,
-            Ok(_) | Err(plan::Error::Template(_) | plan::Error::Ambiguous)
+            Ok(_)
+                | Err(plan::Error::Template(_)
+                    | plan::Error::Ambiguous
+                    | plan::Error::LookupExhausted(_))
         ) {
             app.telemetry
                 .archive_stage_completed(&job.id, JobPhase::PlanningArchive, &original);
@@ -729,7 +773,7 @@ impl MusicRun {
                 };
                 drop(checking);
                 let _executing = app.telemetry.active_stage(&job.id, JobPhase::Executing);
-                let result = Box::pin(app.place_track(job, original.clone(), member.clone(), placement)).await;
+                let result = publish_track(app, job, &original, member, placement).await;
                 if result.is_ok() {
                     self.finish(&original);
                 }
@@ -756,8 +800,12 @@ impl MusicRun {
                 .with_file_error(FileErrorStage::Plan, format!(
                     "Cannot assign {path:?} to a single album. Separate the source sets or enable merging of the same release."
                 )),
+            Err(plan::Error::LookupExhausted(issue)) => issue.item(path.clone()),
             Err(plan::Error::Runtime(error)) => {
                 queue::check_cancelled()?;
+                if let Some(wait) = error.downcast_ref::<AlbumLookupWait>() {
+                    return Err(Deferred::new("waiting_for_task", wait.delay()).into());
+                }
                 if error.is::<Deferred>() {
                     return Err(error);
                 }

@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use utoipa::ToSchema;
 
 use super::{
-    ApiError, Application, ErrorBody, internal,
+    ApiError, Application, ErrorBody, SELECTION_BODY_LIMIT, internal,
     library::{self, BrowseQuery},
 };
 use crate::domain::{diagnostics::JobDiagnostic, inventory::RetrySelectionError};
@@ -32,7 +32,10 @@ pub(super) struct RetrySelection {
 pub(super) fn routes() -> Router<Application> {
     Router::new()
         .route("/jobs/{id}/diagnostics", get(job_diagnostics))
-        .route("/jobs/{id}/retry-selection", post(job_retry_selection))
+        .route(
+            "/jobs/{id}/retry-selection",
+            post(job_retry_selection).layer(SELECTION_BODY_LIMIT),
+        )
 }
 
 pub(super) fn validate_ids(ids: &[String]) -> Result<(), ApiError> {

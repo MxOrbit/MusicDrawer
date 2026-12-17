@@ -469,7 +469,26 @@ impl Application {
         Ok(())
     }
 
-    pub(super) async fn follow_move(
+    pub(super) fn follow_move(
+        &self,
+        job: &Job,
+        moved: MovedFile,
+        source_path: String,
+        version: Option<String>,
+        primary: Option<&FolderPlan>,
+        alternate_links: AlternateLinks,
+    ) -> impl Future<Output = Result<()>> {
+        Box::pin(self.finish_moved_links(
+            job,
+            moved,
+            source_path,
+            version,
+            primary,
+            alternate_links,
+        ))
+    }
+
+    async fn finish_moved_links(
         &self,
         job: &Job,
         moved: MovedFile,
@@ -635,7 +654,7 @@ impl Application {
                     work.item.actual_path
                 )
             })?;
-        self.apply_links(job, work).boxed().await
+        self.apply_links(job, work).await
     }
 
     async fn checkpoint_links(&self, job: &str, work: &LinkWork) -> Result<()> {
@@ -655,11 +674,15 @@ impl Application {
             })
     }
 
-    pub(in crate::application) async fn apply_links(
+    pub(in crate::application) fn apply_links(
         &self,
         job: &Job,
         work: LinkWork,
-    ) -> Result<()> {
+    ) -> impl Future<Output = Result<()>> {
+        Box::pin(self.commit_links(job, work))
+    }
+
+    async fn commit_links(&self, job: &Job, work: LinkWork) -> Result<()> {
         anyhow::ensure!(
             root_key(&self.root)? == work.root_key,
             "music root changed during link operation"

@@ -207,7 +207,16 @@ impl Application {
         Ok(Known::collect(&self.music_mappings(job, options).await?))
     }
 
-    pub(super) async fn capture_archive_scope(
+    pub(super) fn capture_archive_scope(
+        &self,
+        job: &Job,
+        options: &MusicArchiveOptions,
+        evidence: &mut BTreeMap<String, Evidence>,
+    ) -> impl Future<Output = Result<Option<Batch>>> {
+        Box::pin(self.collect_archive_scope(job, options, evidence))
+    }
+
+    async fn collect_archive_scope(
         &self,
         job: &Job,
         options: &MusicArchiveOptions,

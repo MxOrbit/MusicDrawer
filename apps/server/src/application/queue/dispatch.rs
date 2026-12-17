@@ -2,7 +2,7 @@ use std::{
     collections::{HashMap, HashSet},
     io::ErrorKind,
     num::NonZeroUsize,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -14,12 +14,16 @@ use task_engine::{
     WorkId,
 };
 use tokio::{
-    sync::watch,
+    sync::{mpsc, watch},
     task::JoinSet,
     time::{Instant, sleep_until},
 };
+use uuid::Uuid;
 
-use super::{Application, CANCEL, Deferred, SHUTDOWN, Stopping, TagBusy, check_shutdown};
+use super::{
+    Application, CANCEL, Deferred, SHUTDOWN, Stopping, TagBusy, check_shutdown,
+    slots::{ClaimEnded, ParkedCancelled, Reactivation, SlotEnd, TaskSlot},
+};
 use crate::{
     application::{
         FileScanError, SourceChanged, diagnostics, duplicates::DuplicateError, root_key,
@@ -33,7 +37,7 @@ use crate::{
         discovery::ReadChanged,
         filesystem::{activity::MoveBusy, lyrics},
         providers::ProviderRequestError,
-        storage::DuplicateReceipt,
+        storage::{DuplicateReceipt, ParkedTask, TaskSlots},
     },
 };
 
@@ -49,27 +53,40 @@ pub(super) struct ClaimRetry {
 
 struct DispatchStore<'a> {
     app: &'a Application,
-    admitted: &'a [(&'a str, i64)],
+    pass: Option<ClaimPass<'a>>,
     receipt: Option<&'a Mutex<Option<DuplicateReceipt>>>,
+}
+
+struct ClaimPass<'a> {
+    admitted: &'a [(&'a str, i64)],
+    parked_tokens: &'a str,
+    token: &'a str,
 }
 
 impl Storage for DispatchStore<'_> {
     type Error = anyhow::Error;
 
     async fn claim_next(&self, now: Timestamp, slots: NonZeroUsize) -> Result<Dispatch> {
+        let Some(pass) = &self.pass else {
+            return Ok(Dispatch::Idle { next_wake_at: None });
+        };
         {
             let mut retries = self.app.queue.claim_retries.lock().unwrap();
             if !retries.is_empty() {
-                let admitted: HashSet<_> = self.admitted.iter().copied().collect();
+                let admitted: HashSet<_> = pass.admitted.iter().copied().collect();
                 retries.retain(|id, retry| admitted.contains(&(id.as_str(), retry.position)));
             }
         }
-        if self.admitted.is_empty() {
+        if pass.admitted.is_empty() {
             return Ok(Dispatch::Idle { next_wake_at: None });
         }
         let root = root_key(&self.app.root)?;
         let mut next_wake_at = None;
-        for &(id, position) in self.admitted {
+        let slots = TaskSlots {
+            limit: slots,
+            parked_tokens: pass.parked_tokens,
+        };
+        for &(id, position) in pass.admitted {
             if self.app.shutdown.requested() {
                 break;
             }
@@ -87,7 +104,7 @@ impl Storage for DispatchStore<'_> {
                 let result = self
                     .app
                     .store
-                    .claim_task(id, position, &root, now, slots)
+                    .claim_task_with_slots(id, position, &root, now, slots, pass.token)
                     .await;
                 let mut retries = self.app.queue.claim_retries.lock().unwrap();
                 match result {
@@ -134,7 +151,8 @@ impl Storage for DispatchStore<'_> {
 
 struct Worker {
     run: String,
-    claim: Option<(WorkId, u64)>,
+    slot: Option<Arc<TaskSlot>>,
+    cancel_checked: bool,
 }
 
 impl Application {
@@ -168,6 +186,9 @@ impl Application {
         let mut active = HashSet::new();
         let mut tasks = HashMap::<_, Worker>::new();
         let mut workers = JoinSet::new();
+        let (ready, mut reactivations) = mpsc::unbounded_channel();
+        let mut reactivation = None;
+        let mut prefer_reactivation = true;
         let mut repair_due = Instant::now() + REPAIR_INTERVAL;
         let mut db_due = Instant::now();
         let mut db_delay = Duration::from_secs(1);
@@ -189,10 +210,25 @@ impl Application {
             } else if Instant::now() < db_due {
                 wake_at = wake_at.min(db_due);
             } else {
+                if reactivation.is_none() {
+                    reactivation = reactivations.try_recv().ok();
+                }
+                let token = Uuid::new_v4().to_string();
                 let dispatch = async {
+                    self.cancel_parked(tasks.values_mut()).await?;
+                    // Only this loop can grant a parked worker permission to
+                    // run. While it is in storage, a worker can only add to
+                    // this snapshot or leave without executing more work.
+                    let parked: Vec<_> = tasks.values().filter_map(|worker| {
+                        worker.slot.as_ref().filter(|slot| slot.is_parked()).map(|slot| &slot.token)
+                    }).collect();
+                    let parked_tokens = serde_json::to_string(&parked)?;
+                    if prefer_reactivation && self.reactivate(&mut reactivation, &parked_tokens).await? {
+                        return Ok(None);
+                    }
                     let plan = tokio::select! {
                         biased;
-                        _ = self.shutdown.wait() => return Ok(Dispatch::Idle { next_wake_at: None }),
+                        _ = self.shutdown.wait() => return Ok(Some(Dispatch::Idle { next_wake_at: None })),
                         plan = self.admission_plan().boxed() => plan?,
                     };
                     let mut admitted = Vec::new();
@@ -205,30 +241,51 @@ impl Application {
                         }
                         admitted.push((node.id.as_str(), node.position));
                     }
-                    self.task_engine(&admitted, None).claim_next().await
+                    let pass = ClaimPass { admitted: &admitted, parked_tokens: &parked_tokens, token: &token };
+                    let next = self.task_engine(Some(pass), None).claim_next().await?;
+                    if !prefer_reactivation && matches!(next, Dispatch::Idle { .. })
+                        && self.reactivate(&mut reactivation, &parked_tokens).await? {
+                        return Ok(None);
+                    }
+                    Ok(Some(next))
                 }
                 .await;
                 match dispatch {
+                    Ok(None) => {
+                        prefer_reactivation = false;
+                        db_delay = Duration::from_secs(1);
+                        self.wake.notify_one();
+                    }
                     // A transaction already entering COMMIT may have won the
                     // race with SIGTERM. Leave that claim for the release pass.
-                    Ok(Dispatch::Claimed(_)) if self.shutdown.requested() => {}
-                    Ok(Dispatch::Claimed(claim)) => {
+                    Ok(Some(Dispatch::Claimed(_))) if self.shutdown.requested() => {}
+                    Ok(Some(Dispatch::Claimed(claim))) => {
+                        prefer_reactivation = true;
                         db_delay = Duration::from_secs(1);
+                        let slot = Arc::new(TaskSlot::new(
+                            &claim,
+                            token,
+                            self.wake.clone(),
+                            ready.clone(),
+                        ));
                         let worker = Worker {
                             run: claim.id().run.clone(),
-                            claim: Some((claim.id().clone(), claim.generation())),
+                            slot: Some(slot.clone()),
+                            cancel_checked: false,
                         };
                         let app = self.clone();
                         let handle = workers.spawn(async move {
-                            SHUTDOWN
-                                .scope(app.shutdown.subscribe(), app.run_task(claim).boxed())
-                                .await
+                            slot.scope(
+                                SHUTDOWN
+                                    .scope(app.shutdown.subscribe(), app.run_task(claim).boxed()),
+                            )
+                            .await
                         });
                         active.insert(worker.run.clone());
                         tasks.insert(handle.id(), worker);
                         self.wake.notify_one();
                     }
-                    Ok(Dispatch::Idle { next_wake_at }) => {
+                    Ok(Some(Dispatch::Idle { next_wake_at })) => {
                         db_delay = Duration::from_secs(1);
                         if let Some(at) = next_wake_at {
                             let delay = Duration::from_millis(
@@ -260,14 +317,16 @@ impl Application {
                     };
                     if let Some(worker) = tasks.remove(&id) {
                         active.remove(&worker.run);
-                        if worker.claim.is_none() {
+                        if worker.slot.is_none() {
                             self.clear_task_runtime(&worker.run);
                         }
                         if let Some(error) = error {
                             let detail = format!("Task worker stopped: {error}");
                             tracing::error!(run = %worker.run, %detail);
                             let app = self.clone();
-                            if let Some((claim, generation)) = worker.claim {
+                            if let Some(slot) = worker.slot {
+                                let claim = slot.id.clone();
+                                let generation = slot.generation;
                                 app.clear_task_runtime(&claim.step);
                                 // Keep the run reserved while reporting an abnormal worker exit.
                                 let handle = workers.spawn(async move {
@@ -289,12 +348,17 @@ impl Application {
                                     }
                                 });
                                 active.insert(worker.run.clone());
-                                tasks.insert(handle.id(), Worker { run: worker.run, claim: None });
+                                tasks.insert(handle.id(), Worker {
+                                    run: worker.run, slot: None, cancel_checked: false,
+                                });
                             }
                         }
                     }
                 }
                 _ = self.shutdown.wait(), if accepting => {}
+                Some(request) = reactivations.recv(), if accepting && reactivation.is_none() => {
+                    reactivation = Some(request);
+                }
                 _ = self.wake.notified(), if accepting => {}
                 _ = sleep_until(wake_at), if accepting => {}
             }
@@ -308,15 +372,95 @@ impl Application {
         .await;
     }
 
+    async fn cancel_parked<'a>(&self, workers: impl Iterator<Item = &'a mut Worker>) -> Result<()> {
+        for worker in workers {
+            let Some(slot) = worker.slot.as_ref().filter(|slot| slot.is_parked()) else {
+                continue;
+            };
+            if worker.cancel_checked || slot.id.stage != "run" || self.shutdown.requested() {
+                continue;
+            }
+            let cancelling = self
+                .queue
+                .cancellations
+                .lock()
+                .unwrap()
+                .get(&slot.id.step)
+                .is_some_and(|signal| *signal.borrow());
+            if !cancelling {
+                continue;
+            }
+            // A ready claim can be behind a different claim waiting for a
+            // slot. Check cancellations independently of that FIFO.
+            let root = root_key(&self.root)?;
+            let outcome = self
+                .store
+                .dispatch_parked_task(&slot.id, slot.generation, &slot.token, &root, None)
+                .await?;
+            worker.cancel_checked = true;
+            match outcome {
+                ParkedTask::Cancelled => slot.finish(SlotEnd::Cancelled),
+                ParkedTask::Ended => slot.finish(SlotEnd::ClaimEnded),
+                ParkedTask::Waiting => {}
+                ParkedTask::Acquired { .. } => unreachable!("a cancellation pass has no slots"),
+            }
+        }
+        Ok(())
+    }
+
+    async fn reactivate(
+        &self,
+        ready: &mut Option<Reactivation>,
+        parked_tokens: &str,
+    ) -> Result<bool> {
+        let Some(request) = ready.as_ref() else {
+            return Ok(false);
+        };
+        if request.grant.is_closed() || !request.slot.is_parked() {
+            ready.take();
+            return Ok(true);
+        }
+        if self.shutdown.requested() {
+            return Ok(false);
+        }
+        let slot = &request.slot;
+        let root = root_key(&self.root)?;
+        let slots = TaskSlots {
+            limit: TASK_SLOTS,
+            parked_tokens,
+        };
+        let outcome = self
+            .store
+            .dispatch_parked_task(&slot.id, slot.generation, &slot.token, &root, Some(slots))
+            .await?;
+        if matches!(outcome, ParkedTask::Waiting) || self.shutdown.requested() {
+            return Ok(false);
+        }
+        let request = ready.take().unwrap();
+        match outcome {
+            ParkedTask::Acquired { cancelling } => {
+                if cancelling {
+                    self.signal_cancellation(&request.slot.id.step);
+                }
+                request.slot.activate();
+                let _ = request.grant.send(());
+            }
+            ParkedTask::Cancelled => request.slot.finish(SlotEnd::Cancelled),
+            ParkedTask::Ended => request.slot.finish(SlotEnd::ClaimEnded),
+            ParkedTask::Waiting => unreachable!("a waiting task is left at the head of the queue"),
+        }
+        Ok(true)
+    }
+
     fn task_engine<'a>(
         &'a self,
-        admitted: &'a [(&'a str, i64)],
+        pass: Option<ClaimPass<'a>>,
         receipt: Option<&'a Mutex<Option<DuplicateReceipt>>>,
     ) -> Engine<DispatchStore<'a>, SystemClock> {
         Engine::new(
             DispatchStore {
                 app: self,
-                admitted,
+                pass,
                 receipt,
             },
             SystemClock,
@@ -326,15 +470,19 @@ impl Application {
 
     async fn run_task(&self, claim: Claim) {
         let receipt = Mutex::new(None);
-        let engine = self.task_engine(&[], Some(&receipt));
+        let engine = self.task_engine(None, Some(&receipt));
         let executor = JobExecutor {
             app: self,
             duplicate_reply: Mutex::new(None),
         };
         let report = engine.execute(claim, &executor).await;
         let id = report.claim().id();
+        if report.is_suspended() && !self.shutdown.requested() {
+            self.clear_task_runtime(&id.step);
+            return;
+        }
         if id.stage == "run"
-            && let Err(error) = self.save_job_stages(&id.step).await
+            && let Err(error) = self.save_job_stages(&id.step, report.may_wait()).await
         {
             tracing::warn!(job = %id.step, %error, "could not save stage progress");
         }
@@ -585,17 +733,24 @@ impl JobExecutor<'_> {
 }
 
 fn classify(id: &str, error: &anyhow::Error) -> Attempt {
-    if error.is::<Stopping>() {
+    if error.is::<Stopping>() || error.is::<ClaimEnded>() {
         return Attempt::Suspended;
     }
-    if matches!(
-        error.downcast_ref::<DuplicateError>(),
-        Some(DuplicateError::Cancelled)
-    ) {
+    if error.is::<ParkedCancelled>()
+        || matches!(
+            error.downcast_ref::<DuplicateError>(),
+            Some(DuplicateError::Cancelled)
+        )
+    {
         return Attempt::Cancelled;
     }
     let detail = diagnostics::error_message(error);
     if let Some(wait) = error.downcast_ref::<Deferred>() {
+        let detail = if wait.reason == "cleanup_target_wait" && detail == wait.reason {
+            String::new()
+        } else {
+            detail
+        };
         let pending = resource_wait(ResourceReason::Contention(detail), wait.delay);
         return if wait.diagnostic.is_some() {
             Attempt::Reconcile(pending)

@@ -38,18 +38,18 @@ async fn archive_still_queries_the_source_after_repeated_http_failures() -> Resu
         format!("00000000-0000-4000-8000-{index:012x}")
     }
 
-    let server = CatalogServer::bind(|uri, _| async move {
+    let server = CatalogServer::bind(|uri, attempt| async move {
         let path = request_path(&uri);
-        if path == mb_path(&release(LAST)) {
+        if let Some(index) = (1..=LAST).find(|&index| path == mb_path(&release(index))) {
+            if index <= FAILURES && attempt == 1 {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
             return mb_release(
-                &release(LAST),
-                &format!("Album {LAST}"),
+                &release(index),
+                &format!("Album {index}"),
                 ALBUM_ARTIST,
                 Some(DATE),
             );
-        }
-        if (1..=FAILURES).any(|index| path == mb_path(&release(index))) {
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
         StatusCode::NOT_FOUND.into_response()
     })
@@ -86,7 +86,12 @@ async fn archive_still_queries_the_source_after_repeated_http_failures() -> Resu
         },
     )
     .await?;
-    assert_eq!(server.requests().len(), FAILURES);
+    assert!(
+        !server
+            .requests()
+            .iter()
+            .any(|uri| request_path(uri) == mb_path(&release(LAST)))
+    );
     flock(&locked, FlockOperation::Unlock)?;
     let finished = fixture.finish(&job.id, JobStatus::Completed).await?;
     assert_eq!(
@@ -102,14 +107,10 @@ async fn archive_still_queries_the_source_after_repeated_http_failures() -> Resu
         .context("missing MusicBrainz statistics")?;
     assert_eq!(
         (provider.requests, provider.failures, provider.rate_limited),
-        (LAST as i64, FAILURES as i64, 0)
+        ((LAST + FAILURES) as i64, FAILURES as i64, 0)
     );
     let requests = server.requests();
-    assert_eq!(requests.len(), LAST, "{requests:?}");
-    assert_eq!(
-        request_path(requests.last().context("no provider requests")?),
-        mb_path(&release(LAST))
-    );
+    assert_eq!(requests.len(), LAST + FAILURES, "{requests:?}");
     let rows = fixture.items(&job.id).await?;
     for index in 1..=LAST {
         let path = format!("Inbox/Album {index}/song.wav");
@@ -119,19 +120,20 @@ async fn archive_still_queries_the_source_after_repeated_http_failures() -> Resu
             .sources
             .first()
             .context("missing source diagnostic")?;
-        if index == LAST {
-            assert_eq!(source.outcome, LookupOutcome::Found);
-            assert_eq!(
-                item.result.actual_path,
-                format!("Library/Album {index} ({DATE})/song.wav")
-            );
-        } else {
-            assert_eq!(source.outcome, LookupOutcome::Failed);
-            assert_eq!(
-                item.result.actual_path,
-                format!("Library/Album {index}/song.wav")
-            );
-        }
+        assert_eq!(source.outcome, LookupOutcome::Found);
+        assert_eq!(
+            item.result.actual_path,
+            format!("Library/Album {index} ({DATE})/song.wav")
+        );
+        let path = mb_path(&release(index));
+        let actual_requests = requests
+            .iter()
+            .filter(|uri| request_path(uri) == path)
+            .collect::<Vec<_>>();
+        let expected_requests = if index == LAST { 1 } else { 2 };
+        assert_eq!(actual_requests.len(), expected_requests, "{path}");
+        assert!(actual_requests.windows(2).all(|pair| pair[0] == pair[1]));
+        assert_eq!(source.usage.network_requests, expected_requests as u32);
     }
     Ok(())
 }

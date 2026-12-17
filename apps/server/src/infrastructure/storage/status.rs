@@ -1,6 +1,6 @@
 use anyhow::Result;
 use sqlx::{ColumnIndex, Decode, Row, Type};
-use task_engine::Work;
+use task_engine::{Clock, SystemClock, Work};
 
 use super::{Pool, Store, decode_job, enum_value, recovery::job_recovery};
 use crate::domain::jobs::{Job, JobKind, JobRecovery, JobStatus, RunReminders};
@@ -34,6 +34,7 @@ pub(crate) struct RunStatusFacts {
     pub(crate) status: JobStatus,
     pub(crate) step_status: Option<JobStatus>,
     pub(crate) work: Option<Work>,
+    pub(crate) file_retry: Option<Work>,
     pub(crate) cancelling: bool,
     pub(crate) recovering: bool,
     pub(crate) has_failure: bool,
@@ -122,6 +123,7 @@ impl Store {
             let row = sqlx::query(self.status_query())
                 .bind(id)
                 .bind(step.as_ref().map(|step| step.id.as_str()))
+                .bind(SystemClock.now())
                 .fetch_one(&mut *tx)
                 .await?;
             let facts = decode_status_facts(&row)?;
@@ -154,6 +156,7 @@ impl Store {
             let row = sqlx::query(self.status_query())
                 .bind(id)
                 .bind(current_step)
+                .bind(SystemClock.now())
                 .fetch_optional(&mut *tx)
                 .await?;
             tx.commit().await?;
@@ -177,11 +180,13 @@ where
     for<'r> i64: Decode<'r, R::Database> + Type<R::Database>,
 {
     let payload: Option<&str> = row.try_get("payload")?;
+    let file_retry: Option<&str> = row.try_get("file_retry")?;
     let step_status: Option<&str> = row.try_get("step_status")?;
     Ok(RunStatusFacts {
         status: enum_value(row.try_get("status")?)?,
         step_status: step_status.map(enum_value).transpose()?,
         work: payload.map(serde_json::from_str).transpose()?,
+        file_retry: file_retry.map(serde_json::from_str).transpose()?,
         cancelling: row.try_get("cancelling")?,
         recovering: row.try_get("recovering")?,
         has_failure: row.try_get("has_failure")?,
@@ -197,7 +202,7 @@ where
 // Only affected file results enter the identity aggregation. Cleanup counts are
 // updated in the receipt transaction. Rows are needed for the exceptional cases.
 macro_rules! status_sql {
-    ($receipt:literal) => {
+    ($receipt:literal, $dependency:literal, $retry:literal) => {
         concat!(
             "WITH subject AS (
                 SELECT id, status, reason, kind, cancel_requested = 1 AS cancelling FROM jobs WHERE id = $1
@@ -215,13 +220,13 @@ macro_rules! status_sql {
                 FROM subject s JOIN workflow_steps ws ON ws.run_id = s.id
                 JOIN jobs j ON j.id = ws.step_id
              ), cleanup AS (
-                SELECT o.id, o.status, o.error, o.cleaned, o.freed_bytes, o.failed
+                SELECT o.id, o.status, o.error, o.cleaned, o.freed_bytes, o.failed, o.invalidated
                 FROM members m JOIN cleanup_operations o ON o.id = m.id AND o.position IS NULL
                 WHERE (m.kind = 'scan' AND m.cleanup_scan IS NOT NULL)
                     OR (m.kind = 'library_delete' AND EXISTS (
                         SELECT 1 FROM library_delete_confirmations c WHERE c.job_id = m.id))
                 UNION ALL
-                SELECT o.id, o.status, o.error, o.cleaned, o.freed_bytes, o.failed
+                SELECT o.id, o.status, o.error, o.cleaned, o.freed_bytes, o.failed, o.invalidated
                 FROM subject s JOIN cleanup_operations o ON o.id = s.id WHERE s.kind = 'cleanup_operation'
              ), warnings AS (
                 SELECT i.job_id AS owner, i.id AS row_id, i.file_id,
@@ -239,6 +244,11 @@ macro_rules! status_sql {
                     NULLIF(t.path, ''), TRUE
                 FROM cleanup o JOIN cleanup_targets t ON t.operation_id = o.id
                 WHERE o.error IS NOT NULL AND o.failed > 0 AND t.result IS NOT NULL AND ", $receipt, "
+                UNION ALL
+                SELECT o.id, o.id || '/' || CAST(t.ordinal AS TEXT), CAST(NULL AS TEXT),
+                    NULLIF(t.path, ''), FALSE
+                FROM cleanup o JOIN cleanup_targets t ON t.operation_id = o.id
+                WHERE o.invalidated > 0 AND t.result IS NOT NULL AND ", $dependency, "
              ), identified_paths AS (
                 SELECT anon.path, MIN(i.file_id) AS file_id
                 FROM (SELECT DISTINCT path FROM warnings WHERE file_id IS NULL AND path IS NOT NULL) anon
@@ -255,6 +265,22 @@ macro_rules! status_sql {
                 UNION SELECT id FROM cleanup WHERE status = 'interrupted'
              )
              SELECT s.status, runtime.status AS step_status, work.payload,
+                    CASE WHEN s.status IN ('queued', 'running') AND NOT s.cancelling
+                        AND COALESCE(runtime.status IN ('queued', 'running') AND runtime.cancel_requested = 0, TRUE)
+                        AND work.state IN ('pending', 'running') AND s.id IN (work.step_id, work.run_id)
+                        AND (work.step_id = work.run_id OR work.step_id = (
+                            SELECT ws.step_id FROM workflow_steps ws
+                            JOIN jobs child ON child.id = ws.step_id
+                            JOIN jobs parent ON parent.id = ws.run_id
+                            WHERE ws.run_id = work.run_id AND parent.status IN ('queued', 'running')
+                                AND parent.cancel_requested = 0 AND child.status IN ('queued', 'running', 'interrupted')
+                            ORDER BY ws.ordinal LIMIT 1
+                        )) THEN (
+                        SELECT f.payload FROM task_file_work f
+                        WHERE f.job_id = work.job_id AND f.reason = 'retrying' AND f.retry_at > $3
+                            AND ", $retry, "
+                        ORDER BY f.retry_at, f.stage, f.path LIMIT 1
+                    ) END AS file_retry,
                     (s.cancelling OR COALESCE(runtime.cancel_requested = 1, FALSE)) AS cancelling,
                     EXISTS (SELECT 1 FROM run_attempts a WHERE a.job_id = COALESCE(runtime.id, s.id)
                             AND a.ended_at IS NULL AND a.reason IN ('service_restarted', 'user_continued')) AS recovering,
@@ -286,17 +312,34 @@ macro_rules! status_sql {
 const SQLITE_STATUS: &str = status_sql!(
     "CASE WHEN json_valid(t.result) THEN json_extract(t.result, '$.operation_id') = o.id
        AND json_extract(t.result, '$.outcome') = 'failed'
-       AND json_extract(t.result, '$.reason') = 'interrupted' ELSE FALSE END"
+       AND json_extract(t.result, '$.reason') = 'interrupted' ELSE FALSE END",
+    "CASE WHEN json_valid(t.result) THEN json_extract(t.result, '$.operation_id') = o.id
+       AND json_extract(t.result, '$.outcome') = 'invalidated'
+       AND json_extract(t.result, '$.reason') = 'dependency_blocked' ELSE FALSE END",
+    "CASE WHEN json_valid(f.payload) THEN json_extract(f.payload, '$.spec.id.step') = work.step_id
+       AND json_extract(f.payload, '$.status.Waiting.Retry.not_before') = f.retry_at
+       AND json_extract(f.payload, '$.last_retry.failure.kind.Retry') IS NOT NULL ELSE FALSE END"
 );
 
 const POSTGRES_STATUS: &str = status_sql!(
     "CAST(t.result AS jsonb) ->> 'operation_id' = o.id
        AND CAST(t.result AS jsonb) ->> 'outcome' = 'failed'
-       AND CAST(t.result AS jsonb) ->> 'reason' = 'interrupted'"
+       AND CAST(t.result AS jsonb) ->> 'reason' = 'interrupted'",
+    "CAST(t.result AS jsonb) ->> 'operation_id' = o.id
+       AND CAST(t.result AS jsonb) ->> 'outcome' = 'invalidated'
+       AND CAST(t.result AS jsonb) ->> 'reason' = 'dependency_blocked'",
+    "CAST(f.payload AS jsonb) #>> '{spec,id,step}' = work.step_id
+       AND CAST(f.payload AS jsonb) #>> '{status,Waiting,Retry,not_before}' = CAST(f.retry_at AS TEXT)
+       AND CAST(f.payload AS jsonb) #>> '{last_retry,failure,kind,Retry}' IS NOT NULL"
 );
 
 #[cfg(test)]
 mod tests {
+    use task_engine::{
+        Failure, FailureKind, Report, ResourceReason, ResourceWait, RetryClass, Terminal, Wake,
+        WorkId, WorkSpec,
+    };
+
     use super::*;
     use crate::{
         application::queued,
@@ -307,6 +350,121 @@ mod tests {
         let mut job = queued(JobKind::ArchiveMusic, String::new())?;
         job.archive_music = Some(serde_json::from_str(r#"{"tracks":{}}"#)?);
         Ok(job)
+    }
+
+    #[tokio::test]
+    async fn run_status_selects_the_earliest_live_retry_of_the_current_step() -> Result<()> {
+        let store = Store::connect("sqlite::memory:").await?;
+        let run = queued(JobKind::Workflow, String::new())?;
+        let steps = [
+            WorkflowStep {
+                key: "first".into(),
+                job: queued_archive()?,
+                files: None,
+            },
+            WorkflowStep {
+                key: "second".into(),
+                job: queued_archive()?,
+                files: None,
+            },
+        ];
+        store.create_workflow(&run, "music", &steps).await?;
+        let head = &steps[0].job.id;
+        let following = &steps[1].job.id;
+        let Pool::Sqlite(pool) = &store.pool else {
+            unreachable!();
+        };
+        let deadline = 60_000;
+        for (step, stage, path, at) in [
+            (head, "execute", "expired.wav", 50_000),
+            (head, "execute", "rate-limited.wav", 51_000),
+            (head, "execute", "finished.wav", 52_000),
+            (following, "execute", "future-step.wav", 53_000),
+            (head, "execute", "later.wav", 61_000),
+            (head, "execute", "b.wav", deadline),
+            (head, "execute", "a.wav", deadline),
+            (
+                head,
+                "archive_album_lookup",
+                "checkpoint/Musicbrainz",
+                deadline,
+            ),
+        ] {
+            let mut work = Work::new(WorkSpec {
+                id: WorkId {
+                    run: run.id.clone(),
+                    step: step.clone(),
+                    stage: stage.into(),
+                    item: path.into(),
+                },
+                input_version: step.clone(),
+                dependencies: Vec::new(),
+                discovery_deadline: None,
+            });
+            let now = at - 5_000;
+            let claim = work
+                .apply_readiness(work.readiness(now, |_| None, |_| 0), now)
+                .unwrap();
+            let report = Report::verified_failure(
+                claim,
+                Failure {
+                    kind: FailureKind::Retry(RetryClass::Upstream),
+                    detail: "HTTP 502".into(),
+                },
+            );
+            assert!(work.complete(&report, now, 0));
+            if path == "finished.wav" {
+                work.settle(Some(Terminal::Succeeded));
+            } else if path == "rate-limited.wav" {
+                work.reopen(false);
+                let claim = work
+                    .apply_readiness(work.readiness(now, |_| None, |_| 0), now)
+                    .unwrap();
+                let report = Report::resource_wait(
+                    claim,
+                    ResourceWait {
+                        reason: ResourceReason::RateLimited("MusicBrainz".into()),
+                        wake: Wake::At(at),
+                    },
+                );
+                assert!(work.complete(&report, now, 0));
+            }
+            // The scheduling label can survive a resource report or a terminal
+            // result. The status payload determines whether a retry is waiting.
+            sqlx::query("INSERT INTO task_file_work (job_id, stage, path, payload, reason, retry_at, delay_ms)
+                         VALUES ($1, $2, $3, $4, 'retrying', $5, 5000)")
+                .bind(step).bind(stage).bind(path).bind(serde_json::to_string(&work)?).bind(at)
+                .execute(pool).await?;
+        }
+        let read = |id, step| async move {
+            let row = sqlx::query(SQLITE_STATUS)
+                .bind(id)
+                .bind(step)
+                .bind(50_000_i64)
+                .fetch_one(pool)
+                .await?;
+            decode_status_facts(&row)
+        };
+        // Use a fixed snapshot time so the expiry boundary and tie are exact.
+        assert!(read(&run.id, Some(following)).await?.file_retry.is_none());
+        assert!(read(following, None).await?.file_retry.is_none());
+        let retry = read(&run.id, Some(head)).await?.file_retry.unwrap();
+        assert_eq!(retry.spec().id.stage, "archive_album_lookup");
+        assert_eq!(retry.last_retry().unwrap().not_before, deadline);
+        store
+            .clear_file_retry(head, "archive_album_lookup", "checkpoint/Musicbrainz")
+            .await?;
+        let retry = read(&run.id, Some(head)).await?.file_retry.unwrap();
+        assert_eq!(retry.spec().id.item, "a.wav");
+
+        sqlx::query("UPDATE jobs SET cancel_requested = 1 WHERE id = $1")
+            .bind(head)
+            .execute(pool)
+            .await?;
+        assert!(read(&run.id, Some(head)).await?.file_retry.is_none());
+        store.set_status(head, JobStatus::Cancelled, None).await?;
+        assert!(read(head, None).await?.file_retry.is_none());
+        Ok(())
     }
 
     #[tokio::test]

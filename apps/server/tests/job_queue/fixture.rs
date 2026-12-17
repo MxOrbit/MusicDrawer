@@ -49,6 +49,7 @@ pub enum Search {
     Reply,
     Pause,
     Cooldown(u64),
+    PauseThenCooldown(u64),
 }
 
 pub struct Catalog {
@@ -75,17 +76,23 @@ impl Catalog {
                     let ordinal = count.fetch_add(1, Ordering::SeqCst);
                     match request.uri().path() {
                         "/database/search" => {
-                            if ordinal == 0 {
-                                match mode {
-                                    Search::Reply => {}
-                                    Search::Pause => gate.acquire().await.unwrap().forget(),
-                                    Search::Cooldown(seconds) => {
-                                        return (
-                                            StatusCode::TOO_MANY_REQUESTS,
-                                            [(header::RETRY_AFTER, seconds.to_string())],
-                                        ).into_response();
-                                    }
+                            let cooldown = match mode {
+                                Search::Pause if ordinal == 0 => {
+                                    gate.acquire().await.unwrap().forget();
+                                    None
                                 }
+                                Search::Cooldown(seconds) if ordinal == 0 => Some(seconds),
+                                Search::PauseThenCooldown(seconds) => {
+                                    gate.acquire().await.unwrap().forget();
+                                    Some(seconds)
+                                }
+                                _ => None,
+                            };
+                            if let Some(seconds) = cooldown {
+                                return (
+                                    StatusCode::TOO_MANY_REQUESTS,
+                                    [(header::RETRY_AFTER, seconds.to_string())],
+                                ).into_response();
                             }
                             Json(json!({
                                 "pagination":{"page":1,"pages":1,"items":1,"per_page":25},

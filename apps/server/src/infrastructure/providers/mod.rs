@@ -6,7 +6,7 @@ use crate::domain::{
 };
 pub(crate) use cache::association_used;
 mod catalog;
-pub(crate) use catalog::AlbumQuery;
+pub(crate) use catalog::{AlbumMatch, AlbumQuery};
 mod discogs;
 mod enrichment;
 mod http;
@@ -28,8 +28,8 @@ use crate::domain::tagging::{
     Artwork, MatchCriteria, MatchMode, TagField, TagValues, lyrics_have_body,
 };
 
-pub(crate) use self::http::ProviderRequestError;
 use self::http::{Http, Service, endpoint};
+pub(crate) use self::http::{ProviderCooldown, ProviderRequestError};
 pub use self::kugou::DEFAULT_KUGOU;
 pub use self::kuwo::DEFAULT_KUWO;
 pub use self::migu::DEFAULT_MIGU;
