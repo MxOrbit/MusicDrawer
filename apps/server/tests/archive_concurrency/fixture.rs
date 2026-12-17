@@ -148,6 +148,7 @@ impl Fixture {
                 "archive_music":{"albums":{
                     "destination": destination,
                     "directory_template": template,
+                    "lookup_release_date": true,
                     "catalogs": catalogs,
                 }}
             })),

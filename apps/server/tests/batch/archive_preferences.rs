@@ -227,7 +227,7 @@ async fn manual_archive_and_tagging_configuration_stay_independent_of_automation
         ]})
     };
 
-    let archive = json!({"destination":"Library", "directory_template":"{date}/{album}",
+    let archive = json!({"destination":"Library", "directory_template":"{date}/{album}", "lookup_release_date":true,
         "catalogs":["netease", "musicbrainz"], "match_mode":"relaxed", "prefer_cache":false});
     submit_job(&app, manual_archive(archive.clone())).await?;
     assert!(configuration(&app, tag_scope.clone()).await?.is_null());

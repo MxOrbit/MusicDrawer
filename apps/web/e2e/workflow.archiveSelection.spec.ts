@@ -289,6 +289,8 @@ test('runs a saved archive schedule and explains its risks in the collapsed Germ
     await openArchiveSection(albums, 'online');
     const online = albums.getByRole('checkbox', { name: text('archiveAlbums.lookupReleaseDate'), exact: true });
     const relaxed = albums.getByText(text('tagging.matchModes.relaxed'), { exact: true });
+    await expect(online).not.toBeChecked();
+    await online.check();
     await relaxed.click();
     await albums.getByRole('radio', { name: selectionLabel('strategy.merge'), exact: true }).check();
     await albums.getByRole('checkbox', { name: selectionLabel('unify'), exact: true }).check();

@@ -167,7 +167,8 @@ export async function expectReasonCounts(request: APIRequestContext, jobId: stri
 
 /** Shows every result type of a job, unchanged results included, with the "All results" button. */
 export async function showAllResults(page: Page) {
-  const all = page.getByRole('button', { name: text('outcome.all', { count: 0, formatted: '' }).trim() });
+  const outcomes = page.getByRole('group', { name: text('fileList.thisRunGroup'), exact: true });
+  const all = outcomes.getByRole('button', { name: text('outcome.all', { count: 0, formatted: '' }).trim() });
   await all.click();
   await expect(all).toHaveAttribute('aria-pressed', 'true');
 }

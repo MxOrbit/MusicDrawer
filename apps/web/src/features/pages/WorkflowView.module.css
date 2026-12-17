@@ -5,6 +5,14 @@
   min-width: 0;
 }
 
+@media (min-width: 48em) {
+  .results {
+    display: flex;
+    flex-direction: column;
+    flex-grow: 1;
+  }
+}
+
 .desktop {
   display: grid;
   gap: var(--mantine-spacing-xs);

@@ -67,19 +67,24 @@ function InspectorFrame({ request, overlay }: { request: InspectorRequest; overl
   const reduced = useReducedUiMotion();
   const sheet = useMediaQuery('(max-width: 47.99em)', undefined, { getInitialValueInEffect: false });
   const wide = isWide(request);
-  const canExit = overlay || wide;
+  const closeImmediately = !present && (reduced || (!overlay && !wide));
   const position = useMotionValue(reduced ? 1 : 0);
   const offset = useTransform(position, (open) => (1 - open) * 16);
 
   useLayoutEffect(() => {
-    if (reduced || (!present && !canExit)) {
+    if (reduced || closeImmediately) {
       position.jump(present ? 1 : 0);
-      if (!present) safeToRemove?.();
       return;
     }
     const motion = animate(position, present ? 1 : 0, { ...uiTransition, onComplete: safeToRemove ?? undefined });
     return () => motion.stop();
-  }, [canExit, position, present, reduced, safeToRemove]);
+  }, [closeImmediately, position, present, reduced, safeToRemove]);
+
+  useEffect(() => {
+    if (closeImmediately) safeToRemove?.();
+  }, [closeImmediately, safeToRemove]);
+
+  if (!present && reduced) return null;
 
   return (
     <>

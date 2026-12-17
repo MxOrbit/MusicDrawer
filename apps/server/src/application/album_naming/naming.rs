@@ -392,6 +392,7 @@ mod tests {
         let rule = AlbumRule {
             destination: Some("Library".into()),
             directory_template: "{album_artist}/{album} ({date})".into(),
+            lookup_release_date: true,
             catalogs: vec![Catalog::Discogs],
             ..Default::default()
         };
@@ -469,6 +470,7 @@ mod tests {
         let rule = AlbumRule {
             destination: Some("Library".into()),
             directory_template: "{album} ({date})".into(),
+            lookup_release_date: true,
             catalogs: vec![Catalog::Discogs],
             ..Default::default()
         };

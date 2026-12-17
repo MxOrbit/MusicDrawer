@@ -75,10 +75,12 @@ test('moves a full and a partial album selection while preserving the unselected
   const sources = albums.getByRole('combobox', { name: text('tagging.catalogs'), exact: true });
   const mode = albums.getByRole('radiogroup', { name: text('tagging.matchMode'), exact: true });
   const remember = panel.getByRole('switch', { name: text('newJob.rememberConfiguration'), exact: true });
-  await expect(lookup).toBeChecked();
-  await expect(sources).toBeVisible();
+  await expect(lookup).not.toBeChecked();
+  await expect(sources).toBeHidden();
   await expect(remember).toBeChecked();
   await remember.uncheck();
+  await lookup.check();
+  await expect(sources).toBeVisible();
   await expect(cache).toBeChecked();
   await cache.uncheck();
   await lookup.uncheck();

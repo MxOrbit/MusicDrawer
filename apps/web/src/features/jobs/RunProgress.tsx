@@ -100,7 +100,7 @@ function StageProgress({ stage, compact, cancelling }: { stage: JobStage; compac
           aria-valuenow={progress?.current}
           aria-valuemax={progress?.total}
         >
-          {fill}
+          {state === 'active' ? fill : null}
         </div>
       ) : null}
     </li>

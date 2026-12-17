@@ -135,7 +135,7 @@ export function toMusicArchiveForm(options: MusicArchiveOptions): MusicArchiveFo
         : albumPaths.output === 'move' && albums?.release_mode === 'copy' ? 'copy' : 'follow',
       additional: albums?.additional_directory ?? null,
       attachments: albums?.attachment_policy ?? 'best',
-      lookup: albums?.lookup_release_date ?? true,
+      lookup: albums?.lookup_release_date ?? false,
       catalogs: albums?.catalogs?.slice() ?? null,
       matchMode: albums?.match_mode ?? 'strict',
       preferCache: albums?.prefer_cache ?? true,

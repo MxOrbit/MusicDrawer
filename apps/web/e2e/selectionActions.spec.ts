@@ -1,12 +1,16 @@
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
-import { fileBrowser, openLibrary, rowCheckbox, selectionBar } from './support/console.ts';
-import { SINGLES, SINGLES_DIRECTORY } from './support/fixture';
-import { scanFolder } from './support/jobs.ts';
+import { fileBrowser, openJob, openLibrary, rowCheckbox, selectionBar, showAllResults } from './support/console.ts';
+import { SINGLES, SINGLES_DIRECTORY, wavFile } from './support/fixture';
+import { musicPath, scanFolder } from './support/jobs.ts';
 import { text, useLocale } from './support/text.ts';
 import { labelIsWhole } from './support/ui.ts';
 
+let singlesScanId: string;
+
 test.beforeAll(async ({ request }) => {
-  await scanFolder(request, SINGLES_DIRECTORY);
+  singlesScanId = (await scanFolder(request, SINGLES_DIRECTORY)).id;
 });
 
 async function selectOneFile(page: Page) {
@@ -35,6 +39,70 @@ async function expectActionReachable(page: Page, label: string) {
 }
 
 const ACTIONS = ['selection.editTags', 'selection.matchRelease', 'selection.tagFromSources', 'musicArchive.title', 'selection.copyPaths', 'selection.clear'];
+
+async function expectDockedAtBottom(page: Page) {
+  await expect(selectionBar(page)).toBeInViewport({ ratio: 1 });
+  await expect.poll(async () => selectionBar(page).evaluate((bar) => {
+    const gap = window.innerHeight - bar.getBoundingClientRect().bottom;
+    return gap >= 0 && gap <= 32;
+  }), { message: 'selection bar ends within 32px of the viewport bottom' }).toBe(true);
+}
+
+test.describe('desktop selection dock', () => {
+  test.use({ viewport: { width: 1440, height: 1000 }, reducedMotion: 'reduce' });
+
+  test('docks at the bottom when filtering two selected files down to one visible row', async ({ page }) => {
+    await openLibrary(page, SINGLES_DIRECTORY);
+    const [first, second] = SINGLES;
+    await rowCheckbox(page, first.file).check();
+    await rowCheckbox(page, second.file).check();
+
+    await page.getByRole('searchbox', { name: text('libraryFiles.search'), exact: true }).fill(first.file);
+    const rows = fileBrowser(page).getByRole('listitem');
+    await expect(rows).toHaveCount(1);
+    await expect(rowCheckbox(page, first.file)).toBeChecked();
+    const bar = selectionBar(page);
+    await expect(bar.getByText(text('selection.summary', { count: 2 }), { exact: true })).toBeVisible();
+    await expect(bar.getByRole('button', { name: text('selection.hidden', { count: 1 }), exact: true })).toBeVisible();
+    await expectDockedAtBottom(page);
+  });
+
+  test('docks below the results of a short job', async ({ page }) => {
+    await openJob(page, singlesScanId);
+    await showAllResults(page);
+    await rowCheckbox(page, SINGLES[0].file).check();
+    await expectDockedAtBottom(page);
+  });
+
+  test('stays sticky while scrolling and leaves the final file selectable', async ({ page, request }) => {
+    const folder = mkdtempSync(musicPath('Selection Dock '));
+    const directory = basename(folder);
+    const fileName = (index: number) => `track-${String(index).padStart(3, '0')}.wav`;
+    // The library fetches 100 rows at a time.
+    const fileCount = 125;
+    const audio = wavFile();
+    for (let index = 0; index < fileCount; index += 1) {
+      writeFileSync(join(folder, fileName(index)), audio);
+    }
+    await scanFolder(request, directory);
+    await openLibrary(page, directory);
+    await rowCheckbox(page, fileName(0)).check();
+    await expectDockedAtBottom(page);
+
+    await page.evaluate(() => window.scrollBy(0, window.innerHeight));
+    await expectDockedAtBottom(page);
+
+    const last = rowCheckbox(page, fileName(fileCount - 1));
+    await expect(async () => {
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      await expect(last).toBeInViewport({ timeout: 500 });
+    }).toPass({ timeout: 15_000 });
+    await last.check();
+    await expect(last).toBeChecked();
+    await expect(selectionBar(page).getByText(text('selection.summary', { count: 2 }), { exact: true })).toBeVisible();
+    await expectDockedAtBottom(page);
+  });
+});
 
 test('names every action in the selection bar without hovering', async ({ page }) => {
   await selectOneFile(page);

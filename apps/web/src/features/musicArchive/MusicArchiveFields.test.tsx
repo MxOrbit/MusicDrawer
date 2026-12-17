@@ -90,7 +90,7 @@ it('opens the normal form for a frozen selection and submits only effective reme
 it('remembers the complete album settings with the strict mode required by online metadata', async () => {
   const form = defaultMusicArchiveForm();
   Object.assign(form.albums, {
-    layout: '{album} ({date})', catalogs: ['discogs', 'musicbrainz'], matchMode: 'relaxed', preferCache: false,
+    layout: '{album} ({date})', lookup: true, catalogs: ['discogs', 'musicbrainz'], matchMode: 'relaxed', preferCache: false,
   });
   const { api, user, created } = setup(undefined, {
     jobConfigurations: [{ directory: 'Inbox', config: { kind: 'archive_music', archive_music: toMusicArchiveOptions(form) } }],
@@ -255,7 +255,7 @@ it('retains the opt-in when changing source with a different destination', async
 it('shows the album match mode and source order from the submitted run in history', () => {
   const { api } = createFakeApi({ jobs: [], items: {} });
   const job = makeJob({ kind: 'archive_music', archive_music: {
-    albums: { destination: 'Shelf', prefer_cache: false, match_mode: 'relaxed', catalogs: ['discogs', 'musicbrainz'] },
+    albums: { destination: 'Shelf', lookup_release_date: true, prefer_cache: false, match_mode: 'relaxed', catalogs: ['discogs', 'musicbrainz'] },
     tracks: null,
   } });
   render(<Providers api={api}><JobSettings job={job} /></Providers>);

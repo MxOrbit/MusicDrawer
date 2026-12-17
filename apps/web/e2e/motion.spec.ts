@@ -4,7 +4,7 @@ import { expect, type APIRequestContext, type Locator, type Page } from '@playwr
 import { makeJob, makeQueueNode } from '../src/test/fakeApi.ts';
 import { createFormatters } from '../src/i18n/format.ts';
 import { SINGLES, SINGLES_DIRECTORY } from './support/fixture.ts';
-import { fileBrowser, inspector, openLibrary, openRunPanel, queueSection, rowCheckbox } from './support/console.ts';
+import { fileBrowser, inspector, openJob, openLibrary, openRunPanel, queueSection, rowCheckbox } from './support/console.ts';
 import { musicPath, scanFolder } from './support/jobs.ts';
 import { test } from './support/test.ts';
 import { text, useLocale } from './support/text.ts';
@@ -38,6 +38,46 @@ async function nextPaint(page: Page): Promise<void> {
   await page.evaluate(() => new Promise<void>((resolve) => {
     requestAnimationFrame(() => resolve());
   }));
+}
+
+async function mainWidth(page: Page): Promise<number> {
+  return page.locator('#main').evaluate((main) => main.getBoundingClientRect().width);
+}
+
+async function mainWidthAfterClose(
+  page: Page,
+  event: 'click' | 'keydown',
+  trigger: () => Promise<void>,
+): Promise<number> {
+  await page.evaluate((type) => {
+    const store = window as typeof window & { __motionMainWidth?: Promise<number> };
+    store.__motionMainWidth = new Promise<number>((resolve, reject) => {
+      const onEvent = (input: Event) => {
+        if (type === 'keydown' && (input as KeyboardEvent).key !== 'Escape') return;
+        document.removeEventListener(type, onEvent);
+        requestAnimationFrame(() => {
+          const main = document.querySelector<HTMLElement>('#main');
+          if (main === null) {
+            reject(new Error('Expected #main.'));
+            return;
+          }
+          resolve(main.getBoundingClientRect().width);
+        });
+      };
+      document.addEventListener(type, onEvent);
+    });
+  }, event);
+  await trigger();
+  return page.evaluate(async () => {
+    const store = window as typeof window & { __motionMainWidth?: Promise<number> };
+    const pending = store.__motionMainWidth;
+    if (pending === undefined) throw new Error('Expected an armed #main width measurement.');
+    try {
+      return await pending;
+    } finally {
+      delete store.__motionMainWidth;
+    }
+  });
 }
 
 async function sampleDrawerFrames(page: Page, trigger: () => Promise<void>, frameCount = 18): Promise<DrawerSample[]> {
@@ -554,5 +594,36 @@ test.describe('English light at 1440px', () => {
 
   test('keeps localized progress accurate and seeks real audio', async ({ page, request }) => {
     await verifyProgressAndAudio(page, request, 'en');
+  });
+
+  test('restores the main column on the first frame after closing docked tag creation and job details', async ({ page, request }) => {
+    await openLibrary(page);
+    const closedWidth = await mainWidth(page);
+    const run = page.getByRole('button', { name: text('library.run'), exact: true });
+    const createPanel = await openRunPanel(page, 'tag');
+    expect(await mainWidth(page)).toBeLessThan(closedWidth);
+    expect(await mainWidthAfterClose(page, 'click', () => createPanel.getByRole('button', {
+      name: text('inspector.closeLabel'),
+      exact: true,
+    }).click())).toBeCloseTo(closedWidth, 0);
+    expect(await run.evaluate((element) => document.activeElement === element)).toBe(true);
+
+    const scan = await scanFolder(request, SINGLES_DIRECTORY);
+    await openJob(page, scan.id);
+    const jobClosedWidth = await mainWidth(page);
+    const details = page.getByRole('button', { name: text('inspector.details'), exact: true });
+    await details.click();
+    const detailsPanel = inspector(page);
+    await expect(detailsPanel.getByRole('heading', { name: text('inspector.jobDetails'), exact: true })).toBeVisible();
+    expect(await mainWidth(page)).toBeLessThan(jobClosedWidth);
+    expect(await mainWidthAfterClose(page, 'keydown', () => page.keyboard.press('Escape'))).toBeCloseTo(jobClosedWidth, 0);
+    expect(await details.evaluate((element) => document.activeElement === element)).toBe(true);
+
+    await page.setViewportSize({ width: 1439, height: 900 });
+    await details.click();
+    await expect(detailsPanel).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.setViewportSize({ width: 1440, height: 900 });
+    expect(await mainWidth(page)).toBeCloseTo(jobClosedWidth, 0);
   });
 });

@@ -1430,6 +1430,7 @@ async fn music_archive_contract(url: &str, store: &Store, fixture: &mut Fixture)
             "destination":"Albums", "directory_template":"{album} ({date})",
             "merge_albums":false, "disc_mode":"custom", "disc_template":"Vol. {disc}",
             "fallback_disc":"Disc", "additional_directory":"Links",
+            "lookup_release_date":true,
             "catalogs":["netease","musicbrainz"], "match_mode":"relaxed", "prefer_cache":false
         },
         "tracks": {

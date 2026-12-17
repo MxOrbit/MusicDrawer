@@ -406,7 +406,7 @@ async fn only_a_track_sharing_an_album_target_waits_for_online_naming() -> Resul
                     "albums": {
                         "destination": "Library",
                         "directory_template": "{album_artist}/{album} ({date})",
-                        "disc_mode": "flat", "catalogs": ["musicbrainz"],
+                        "disc_mode": "flat", "lookup_release_date": true, "catalogs": ["musicbrainz"],
                         "filename_template": "{title}"
                     },
                     "tracks": {
@@ -533,7 +533,7 @@ async fn twelve_online_merge_groups_leave_room_for_an_independent_track() -> Res
                     "albums": {
                         "destination": "Library",
                         "directory_template": "{album_artist}/{album} ({date})",
-                        "catalogs": ["musicbrainz"], "unify_album_metadata": true,
+                        "lookup_release_date": true, "catalogs": ["musicbrainz"], "unify_album_metadata": true,
                         "album_metadata_preference": "online",
                         "unit_selection": {"strategy": "merge"}
                     },

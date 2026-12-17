@@ -129,7 +129,7 @@ async fn online_merge_retries_503_and_publishes_an_independent_group_first() -> 
             "archive_music": {
                 "albums": {
                     "destination": "Library", "directory_template": "{album_artist}/{album} ({date})",
-                    "catalogs": ["musicbrainz"], "prefer_cache": false,
+                    "lookup_release_date": true, "catalogs": ["musicbrainz"], "prefer_cache": false,
                     "unify_album_metadata": true, "album_metadata_preference": "online",
                     "unit_selection": {"strategy": "merge"}
                 },
@@ -248,7 +248,7 @@ async fn shared_cooldown_in_online_merge_leaves_a_task_slot_for_an_independent_s
                     "kind": "archive_music", "directory": inbox,
                     "archive_music": {"albums": {
                         "destination": library, "directory_template": "{album} ({date})",
-                        "catalogs": ["musicbrainz"], "unify_album_metadata": true,
+                        "lookup_release_date": true, "catalogs": ["musicbrainz"], "unify_album_metadata": true,
                         "album_metadata_preference": "online",
                         "unit_selection": {"strategy": "merge"}
                     }}

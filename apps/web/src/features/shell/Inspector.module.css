@@ -138,6 +138,11 @@
     width: 24rem;
   }
 
+  /* A closing inspector releases its column before the exit animation is cleaned up. */
+  .inspector[inert]:not([data-wide]) {
+    display: none;
+  }
+
   .inspector[data-wide] {
     position: fixed;
     inset-block: 0;

@@ -54,3 +54,15 @@
   padding-inline-start: 2.75rem;
 }
 
+@media (min-width: 48em) {
+  .panel {
+    display: flex;
+    flex-direction: column;
+    flex-grow: 1;
+  }
+
+  .body {
+    flex-grow: 1;
+  }
+}
+

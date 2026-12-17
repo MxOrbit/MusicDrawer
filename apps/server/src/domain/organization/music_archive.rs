@@ -81,7 +81,7 @@ pub struct AlbumRule {
     pub additional_directory: Option<String>,
     #[serde(default)]
     pub attachment_policy: AttachmentPolicy,
-    #[serde(default = "enabled")]
+    #[serde(default)]
     pub lookup_release_date: bool,
     #[serde(default = "archive_albums::default_catalogs")]
     pub catalogs: Vec<Catalog>,
@@ -300,7 +300,7 @@ impl Default for AlbumRule {
             release_mode: ReleaseMode::Link,
             additional_directory: None,
             attachment_policy: AttachmentPolicy::Best,
-            lookup_release_date: true,
+            lookup_release_date: false,
             catalogs: archive_albums::default_catalogs(),
             match_mode: MatchMode::Strict,
             prefer_cache: true,
@@ -873,9 +873,19 @@ mod tests {
     #[test]
     fn wire_defaults_are_optional_and_unknown_settings_fail() {
         let defaults: MusicArchiveOptions = from_value(json!({"albums":{}, "tracks":{}})).unwrap();
-        assert_eq!(defaults.albums.unwrap(), AlbumRule::default());
+        let albums = defaults.albums.unwrap();
+        assert!(!albums.lookup_release_date);
+        assert_eq!(albums, AlbumRule::default());
         assert_eq!(defaults.tracks.unwrap(), TrackRule::default());
         assert!(defaults.update_cue);
+        for lookup_release_date in [true, false] {
+            let rule: AlbumRule =
+                from_value(json!({"lookup_release_date": lookup_release_date})).unwrap();
+            assert_eq!(rule.lookup_release_date, lookup_release_date);
+            let serialized = json!(&rule);
+            assert_eq!(serialized["lookup_release_date"], lookup_release_date);
+            assert_eq!(from_value::<AlbumRule>(serialized).unwrap(), rule);
+        }
         for schema in [
             MusicArchiveOptions::schema(),
             AlbumRule::schema(),
@@ -1047,7 +1057,7 @@ mod tests {
             "albums": {"destination":null,"directory_template":"{invalid}","fallback_directory":"..",
                 "disc_mode":"custom","disc_template":"../","release_mode":"copy",
                 "additional_directory":"../", "skip_missing_filename":true,
-                "catalogs":[],"match_mode":"relaxed","prefer_cache":false},
+                "lookup_release_date":true,"catalogs":[],"match_mode":"relaxed","prefer_cache":false},
             "tracks":{"include_album_tracks":true,"destination":"","directory_template":""},
             "update_cue":false,
         }));
@@ -1100,12 +1110,14 @@ mod tests {
             );
         }
         let album = options(
-            json!({"albums":{"destination":"","directory_template":"{album}","fallback_directory":"{date}"}}),
+            json!({"albums":{"destination":"","directory_template":"{album}",
+                "fallback_directory":"{date}","lookup_release_date":true}}),
         );
         assert!(album.albums.as_ref().unwrap().lookup_enabled());
         let hidden = options(
             json!({"albums":{"destination":"","directory_template":"{album}","custom_directory":true,
-            "disc_mode":"flat","disc_template":"..","merge_albums":false,"attachment_policy":"best"}}),
+            "lookup_release_date":true,"disc_mode":"flat","disc_template":"..",
+            "merge_albums":false,"attachment_policy":"best"}}),
         );
         assert!(valid_music_archive_options(&hidden));
         let rule = hidden.albums.unwrap();

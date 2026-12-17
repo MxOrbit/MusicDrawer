@@ -68,7 +68,7 @@ describe('music archive rules', () => {
     const form = defaultMusicArchiveForm();
     form.tracks.includeAlbumTracks = true;
     expect(toMusicArchiveOptions(form)).toMatchObject({
-      albums: { destination: '', merge_albums: true, release_mode: 'link', disc_mode: 'auto', match_mode: 'strict' },
+      albums: { destination: '', merge_albums: true, release_mode: 'link', disc_mode: 'auto', lookup_release_date: false },
       tracks: { destination: '', include_album_tracks: false }, update_cue: true,
     });
     form.albums.enabled = false;
@@ -103,7 +103,7 @@ describe('music archive rules', () => {
     Object.assign(form.albums, {
       layout: 'custom', customFolder: '{album}', fallbackFolder: '{date}/{album}', discMode: 'custom',
       discTemplate: 'Volume {disc}', fallbackDisc: 'Other', filename: 'custom', customName: '{track} - {title}',
-      skipMissingName: true, preferCache: false, releaseMode: 'copy', additional: 'stale', merge: false,
+      skipMissingName: true, lookup: true, preferCache: false, releaseMode: 'copy', additional: 'stale', merge: false,
     });
     form.tracks.layout = 'custom';
     form.tracks.customFolder = '{artist}';
@@ -131,6 +131,7 @@ describe('music archive rules', () => {
   it('only validates and submits sources when the effective template uses them', () => {
     const form = defaultMusicArchiveForm();
     form.albums.catalogs = ['discogs', 'musicbrainz'];
+    form.albums.lookup = true;
     expect(isMusicArchiveFormValid(form, ['musicbrainz'])).toBe(false);
     form.albums.lookup = false;
     expect(isMusicArchiveFormValid(form, ['musicbrainz'])).toBe(true);
@@ -159,7 +160,7 @@ describe('music archive rules', () => {
       albums: {
         destination: '', directory_template: '{album}', merge_albums: false,
         unit_selection: { strategy: 'merge', disposition: 'delete' },
-        unify_album_metadata: true, album_metadata_preference: 'online', match_mode: 'relaxed',
+        unify_album_metadata: true, album_metadata_preference: 'online', lookup_release_date: true, match_mode: 'relaxed',
       },
       tracks: { destination: '', unit_selection: { strategy: 'best', disposition: 'delete' } },
     });

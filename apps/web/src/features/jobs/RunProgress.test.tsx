@@ -27,12 +27,14 @@ it('keeps phase progress mounted when reordered or made indeterminate and settle
 
   rerender(view([{ ...executing, completed: 7, total: null, state: 'waiting' }, enumerating]));
   expect(screen.getByRole('progressbar', { name: 'Processing' })).toBe(execution);
+  expect(execution).toBeEmptyDOMElement();
   expect(execution).not.toHaveAttribute('aria-valuenow');
   expect(execution).not.toHaveAttribute('aria-valuemax');
-  expect(execution).toHaveAttribute('aria-valuetext', expect.stringContaining('7 confirmed'));
+  expect(execution).toHaveAttribute('aria-valuetext', '7 confirmed · Waiting');
   expect(within(execution.closest('li')!).getByText('7 confirmed')).toBeInTheDocument();
 
   rerender(view([{ ...executing, completed: 25 }, cancelling]));
+  expect(screen.getByRole('progressbar', { name: 'Processing' })).toBe(execution);
   expect(execution).toHaveAttribute('aria-valuenow', '25');
   expect(fill()).toHaveStyle({ transform: 'scaleX(0.25)' });
   rerender(view([{ ...executing, completed: 26 }, cancelling]));

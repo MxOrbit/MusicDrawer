@@ -66,6 +66,13 @@
   margin-top: auto;
 }
 
+@media (min-width: 48em) {
+  .main {
+    display: flex;
+    flex-direction: column;
+  }
+}
+
 @media (max-width: 63.99em) {
   .root {
     grid-template-columns: minmax(0, 1fr) auto;

@@ -6,6 +6,12 @@
   min-width: 0;
 }
 
+@media (min-width: 48em) {
+  .page {
+    flex-grow: 1;
+  }
+}
+
 .header {
   position: sticky;
   top: var(--shell-top-bar-height, 0px);

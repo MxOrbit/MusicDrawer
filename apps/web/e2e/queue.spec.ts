@@ -95,12 +95,14 @@ test('keeps stages mounted as partial waits become a full wait', async ({ page }
   await expect(unknown).not.toHaveAttribute('aria-valuenow', /./);
   await expect(unknown).toHaveAttribute('aria-valuetext', /6,682/);
   await unknown.evaluate((el) => { el.setAttribute('data-test-observed-progress', 'original'); });
+  const trackHeight = await unknown.evaluate((el) => el.getBoundingClientRect().height);
 
   fileWaiting = 1;
   snapshot = { ...snapshot, stages: [execution, enumeration] };
   await expect(known).toHaveAttribute('aria-valuenow', '1246');
   await expect(known).toHaveAttribute('aria-valuemax', '3280');
   await expect(known.locator('..')).toHaveAttribute('data-state', 'waiting');
+  await expect(known.locator('> *')).toHaveCount(0);
   await expect(known.locator('..')).toContainText(text('runProgress.elapsed', { time: '01:00' }));
   await expect(known.locator('..')).toContainText(text('runProgress.rate', { rate: 20.77 }));
   await expect(unknown.locator('..')).toHaveAttribute('data-state', 'active');
@@ -112,10 +114,14 @@ test('keeps stages mounted as partial waits become a full wait', async ({ page }
   };
   await expect(unknown.locator('..')).toHaveAttribute('data-state', 'waiting');
   await expect(unknown).toHaveAttribute('data-test-observed-progress', 'original');
+  await expect(unknown.locator('> *')).toHaveCount(0);
+  expect(await unknown.evaluate((el) => el.getBoundingClientRect().height)).toBe(trackHeight);
   await expect(queue.getByText(text('runWait.reason.unavailable'), { exact: false })).toContainText('Waiting for available disk space');
   await expect(queue.getByRole('button', { name: text('queue.cancelJob', { kind: text('jobKind.tag') }) })).toBeAttached();
   snapshot = { ...snapshot, state: 'running', wait: null, stages: [execution, enumeration] };
   await expect(unknown.locator('..')).toHaveAttribute('data-state', 'active');
+  await expect(unknown.locator('> *')).toHaveCount(1);
+  expect(await unknown.evaluate((el) => el.getBoundingClientRect().height)).toBe(trackHeight);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect.poll(() => unknown.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
 });

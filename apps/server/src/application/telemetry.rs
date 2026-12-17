@@ -74,9 +74,15 @@ impl LiveProgress {
         self.stages
             .iter()
             .map(|(&phase, stage)| {
+                // These phases can receive another group until the archive pipeline drains.
+                let pipeline_waiting = self.pipeline
+                    && matches!(
+                        phase,
+                        JobPhase::PlanningArchive | JobPhase::CheckingConflicts
+                    );
                 let state = if self.is_active(phase, stage.workers) {
                     StageState::Active
-                } else if stage.workers > 0 || self.primary == Some(phase) {
+                } else if stage.workers > 0 || self.primary == Some(phase) || pipeline_waiting {
                     StageState::Waiting
                 } else {
                     StageState::Finished
@@ -251,6 +257,7 @@ impl Telemetry {
     pub(super) fn finish_progress(&self, job_id: &str) {
         if let Some(progress) = self.progress.lock().unwrap().get_mut(job_id) {
             progress.primary = None;
+            progress.pipeline = false;
             progress.update_clocks();
         }
     }
@@ -929,6 +936,7 @@ mod tests {
         let executing = telemetry.active_stage("archive", JobPhase::Executing);
         telemetry.archive_stage_completed("archive", JobPhase::PlanningArchive, "x");
         telemetry.archive_stage_completed("archive", JobPhase::PlanningArchive, "x");
+        telemetry.archive_stage_completed("archive", JobPhase::CheckingConflicts, "x");
         let stages = telemetry.job_stages("archive", Some(1));
         assert_eq!(stages.len(), 3);
         assert!(stages.iter().all(|stage| stage.state == StageState::Active));
@@ -943,15 +951,37 @@ mod tests {
         assert_eq!(stages[1].state, StageState::Active);
         assert_eq!(stages[2].state, StageState::Waiting);
         drop(checking);
+        let stages = telemetry.job_stages("archive", Some(1));
+        assert_eq!(stages[0].state, StageState::Active);
+        assert_eq!(stages[1].state, StageState::Waiting);
+        assert_eq!(stages[1].completed, Some(1));
+
+        let checking = telemetry.active_stage("archive", JobPhase::CheckingConflicts);
         assert_eq!(
-            telemetry.job_stages("archive", Some(1))[0].state,
+            telemetry.job_stages("archive", Some(1))[1].state,
             StageState::Active
         );
+        telemetry.archive_stage_completed("archive", JobPhase::CheckingConflicts, "y");
+        drop(checking);
         drop(planning);
-        assert_eq!(
-            telemetry.job_stages("archive", Some(1))[2].completed,
-            Some(1)
+        let stages = telemetry.job_stages("archive", Some(2));
+        assert!(
+            stages
+                .iter()
+                .all(|stage| stage.state == StageState::Waiting)
         );
+        assert_eq!(stages[1].completed, Some(2));
+        assert_eq!(stages[2].completed, Some(2));
+
+        telemetry.set_progress("archive", JobPhase::Finalizing, None, None);
+        let stages = telemetry.job_stages("archive", Some(2));
+        assert!(
+            stages[..3]
+                .iter()
+                .all(|stage| stage.state == StageState::Finished)
+        );
+        assert_eq!(stages[3].state, StageState::Active);
+        assert_eq!(stages[1].completed, Some(2));
         telemetry.clear_progress("archive");
         assert!(telemetry.job_stages("archive", None).is_empty());
         Ok(())

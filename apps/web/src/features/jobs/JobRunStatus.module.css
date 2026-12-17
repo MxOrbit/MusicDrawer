@@ -76,10 +76,6 @@
   transform-origin: left center;
 }
 
-.stage[data-state='waiting'] .progressTrack {
-  --progress-color: var(--mantine-color-yellow-filled);
-}
-
 .progressSweep {
   width: 34%;
 }
