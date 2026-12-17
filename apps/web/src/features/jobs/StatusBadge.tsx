@@ -1,7 +1,9 @@
 import { Badge, Group } from '@mantine/core';
+import { motion } from 'motion/react';
 import { useTranslation } from 'react-i18next';
 import type { CleanupOperation } from '../../api/cleanup';
 import type { ItemStatus, JobKind, JobResult, JobRun, JobState } from '../../api/types';
+import { useReducedUiMotion } from '../../app/motion';
 import { runResultLabel } from './labels';
 import classes from './JobRunStatus.module.css';
 
@@ -18,8 +20,10 @@ const OPERATION_STATUS_COLORS: Record<CleanupOperation['status'], string> = {
 
 export function StatusBadge({ status }: { status: CleanupOperation['status'] }) {
   const { t } = useTranslation();
+  const reduced = useReducedUiMotion();
   return (
-    <Badge variant="light" color={OPERATION_STATUS_COLORS[status]} size="sm">
+    <Badge key={status} component={motion.span} variant="light" color={OPERATION_STATUS_COLORS[status]} size="sm"
+      initial={reduced ? false : { opacity: 0.55 }} animate={{ opacity: 1 }}>
       {t(`jobStatus.${status}`)}
     </Badge>
   );
@@ -43,15 +47,17 @@ const RUN_RESULT_COLORS: Record<JobResult, string> = {
 
 export function RunStatusBadges({ run, compact = false }: { run: Pick<JobRun, 'state' | 'result' | 'reminders'>; compact?: boolean }) {
   const { t } = useTranslation();
+  const reduced = useReducedUiMotion();
   const size = compact ? 'xs' : 'sm';
   const { state, result, reminders } = run;
-  const badge = (text: string, color: string) => (
-    <Badge className={classes.runBadge} variant="light" size={size} color={color}>{text}</Badge>
+  const badge = (text: string, color: string, status?: string) => (
+    <Badge key={status} component={motion.span} className={classes.runBadge} variant="light" size={size} color={color}
+      initial={reduced ? false : { opacity: 0.55 }} animate={{ opacity: 1 }}>{text}</Badge>
   );
   return (
     <Group gap={4} className={classes.runBadges}>
-      {badge(t(`jobStatus.${state}`), RUN_STATE_COLORS[state])}
-      {result === null ? null : badge(runResultLabel(t, result), RUN_RESULT_COLORS[result])}
+      {badge(t(`jobStatus.${state}`), RUN_STATE_COLORS[state], state)}
+      {result === null ? null : badge(runResultLabel(t, result), RUN_RESULT_COLORS[result], result)}
       {reminders.needs_review > 0 ? badge(t('jobReminders.needsReview', { count: reminders.needs_review }), 'yellow') : null}
       {reminders.related_incomplete > 0 ? badge(t('jobReminders.relatedIncomplete', { count: reminders.related_incomplete }), 'orange') : null}
     </Group>

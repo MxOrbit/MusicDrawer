@@ -4,6 +4,7 @@ import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import { isJobActive, isMainQueueNode, type Job, type JobKind, type JobResult, type JobRun, type JobState, type JobTrigger, type QueueNode } from '../../api/types';
+import { MotionFade } from '../../app/MotionFade';
 import { useFormatters } from '../../i18n/format';
 import { jobScopeLabel, runResultLabel } from '../jobs/labels';
 import { useJobHistory } from '../jobs/queries';
@@ -125,20 +126,26 @@ export function HistoryPage() {
       </div>
 
       {error ? (
-        <Alert color="red" role="alert">
-          {t('queue.loadFailed')}{' '}
-          <Button size="compact-sm" variant="default" onClick={refresh}>{t('recent.retry')}</Button>
-        </Alert>
+        <MotionFade>
+          <Alert color="red" role="alert">
+            {t('queue.loadFailed')}{' '}
+            <Button size="compact-sm" variant="default" onClick={refresh}>{t('recent.retry')}</Button>
+          </Alert>
+        </MotionFade>
       ) : null}
       {history.isError ? (
-        <Alert color="red" role="alert">
-          <Group justify="space-between">
-            <Text size="sm">{t('recent.loadFailed')}</Text>
-            <Button size="compact-sm" variant="default" onClick={() => void history.refetch()}>{t('recent.retry')}</Button>
-          </Group>
-        </Alert>
+        <MotionFade>
+          <Alert color="red" role="alert">
+            <Group justify="space-between">
+              <Text size="sm">{t('recent.loadFailed')}</Text>
+              <Button size="compact-sm" variant="default" onClick={() => void history.refetch()}>{t('recent.retry')}</Button>
+            </Group>
+          </Alert>
+        </MotionFade>
       ) : null}
-      {history.isPending ? <Group justify="center" p="md" role="status" aria-label={t('jobControl.loading')}><Loader size="sm" /></Group> : null}
+      {history.isPending ? (
+        <MotionFade><Group justify="center" p="md" role="status" aria-label={t('jobControl.loading')}><Loader size="sm" /></Group></MotionFade>
+      ) : null}
 
       {listeners.length > 0 || pinned.length > 0 ? (
         <section aria-labelledby={activeHeadingId} className={historyClasses.active}>
@@ -158,7 +165,7 @@ export function HistoryPage() {
         </>
       ) : null}
       {history.isSuccess && !pending && !error && listeners.length === 0 && pinned.length === 0 && finished.length === 0 ? (
-        <div className={classes.empty}><Text fw={500}>{t('history.empty')}</Text></div>
+        <MotionFade className={classes.empty}><Text fw={500}>{t('history.empty')}</Text></MotionFade>
       ) : null}
       {history.hasNextPage ? (
         <Group justify="center">

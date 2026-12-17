@@ -1,11 +1,12 @@
 import { Link } from 'react-router';
-import { Alert, Button, Group, Loader, Modal, Stack, Text } from '@mantine/core';
+import { Alert, Button, Group, Loader, Stack, Text } from '@mantine/core';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
 import { errorLabel, reasonLabel } from '../jobs/labels';
 import classes from './Duplicates.module.css';
 import { reloadGroups, useDeleteDuplicates, useDeletionPreview } from './queries';
+import { MotionModal as Modal } from '../../app/MotionModal';
 
 interface DeleteDuplicatesModalProps {
   jobId: string;

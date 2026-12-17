@@ -1,5 +1,6 @@
 import { Button, Checkbox } from '@mantine/core';
 import { useWindowVirtualizer } from '@tanstack/react-virtual';
+import { motion } from 'motion/react';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { JobKind } from '../../api/types';
@@ -132,9 +133,6 @@ export function FileList({
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const pendingFocus = useRef<string | null>(null);
   const pendingAlbumOrigin = useRef(scroll.albumOrigin);
-  const signatures = useRef(new Map<string, string>());
-  const [flashing, setFlashing] = useState<ReadonlySet<string>>(new Set());
-  const flashTimer = useRef(0);
   const anchor = useRef<{ key: string; offset: number; index: number } | null>(null);
   const lastVisibleIndex = virtualRows[virtualRows.length - 1]?.index ?? -1;
 
@@ -189,25 +187,6 @@ export function FileList({
       window.removeEventListener('scroll', onScroll);
     };
   }, [scroll, virtualizer, rows]);
-
-  useEffect(() => {
-    const next = new Map<string, string>();
-    const changed: string[] = [];
-    for (const row of rows) {
-      const signature = `${row.current?.revision ?? ''}|${row.current?.availability ?? ''}|${row.result?.status ?? ''}|${row.result?.reason ?? ''}|${row.result?.actual_path ?? ''}|${row.result?.updated_fields.join(',') ?? ''}`;
-      const previous = signatures.current.get(row.key);
-      if (previous !== undefined && previous !== signature) changed.push(row.key);
-      next.set(row.key, signature);
-    }
-    signatures.current = next;
-    if (changed.length > 0) {
-      window.clearTimeout(flashTimer.current);
-      setFlashing(new Set(changed));
-      flashTimer.current = window.setTimeout(() => setFlashing(new Set()), 600);
-    }
-  }, [rows]);
-
-  useEffect(() => () => window.clearTimeout(flashTimer.current), []);
 
   useEffect(() => {
     const key = pendingFocus.current;
@@ -302,7 +281,7 @@ export function FileList({
   }
 
   return (
-    <div ref={frameRef} data-stale={stale || undefined} className={classes.frame}>
+    <motion.div ref={frameRef} initial={false} animate={{ opacity: stale ? 0.6 : 1 }}>
       <div className={classes.sticky}>
         {variant === 'job' ? (
           <div className={rowClasses.row} data-variant="job" data-groups role="group" aria-label={t('fileList.groupsLabel')}>
@@ -361,7 +340,6 @@ export function FileList({
                 kind={kind}
                 selected={selected.has(row.fileId ?? '') && row.fileId !== null}
                 tabbable={row.key === tabKey}
-                flash={flashing.has(row.key)}
                 onToggle={onToggle}
                 onView={onView}
                 onCopyPath={onCopyPath}
@@ -377,6 +355,6 @@ export function FileList({
           </Button>
         </div>
       ) : null}
-    </div>
+    </motion.div>
   );
 }

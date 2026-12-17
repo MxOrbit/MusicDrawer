@@ -1,4 +1,4 @@
-import { Alert, Button, Group, Loader, Modal, Stack, Text, Title } from '@mantine/core';
+import { Alert, Button, Group, Loader, Stack, Text, Title } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { useMutation } from '@tanstack/react-query';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -12,6 +12,7 @@ import { useFormatters } from '../../i18n/format';
 import { PageControls } from '../cleanup/CleanupPaging';
 import { errorLabel } from '../jobs/labels';
 import classes from './LibraryDeletion.module.css';
+import { MotionModal as Modal } from '../../app/MotionModal';
 
 const PREVIEW_PAGE_SIZE = 50;
 const PATH_KINDS: readonly LibraryDeleteEntry['kind'][] = ['audio', 'lyrics', 'attachment', 'directory', 'managed_link', 'symlink'];
@@ -118,7 +119,6 @@ export function LibraryDeletionModal({ scope, onClose, onQueued }: {
       closeOnClickOutside={false}
       closeOnEscape={!submit.isPending}
       returnFocus={false}
-      data-mantine-modal
       classNames={{ content: classes.dialog, body: classes.dialogBody, title: classes.dialogTitle }}
     >
       {job ? (

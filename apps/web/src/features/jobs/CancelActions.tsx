@@ -1,4 +1,4 @@
-import { Alert, Button, Group, Menu, Modal, Stack, Text } from '@mantine/core';
+import { Alert, Button, Group, Menu, Stack, Text } from '@mantine/core';
 import { useMutation } from '@tanstack/react-query';
 import { useId, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -9,6 +9,7 @@ import { errorLabel } from './labels';
 import { useCancelJob } from './queries';
 import { workflowStepLabel } from './workflow';
 import { useWorkflowSummary } from './workflowQueries';
+import { MotionModal as Modal } from '../../app/MotionModal';
 
 type CancelActionsProps = {
   job: Pick<Job, 'id' | 'kind' | 'state' | 'stages'>;

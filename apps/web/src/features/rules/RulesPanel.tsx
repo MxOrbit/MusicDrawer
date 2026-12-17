@@ -1,11 +1,13 @@
-import { Alert, Button, Group, Loader, Modal, Stack, Text, Title } from '@mantine/core';
+import { Alert, Button, Group, Loader, Stack, Text, Title } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { useMutation } from '@tanstack/react-query';
+import { AnimatePresence } from 'motion/react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../../api/ApiProvider';
 import { ApiError } from '../../api/errors';
 import type { TaskRule } from '../../api/types';
+import { MotionListItem } from '../../app/MotionListItem';
 import { useFormatters } from '../../i18n/format';
 import { AffectedRunsNotice, type AutomationNotice } from '../sources/AffectedRunsNotice';
 import { useDeleteRule, useRuleReferences, useRules } from './queries';
@@ -14,6 +16,7 @@ import { isStaleRuleError, RuleEditorError, type RuleReload } from './RuleEditor
 import { RuleReferences } from './RulesPanelReferences';
 import { RuleSummary } from './RuleSummary';
 import classes from './RulesPanel.module.css';
+import { MotionModal as Modal } from '../../app/MotionModal';
 
 type Dialog = { action: 'create' } | { action: 'edit' | 'delete'; rule: TaskRule };
 
@@ -36,7 +39,8 @@ export function RulesPanel() {
 
   useLayoutEffect(() => {
     if (dialog !== null || dialogTrigger.current === null) return;
-    const trigger = dialogTrigger.current.isConnected ? dialogTrigger.current : createButton.current;
+    const previous = dialogTrigger.current;
+    const trigger = previous.isConnected && !previous.closest(`.${classes.row}[inert]`) ? previous : createButton.current;
     dialogTrigger.current = null;
     trigger?.focus({ preventScroll: true });
   }, [dialog]);
@@ -56,6 +60,7 @@ export function RulesPanel() {
 
   const original = dialog && dialog.action !== 'create' ? dialog.rule : undefined;
   const versionKey = original ? `${original.id}/${original.version}` : 'new';
+  const ruleOrder = JSON.stringify(rules.data?.map(({ id }) => id) ?? []);
 
   return (
     <Stack className={classes.panel} gap="md">
@@ -78,10 +83,10 @@ export function RulesPanel() {
         </Alert>
       ) : null}
       {rules.isSuccess && rules.data.length === 0 ? <Text c="var(--md-ink-muted)" size="sm">{t('rules.empty')}</Text> : null}
-      {rules.data && rules.data.length > 0 ? (
-        <ul className={classes.list} role="list" aria-label={t('rules.title')}>
-          {rules.data.map((rule) => (
-            <li className={classes.row} key={rule.id}>
+      <ul className={classes.list} role="list" aria-label={t('rules.title')}>
+        <AnimatePresence initial={false} mode="popLayout">
+          {rules.data?.map((rule) => (
+            <MotionListItem className={classes.row} key={rule.id} layoutDependency={ruleOrder}>
               <Stack className={classes.identity} gap={2} id={`rule-${rule.id}`}>
                 <Text fw={600}><bdi>{rule.name}</bdi></Text>
                 <Text size="xs" c="var(--md-ink-muted)">{t(`jobKind.${rule.config.kind}`)} · {t('rules.version', { version: format.number(rule.version) })}</Text>
@@ -97,10 +102,10 @@ export function RulesPanel() {
                   {t('rules.delete')}
                 </Button>
               </Group>
-            </li>
+            </MotionListItem>
           ))}
-        </ul>
-      ) : null}
+        </AnimatePresence>
+      </ul>
       {dialog?.action === 'delete' ? (
         <DeleteRuleDialog key={versionKey} rule={dialog.rule} reload={reload} onClose={() => setDialog(null)} onDeleted={(runs) => finish('deleted', runs)} />
       ) : dialog ? (

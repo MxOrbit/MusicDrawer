@@ -1,8 +1,10 @@
 import { ActionIcon, Badge, Checkbox, Tooltip, UnstyledButton, VisuallyHidden } from '@mantine/core';
 import { IconAlertCircle, IconArrowBackUp, IconCopy, IconFileOff, IconFileText, IconPhoto } from '@tabler/icons-react';
-import { memo, type ReactNode } from 'react';
+import { useAnimate } from 'motion/react';
+import { memo, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { FileResult, InventoryChange, JobKind } from '../../api/types';
+import { uiTransition, useReducedUiMotion } from '../../app/motion';
 import { useFormatters } from '../../i18n/format';
 import { isAttachmentRecoveryResult, reasonLabel, resultReasons, tagFieldLabel } from '../jobs/labels';
 import { OUTCOME_COLORS, outcomeLabel } from '../jobs/outcomes';
@@ -31,14 +33,12 @@ export interface FileRowProps {
   selected: boolean;
   /** The one row of the list that Tab reaches. Its controls are tabbable, the others are reached with the arrow keys. */
   tabbable: boolean;
-  /** The row's content changed in the last moment. */
-  flash: boolean;
   onToggle: (key: string, shiftKey: boolean) => void;
   onView: (row: ListRow) => void;
   onCopyPath: (path: string) => void;
 }
 
-export const FileRow = memo(function FileRow({ row, variant, kind, selected, tabbable, flash, onToggle, onView, onCopyPath }: FileRowProps) {
+export const FileRow = memo(function FileRow({ row, variant, kind, selected, tabbable, onToggle, onView, onCopyPath }: FileRowProps) {
   const { t } = useTranslation();
   const path = rowPath(row);
   const { name } = splitFilePath(path);
@@ -46,6 +46,22 @@ export const FileRow = memo(function FileRow({ row, variant, kind, selected, tab
   const tombstone = isTombstone(row);
   const selectable = isSelectable(row);
   const run = variant === 'job' && row.result !== null ? <RunZone result={row.result} kind={kind ?? 'scan'} /> : null;
+  const [element, animate] = useAnimate<HTMLDivElement>();
+  const reduced = useReducedUiMotion();
+  const signature = JSON.stringify([row.current?.revision, row.current?.availability, path, row.result?.status,
+    row.result?.reason, row.result?.actual_path, row.result?.updated_fields]);
+  const previous = useRef(signature);
+  useLayoutEffect(() => {
+    const changed = previous.current !== signature;
+    previous.current = signature;
+    const node = element.current;
+    if (node === null || !changed || reduced) return;
+    const animation = animate(node, { '--row-highlight': ['85%', '0%'] }, uiTransition);
+    return () => {
+      animation.stop();
+      node.style.removeProperty('--row-highlight');
+    };
+  }, [animate, element, reduced, signature]);
 
   const checkbox = (
     <Checkbox
@@ -77,7 +93,7 @@ export const FileRow = memo(function FileRow({ row, variant, kind, selected, tab
   if (tombstone) {
     const attachment = state === 'unidentified' && isAttachmentRecoveryResult(row.result);
     return (
-      <div className={classes.row} data-variant={variant} data-tombstone data-state={state} data-flash={flash || undefined}>
+      <div ref={element} className={classes.row} data-variant={variant} data-tombstone data-state={state}>
         {attachment ? null : checkbox}
         <div className={classes.main}>
           <span className={classes.tombstoneName}>
@@ -109,7 +125,7 @@ export const FileRow = memo(function FileRow({ row, variant, kind, selected, tab
   }
 
   return (
-    <div className={classes.row} data-variant={variant} data-selected={selected || undefined} data-state={state} data-flash={flash || undefined}>
+    <div ref={element} className={classes.row} data-variant={variant} data-selected={selected || undefined} data-state={state}>
       {checkbox}
       <CurrentFile row={row} path={path} name={name} tabbable={tabbable} onView={onView} copyButton={copyButton} linkAlbum={variant === 'console'} />
       {run}

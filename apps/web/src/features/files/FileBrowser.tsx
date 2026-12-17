@@ -18,6 +18,7 @@ import { useApi } from '../../api/ApiProvider';
 import type { ListQuery } from '../../api/query';
 import { ApiError } from '../../api/errors';
 import { isJobActive, type FileJobKind, type Job, type JobKind } from '../../api/types';
+import { MotionFade } from '../../app/MotionFade';
 import { useViewState, useViewStore } from '../console/viewStore';
 import type { InspectorRequest, ActionTarget } from '../shell/inspectorRequest';
 import { useShell } from '../shell/ShellContext';
@@ -484,7 +485,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
         <div className={classes.loadLine}>
           {selecting ? (
             <>
-              <Loader size="xs" />
+              <MotionFade><Loader size="xs" /></MotionFade>
               <Text size="sm" role="status">{selecting === 'retry'
                 ? t('selection.validatingRetry', { defaultValue: 'Checking the selected files…' })
                 : t('selection.loadingMatching')}</Text>
@@ -495,31 +496,31 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
               <Text size="sm" c="dimmed" role="status">
                 {initialLoad ? t('files.loadingMore') : matching === null ? '' : t(variant === 'job' ? 'fileList.selectableMatching' : 'fileList.matching', { count: matching })}
               </Text>
-              {message ? <Text size="sm" c="dimmed" role="status" aria-live="polite">{message}</Text> : null}
+              {message ? <MotionFade><Text size="sm" c="dimmed" role="status" aria-live="polite">{message}</Text></MotionFade> : null}
             </>
           )}
           {active ? <Text size="sm" c="dimmed">{t('fileList.updatingLive')}</Text> : null}
         </div>
 
         {failed ? (
-          <Alert color="red" role="alert">
+          <MotionFade><Alert color="red" role="alert">
             <Group justify="space-between">
               <Text size="sm">{t('files.loadFailed')}</Text>
               <Button size="compact-sm" variant="default" onClick={refresh}>{t('files.retry')}</Button>
             </Group>
-          </Alert>
+          </Alert></MotionFade>
         ) : null}
 
         {emptyList ? (
           selectedOnly || (filtersActive && !emptyStateFirst) ? (
-            <div className={classes.empty}>
+            <MotionFade className={classes.empty}>
               <Text fw={500}>{selectedOnly ? t('fileList.noSelected') : t('fileList.noMatches')}</Text>
               <div className={classes.emptyActions}>
                 <Button variant="default" onClick={() => update({ search: '', conditions: [], selectedOnly: false })}>{t('filters.clear')}</Button>
               </div>
-            </div>
+            </MotionFade>
           ) : (
-            emptyState
+            emptyState ? <MotionFade>{emptyState}</MotionFade> : null
           )
         ) : (
           <FileList

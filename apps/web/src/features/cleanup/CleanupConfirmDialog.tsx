@@ -1,4 +1,4 @@
-import { Alert, Button, Group, Modal, Stack, Text } from '@mantine/core';
+import { Alert, Button, Group, Stack, Text } from '@mantine/core';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -8,6 +8,7 @@ import { errorLabel } from '../jobs/labels';
 import type { CleanupConfirmation } from './confirmation';
 import { refreshCleanup } from './queries';
 import classes from './Cleanup.module.css';
+import { MotionModal as Modal } from '../../app/MotionModal';
 
 export function CleanupConfirmDialog({ jobId, selection, onAccept, onClose }: {
   jobId: string;

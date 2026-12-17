@@ -8,7 +8,7 @@ import { createFakeApi, makeJob } from '../../test/fakeApi';
 import { JobStatisticsPanel } from './JobStatistics';
 
 afterEach(async () => {
-  await appI18n.changeLanguage('en');
+  await act(() => appI18n.changeLanguage('en'));
 });
 
 it('refreshes a cancelled sender until its last shared response is recorded', async () => {
@@ -55,16 +55,18 @@ it('gives the localized sample count its own element and preserves keyboard togg
   render(<Providers api={api}><JobStatisticsPanel job={job} /></Providers>);
   const toggle = screen.getByRole('button', { name: appI18n.t('jobControl.statistics') });
   const details = document.getElementById(toggle.getAttribute('aria-controls')!);
-  expect(details).not.toBeVisible();
+  const expanded = within(details!);
+  const cumulative = appI18n.t('jobControl.cumulativeTime');
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  expect(expanded.queryByRole('heading', { name: cumulative })).not.toBeInTheDocument();
   expect(await screen.findByText('04:03')).toBeVisible();
 
   toggle.focus();
   await user.keyboard('{Enter}');
   expect(toggle).toHaveAttribute('aria-expanded', 'true');
-  expect(details).toBeVisible();
-  const expanded = within(details!);
+  expect(expanded.getByRole('heading', { name: cumulative })).toBeVisible();
   const sample = expanded.getByText('统计 6,686 个文件');
-  expect(sample.parentElement).toBe(expanded.getByText('0.46秒'));
+  expect(sample.parentElement).toBe(expanded.getByText('0.46秒').closest('dd'));
   expect(expanded.getByText('04:03')).toBeVisible();
   expect(expanded.getByText('36:10')).toBeVisible();
   const format = createFormatters('zh-CN');
@@ -74,7 +76,7 @@ it('gives the localized sample count its own element and preserves keyboard togg
   await user.keyboard(' ');
   expect(toggle).toHaveAttribute('aria-expanded', 'false');
   expect(toggle).toHaveFocus();
-  expect(details).not.toBeVisible();
+  expect(expanded.queryByRole('heading', { name: cumulative })).not.toBeInTheDocument();
   expect(screen.queryByText('统计 6,686 个文件')).not.toBeInTheDocument();
 });
 

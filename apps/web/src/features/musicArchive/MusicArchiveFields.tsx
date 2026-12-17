@@ -3,6 +3,7 @@ import { useDisclosure } from '@mantine/hooks';
 import { IconChevronDown, IconDisc, IconMusic } from '@tabler/icons-react';
 import { useEffect, useId, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { MotionDisclosure } from '../../app/MotionDisclosure';
 import { TemplateInput } from '../archive/TemplateInput';
 import { ALBUM_FOLDER_FIELDS, ARCHIVE_FIELDS, type ArchiveTemplateError } from '../archive/options';
 import { DirectoryPicker } from '../library/DirectoryPicker';
@@ -52,7 +53,9 @@ function Disclosure({ label, summary, children, invalid = false }: {
         {!opened && summary ? <Text component="span" size="xs" c="dimmed" className={classes.summary}>{summary}</Text> : null}
         <IconChevronDown size={16} aria-hidden />
       </button>
-      <div id={id} hidden={!opened}>{opened ? <Stack gap="sm" mt="xs" mb="xs">{children}</Stack> : null}</div>
+      <MotionDisclosure id={id} open={opened}>
+        <Stack gap="sm" py="xs">{children}</Stack>
+      </MotionDisclosure>
     </div>
   );
 }
@@ -112,13 +115,13 @@ function Fallback({ disc, fields, error, value, onChange }: {
         value={value === null ? 'skip' : 'fallback'}
         data={[{ value: 'skip', label: t('musicArchive.skip') }, { value: 'fallback', label: t('musicArchive.fallback') }]}
         onChange={(event) => onChange(event.currentTarget.value === 'skip' ? null : '')} />
-      {value !== null ? (
+      <MotionDisclosure open={value !== null}>
         <Stack gap={4}>
           <Template label={t(disc ? 'musicArchive.fallbackDisc' : 'musicArchive.fallbackFolder')}
-            value={value} fields={fields} error={error} onChange={onChange} />
+            value={value ?? ''} fields={fields} error={error} onChange={onChange} />
           <Text size="xs" c="dimmed">{t('musicArchive.fallbackHint')}</Text>
         </Stack>
-      ) : null}
+      </MotionDisclosure>
     </>
   );
 }
@@ -139,15 +142,17 @@ function DiscFields({ rule, update, showErrors }: {
           { value: 'custom', label: t('musicArchive.custom') },
         ]}
         onChange={(event) => update({ discMode: event.currentTarget.value as AlbumPaths['discMode'] })} />
-      {rule.discMode === 'auto' ? <Text size="xs" c="dimmed">{t('musicArchive.discAutoHint')}</Text> : null}
-      {rule.discMode === 'custom' ? (
-        <>
+      <MotionDisclosure open={rule.discMode === 'auto'}>
+        <Text size="xs" c="dimmed">{t('musicArchive.discAutoHint')}</Text>
+      </MotionDisclosure>
+      <MotionDisclosure open={rule.discMode === 'custom'}>
+        <Stack gap="sm">
           <Template label={t('musicArchive.discTemplate')} value={rule.discTemplate} fields={['disc']}
             error={showErrors ? errors.disc : null} onChange={(discTemplate) => update({ discTemplate })} />
           <Fallback disc fields={['disc']} value={rule.fallbackDisc} error={showErrors ? errors.fallbackDisc : null}
             onChange={(fallbackDisc) => update({ fallbackDisc })} />
-        </>
-      ) : null}
+        </Stack>
+      </MotionDisclosure>
     </>
   );
 }
@@ -175,21 +180,21 @@ function PathFields({ rule, update, showErrors, children }: {
           { value: 'custom', label: t('musicArchive.custom') },
         ]}
         onChange={(event) => update({ layout: event.currentTarget.value })} />
-      {rule.layout !== 'keep' ? (
-        <>
+      <MotionDisclosure open={rule.layout !== 'keep'}>
+        <Stack gap="sm">
           {layoutHint ? <Text size="xs" c="dimmed">{t(`archiveAlbums.layoutDescriptions.${layoutHint}`)}</Text> : null}
           <FolderPicker path={rule.destination} onChange={(destination) => update({ destination })} />
-          {rule.layout === 'custom' ? (
-            <>
+          <MotionDisclosure open={rule.layout === 'custom'}>
+            <Stack gap="sm">
               <Template label={t('archive.folderTemplate')} fields={fields} value={rule.customFolder}
                 onChange={(customFolder) => update({ customFolder })} error={showErrors ? errors.folder : null} />
               <Fallback fields={fields} value={rule.fallbackFolder} error={showErrors ? errors.fallbackFolder : null}
                 onChange={(fallbackFolder) => update({ fallbackFolder })} />
-            </>
-          ) : null}
+            </Stack>
+          </MotionDisclosure>
           {children}
-        </>
-      ) : null}
+        </Stack>
+      </MotionDisclosure>
       <NativeSelect label={t('musicArchive.name')} value={rule.filename}
         data={[
           { value: 'keep', label: t('musicArchive.keepName') },
@@ -197,8 +202,8 @@ function PathFields({ rule, update, showErrors, children }: {
           { value: 'custom', label: t('musicArchive.custom') },
         ]}
         onChange={(event) => update({ filename: event.currentTarget.value })} />
-      {rule.filename === 'custom' ? (
-        <>
+      <MotionDisclosure open={rule.filename === 'custom'}>
+        <Stack gap="sm">
           <Template label={t('archive.filenameTemplate')} value={rule.customName} fields={ARCHIVE_FIELDS}
             error={showErrors ? errors.filename : null} onChange={(customName) => update({ customName })} />
           {rule.layout === 'keep' ? <Text size="xs" c="dimmed">{t('musicArchive.renameMissing')}</Text> : (
@@ -206,10 +211,11 @@ function PathFields({ rule, update, showErrors, children }: {
               data={[{ value: 'keep', label: t('musicArchive.nameFallback') }, { value: 'skip', label: t('musicArchive.skip') }]}
               onChange={(event) => update({ skipMissingName: event.currentTarget.value === 'skip' })} />
           )}
-        </>
-      ) : rule.filename !== 'keep' ? (
+        </Stack>
+      </MotionDisclosure>
+      <MotionDisclosure open={rule.filename !== 'custom' && rule.filename !== 'keep'}>
         <Text size="xs" c="dimmed">{t(rule.layout === 'keep' ? 'musicArchive.renameMissing' : 'musicArchive.nameHint')}</Text>
-      ) : null}
+      </MotionDisclosure>
     </Disclosure>
   );
 }
@@ -221,69 +227,71 @@ function UnitSelectionFields({ rule, update, directoryError }: {
 }) {
   const { t } = useTranslation();
   const { output, unitSelection } = rule;
-  if (rule.layout === 'keep') return null;
   return (
-    <Stack gap="xs" className={classes.selection}>
-      <Radio.Group label={t('musicArchive.selection.strategyLabel')} value={unitSelection.strategy}
-        onChange={(value) => {
-          const strategy = unitStrategies.find((choice) => choice === value);
-          if (strategy) update({ unitSelection: { ...unitSelection, strategy } });
-        }}>
-        <div className={classes.radioChoices}>
-          {unitStrategies.filter((choice) => output !== 'link' || choice !== 'merge').map((choice) => (
-            <Radio key={choice} value={choice} label={t(`musicArchive.selection.strategy.${choice}`)} />
-          ))}
-        </div>
-      </Radio.Group>
-      {unitSelection.strategy !== 'independent' && output === 'move' ? (
-        <Radio.Group label={t('musicArchive.selection.dispositionLabel')} value={unitSelection.disposition}
-          description={unitSelection.disposition === 'standard_path' ? t('musicArchive.selection.standardPathHint') : undefined}
+    <MotionDisclosure open={rule.layout !== 'keep'}>
+      <Stack gap="xs" className={classes.selection}>
+        <Radio.Group label={t('musicArchive.selection.strategyLabel')} value={unitSelection.strategy}
           onChange={(value) => {
-            const disposition = loserDispositions.find((choice) => choice === value);
-            if (disposition) update({ unitSelection: { ...unitSelection, disposition } });
+            const strategy = unitStrategies.find((choice) => choice === value);
+            if (strategy) update({ unitSelection: { ...unitSelection, strategy } });
           }}>
           <div className={classes.radioChoices}>
-            {loserDispositions.map((choice) => (
-              <Radio key={choice} value={choice} label={t(`musicArchive.selection.disposition.${choice}`)}
-                classNames={choice === 'delete' ? { label: classes.deleteChoice } : undefined} />
+            {unitStrategies.filter((choice) => output !== 'link' || choice !== 'merge').map((choice) => (
+              <Radio key={choice} value={choice} label={t(`musicArchive.selection.strategy.${choice}`)} />
             ))}
           </div>
         </Radio.Group>
-      ) : null}
-      {unitSelection.disposition === 'move_to_directory' ? (
-        <Stack gap={4}>
-          <FolderPicker kind="copies" path={unitSelection.directory}
-            error={directoryError ? t(`musicArchive.selection.${directoryError}`) : undefined}
-            onChange={(directory) => update({ unitSelection: { ...unitSelection, directory } })} />
-          <Text size="xs" c="dimmed">{t('musicArchive.selection.directoryHint')}</Text>
-        </Stack>
-      ) : null}
-    </Stack>
+        <MotionDisclosure open={unitSelection.strategy !== 'independent' && output === 'move'}>
+          <Radio.Group label={t('musicArchive.selection.dispositionLabel')} value={unitSelection.disposition}
+            description={unitSelection.disposition === 'standard_path' ? t('musicArchive.selection.standardPathHint') : undefined}
+            onChange={(value) => {
+              const disposition = loserDispositions.find((choice) => choice === value);
+              if (disposition) update({ unitSelection: { ...unitSelection, disposition } });
+            }}>
+            <div className={classes.radioChoices}>
+              {loserDispositions.map((choice) => (
+                <Radio key={choice} value={choice} label={t(`musicArchive.selection.disposition.${choice}`)}
+                  classNames={choice === 'delete' ? { label: classes.deleteChoice } : undefined} />
+              ))}
+            </div>
+          </Radio.Group>
+        </MotionDisclosure>
+        <MotionDisclosure open={unitSelection.disposition === 'move_to_directory'}>
+          <Stack gap={4}>
+            <FolderPicker kind="copies" path={unitSelection.directory}
+              error={directoryError ? t(`musicArchive.selection.${directoryError}`) : undefined}
+              onChange={(directory) => update({ unitSelection: { ...unitSelection, directory } })} />
+            <Text size="xs" c="dimmed">{t('musicArchive.selection.directoryHint')}</Text>
+          </Stack>
+        </MotionDisclosure>
+      </Stack>
+    </MotionDisclosure>
   );
 }
 
 function AlbumMetadataFields({ rule, update }: { rule: AlbumPaths; update: (patch: Partial<AlbumPaths>) => void }) {
   const { t } = useTranslation();
-  if (!supportsAlbumMetadata(rule)) return null;
   return (
-    <Stack gap="xs" className={classes.selection}>
-      <Checkbox label={t('musicArchive.selection.unify')} description={t('musicArchive.selection.unifyHint')}
-        checked={rule.unifyAlbumMetadata} onChange={(event) => update({ unifyAlbumMetadata: event.currentTarget.checked })} />
-      {rule.unifyAlbumMetadata ? (
-        <Radio.Group label={t('musicArchive.selection.preferenceLabel')} value={rule.albumMetadataPreference}
-          description={usesOnlineAlbumMetadata(rule) ? t('musicArchive.selection.strictOnline') : undefined}
-          onChange={(value) => {
-            const preference = metadataPreferences.find((choice) => choice === value);
-            if (preference) update({ albumMetadataPreference: preference });
-          }}>
-          <div className={classes.radioChoices}>
-            {metadataPreferences.filter((preference) => rule.lookup || preference !== 'online').map((preference) => (
-              <Radio key={preference} value={preference} label={t(`musicArchive.selection.preference.${preference}`)} />
-            ))}
-          </div>
-        </Radio.Group>
-      ) : null}
-    </Stack>
+    <MotionDisclosure open={supportsAlbumMetadata(rule)}>
+      <Stack gap="xs" className={classes.selection}>
+        <Checkbox label={t('musicArchive.selection.unify')} description={t('musicArchive.selection.unifyHint')}
+          checked={rule.unifyAlbumMetadata} onChange={(event) => update({ unifyAlbumMetadata: event.currentTarget.checked })} />
+        <MotionDisclosure open={rule.unifyAlbumMetadata}>
+          <Radio.Group label={t('musicArchive.selection.preferenceLabel')} value={rule.albumMetadataPreference}
+            description={usesOnlineAlbumMetadata(rule) ? t('musicArchive.selection.strictOnline') : undefined}
+            onChange={(value) => {
+              const preference = metadataPreferences.find((choice) => choice === value);
+              if (preference) update({ albumMetadataPreference: preference });
+            }}>
+            <div className={classes.radioChoices}>
+              {metadataPreferences.filter((preference) => rule.lookup || preference !== 'online').map((preference) => (
+                <Radio key={preference} value={preference} label={t(`musicArchive.selection.preference.${preference}`)} />
+              ))}
+            </div>
+          </Radio.Group>
+        </MotionDisclosure>
+      </Stack>
+    </MotionDisclosure>
   );
 }
 
@@ -314,39 +322,44 @@ function AlbumOptions({ rule, update }: {
           <Checkbox label={t(namingLookup ? 'archiveAlbums.lookupReleaseDate' : 'musicArchive.selection.useOnline')}
             description={lookupHint}
             checked={rule.lookup} onChange={(event) => update({ lookup: event.currentTarget.checked })} />
-          {online ? (
-            <>
+          <MotionDisclosure open={online}>
+            <Stack gap="sm">
               <CatalogOrderField value={chosen} onChange={(selected) => update({ catalogs: selected })}
                 description={t('archiveAlbums.catalogOrder')} />
               <PreferSourceCache checked={rule.preferCache} onChange={(preferCache) => update({ preferCache })} />
               {strict ? <Text size="sm">{t('tagging.matchMode')} · {t('tagging.matchModes.strict')}</Text>
                 : <MatchModeField context="archiveAlbums" value={rule.matchMode}
                     onChange={(matchMode) => update({ matchMode })} />}
-            </>
-          ) : null}
+            </Stack>
+          </MotionDisclosure>
         </Disclosure>
       ) : null}
       <Disclosure label={t('musicArchive.advanced')}>
         <Checkbox label={t('musicArchive.merge')} checked={rule.merge} onChange={(event) => update({ merge: event.currentTarget.checked })} />
-        {affectsDestinationPeers(rule) ? (
+        <MotionDisclosure open={affectsDestinationPeers(rule)}>
           <AttachmentPolicyField value={rule.attachments} onChange={(attachments) => update({ attachments })} showDecisionNotice={false} />
-        ) : null}
-        {rule.merge ? null : <Text size="xs" c="dimmed">{t('musicArchive.separateHint')}</Text>}
-        {moving ? <Text size="xs" c="dimmed">{t('musicArchive.attachments')}</Text> : null}
+        </MotionDisclosure>
+        <MotionDisclosure open={!rule.merge}>
+          <Text size="xs" c="dimmed">{t('musicArchive.separateHint')}</Text>
+        </MotionDisclosure>
+        <MotionDisclosure open={moving}>
+          <Text size="xs" c="dimmed">{t('musicArchive.attachments')}</Text>
+        </MotionDisclosure>
         <NativeSelect label={t('groupAlbums.releaseMode')} value={release}
           data={releases.map((value) => ({ value, label: t(releaseLabels[value]) }))}
           onChange={(event) => {
             const value = event.currentTarget.value;
             update({ releaseMode: value === 'first' ? 'first' : moving && value === 'copy' ? 'copy' : 'follow' });
           }} />
-        {hasAdditionalDirectory(rule) ? (
-          <>
+        <MotionDisclosure open={hasAdditionalDirectory(rule)}>
+          <Stack gap="sm">
             <Checkbox label={t('groupAlbums.additionalEnable')} description={t('groupAlbums.additionalEnableHint')}
               checked={rule.additional !== null} onChange={(event) => update({ additional: event.currentTarget.checked ? '' : null })} />
-            {rule.additional !== null ? <FolderPicker kind="additional" path={rule.additional}
-              onChange={(additional) => update({ additional })} /> : null}
-          </>
-        ) : null}
+            <MotionDisclosure open={rule.additional !== null}>
+              <FolderPicker kind="additional" path={rule.additional} onChange={(additional) => update({ additional })} />
+            </MotionDisclosure>
+          </Stack>
+        </MotionDisclosure>
       </Disclosure>
       <Text size="xs" c="dimmed">{t(rule.merge ? 'musicArchive.merge' : 'musicArchive.separate')}</Text>
     </>
@@ -366,13 +379,14 @@ function OutputFields({ rule, update }: { rule: Paths | AlbumPaths; update: (pat
         onChange={(output) => update({ output })}
         data={outputModes.map((mode) => ({ value: mode, label: t(outputLabels[mode]) }))} />
       <Text size="xs" c="dimmed">{t('detail.destination')} · <bdi>{folder(rule.destination)}</bdi></Text>
-      {rule.output === 'move' ? (
+      <MotionDisclosure open={rule.output === 'move'}>
         <Text size="xs" c="dimmed">{t('musicArchive.outputConflict')} · {t(conflictLabels[effectiveConflict(rule)])}</Text>
-      ) : (
+      </MotionDisclosure>
+      <MotionDisclosure open={rule.output !== 'move'}>
         <NativeSelect size="xs" label={t('musicArchive.outputConflict')} value={rule.conflict}
           data={(['skip', 'keep_both'] as const).map((value) => ({ value, label: t(conflictLabels[value]) }))}
           onChange={(event) => update({ conflict: event.currentTarget.value === 'keep_both' ? 'keep_both' : 'skip' })} />
-      )}
+      </MotionDisclosure>
       <OutputEffects rule={rule} />
     </Stack>
   );
@@ -396,8 +410,8 @@ function Rule({ label, rule, scope, update, children }: {
         <Switch label={label} labelPosition="left" checked={rule.enabled} role="switch" classNames={{ root: classes.toggle }}
           onChange={(event) => update({ enabled: event.currentTarget.checked })} />
       </Group>
-      {rule.enabled ? (
-        <Stack gap={6} mt={6}>
+      <MotionDisclosure open={rule.enabled}>
+        <Stack gap={6} pt={6}>
           <Text size="sm">{scope}</Text>
           <div className={classes.example} aria-live="polite">
             <Text size="xs" c="dimmed">{t(album && rule.layout !== 'keep' && rule.discMode !== 'flat' ? 'musicArchive.discExample' : 'musicArchive.example')}</Text>
@@ -407,7 +421,7 @@ function Rule({ label, rule, scope, update, children }: {
           <OutputFields rule={rule} update={update} />
           {children}
         </Stack>
-      ) : null}
+      </MotionDisclosure>
     </section>
   );
 }
@@ -441,20 +455,23 @@ export function MusicArchiveFields({ value, onChange: commit, showErrors, source
         ) : null}
       </Rule>
       <Rule label={t('musicArchive.tracks')} rule={tracks} scope={t(all ? 'musicArchive.allScope' : 'musicArchive.trackScope')} update={updateTracks}>
-        {!albums.enabled ? (
+        <MotionDisclosure open={!albums.enabled}>
           <NativeSelect label={t('musicArchive.trackRange')} value={all ? 'all' : 'loose'}
             data={[{ value: 'loose', label: t('musicArchive.trackScope') }, { value: 'all', label: t('musicArchive.allScope') }]}
             onChange={(event) => updateTracks({ includeAlbumTracks: event.currentTarget.value === 'all' })} />
-        ) : null}
+        </MotionDisclosure>
         <UnitSelectionFields rule={tracks} update={updateTracks} directoryError={directoryError(tracks)} />
         <PathFields rule={tracks} update={updateTracks} showErrors={showErrors} />
       </Rule>
-      {bothOff ? <Alert color="red" role="alert">{t('musicArchive.disabled')}</Alert> : (
-        <>
-          {albums.enabled && tracks.enabled ? <Text size="xs" c="dimmed">{t('musicArchive.routing')}</Text> : null}
-          <UpdateCueField value={value.updateCue} onChange={(updateCue) => onChange({ ...value, updateCue })} />
-        </>
-      )}
+      <MotionDisclosure open={bothOff}>
+        <Alert color="red" role="alert">{t('musicArchive.disabled')}</Alert>
+      </MotionDisclosure>
+      <MotionDisclosure open={albums.enabled && tracks.enabled}>
+        <Text size="xs" c="dimmed">{t('musicArchive.routing')}</Text>
+      </MotionDisclosure>
+      <MotionDisclosure open={!bothOff}>
+        <UpdateCueField value={value.updateCue} onChange={(updateCue) => onChange({ ...value, updateCue })} />
+      </MotionDisclosure>
     </Stack>
   );
 }

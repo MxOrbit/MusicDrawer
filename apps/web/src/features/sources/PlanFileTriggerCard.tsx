@@ -1,7 +1,8 @@
 import { ActionIcon, Button, Group, MultiSelect, Radio, SimpleGrid, Stack, Switch, Text, Textarea } from '@mantine/core';
 import { IconPlus, IconTrash } from '@tabler/icons-react';
-import { useId } from 'react';
+import { useId, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
+import { MotionDisclosure } from '../../app/MotionDisclosure';
 import { fileCategories, fileEventKinds, fileScopes, fileTriggerValues, validFileTrigger,
   type FileConditionDraft } from './fileEventForm';
 import { FileTriggerSummary } from './FileTriggerSummary';
@@ -11,9 +12,11 @@ import { SortablePlanCard } from './SortablePlanCard';
 import classes from './SourcesPanel.module.css';
 
 interface Props {
+  ref?: Ref<HTMLLIElement>;
   trigger: FileTriggerDraft;
   index: number;
   total: number;
+  layoutDependency: string;
   steps: readonly StepDraft[];
   reason: ReturnType<typeof pauseReason>;
   expanded: boolean;
@@ -27,7 +30,7 @@ interface Props {
   onToggle: () => void;
 }
 
-export function PlanFileTriggerCard({ trigger, index, total, steps, reason, expanded, focusKey, dragId, showErrors,
+export function PlanFileTriggerCard({ ref, trigger, index, total, layoutDependency, steps, reason, expanded, focusKey, dragId, showErrors,
   onDrag, onChange, onMove, onRemove, onToggle }: Props) {
   const { t } = useTranslation();
   const detailsId = useId();
@@ -48,7 +51,7 @@ export function PlanFileTriggerCard({ trigger, index, total, steps, reason, expa
   }
 
   return (
-    <SortablePlanCard id={trigger.id} index={index} total={total} detailsId={detailsId}
+    <SortablePlanCard ref={ref} id={trigger.id} index={index} total={total} layoutDependency={layoutDependency} detailsId={detailsId}
       expanded={expanded} focusKey={focusKey} dragId={dragId}
       labels={{
         title: t('fileEvents.position', { position }),
@@ -92,7 +95,9 @@ export function PlanFileTriggerCard({ trigger, index, total, steps, reason, expa
         <Text size="xs" c="var(--md-ink-muted)" mt={6} aria-live="polite">
           {t(`fileEvents.scopeExamples.${scope}`, { file: `${exampleFolder}/${exampleFile}`, folder: exampleFolder })}
         </Text>
-        {scope !== 'unit' ? <Text size="xs" c="var(--mantine-color-yellow-light-color)">{t('fileEvents.scopeRisk')}</Text> : null}
+        <MotionDisclosure open={scope !== 'unit'}>
+          <Text size="xs" c="var(--mantine-color-yellow-light-color)">{t('fileEvents.scopeRisk')}</Text>
+        </MotionDisclosure>
       </Radio.Group>
       <PlanTriggerOverrides steps={steps} overrides={trigger.overrides}
         onChange={(overrides) => onChange({ ...trigger, overrides })} />

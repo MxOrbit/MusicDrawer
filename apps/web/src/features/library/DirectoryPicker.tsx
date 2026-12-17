@@ -1,4 +1,4 @@
-import { Alert, Anchor, Breadcrumbs, Button, Group, Loader, Modal, ScrollArea, Stack, Text, TextInput, UnstyledButton } from '@mantine/core';
+import { Alert, Anchor, Breadcrumbs, Button, Group, Loader, ScrollArea, Stack, Text, TextInput, UnstyledButton } from '@mantine/core';
 import { IconArrowUp, IconFolder } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { useApi } from '../../api/ApiProvider';
 import classes from './DirectoryPicker.module.css';
 import { baseName, parentPath, pathSegments } from './paths';
+import { MotionModal as Modal } from '../../app/MotionModal';
 
 interface DirectoryPickerProps {
   opened: boolean;

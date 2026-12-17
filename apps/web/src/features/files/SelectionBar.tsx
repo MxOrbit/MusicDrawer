@@ -1,8 +1,12 @@
 import { Anchor, Button, Menu, Text } from '@mantine/core';
 import { IconDots, type Icon } from '@tabler/icons-react';
+import { motion } from 'motion/react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Job } from '../../api/types';
+import { AnimatedNumber } from '../../app/AnimatedNumber';
+import { MotionFade } from '../../app/MotionFade';
+import { useReducedUiMotion } from '../../app/motion';
 import classes from './SelectionBar.module.css';
 
 export interface BarAction {
@@ -76,6 +80,7 @@ interface SelectionBarProps {
 /** The actions for the selected files, as a pill over the list. Actions that do not fit move into "More". */
 export function SelectionBar({ count, hidden, unavailable, progress, actions, started, onViewStarted, onShowHidden, onRemoveUnavailable }: SelectionBarProps) {
   const { t } = useTranslation();
+  const reduced = useReducedUiMotion();
   const rowRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
   const [visibleKey, setVisibleKey] = useState<string | null>(null);
@@ -109,9 +114,10 @@ export function SelectionBar({ count, hidden, unavailable, progress, actions, st
 
   return (
     <div className={classes.dock}>
-      <section className={classes.pill} role="region" aria-label={t('selection.barLabel')}>
+      <motion.section className={classes.pill} role="region" aria-label={t('selection.barLabel')}
+        initial={reduced ? false : { opacity: 0.55, y: 4 }} animate={{ opacity: 1, y: 0 }}>
         <Text className={classes.count} role="status" aria-live="polite">
-          {t('selection.summary', { count })}
+          <AnimatedNumber value={count} format={(value) => t('selection.summary', { count: Math.round(value) })} />
         </Text>
         <div className={classes.notes}>
           {hidden > 0 ? (
@@ -129,24 +135,15 @@ export function SelectionBar({ count, hidden, unavailable, progress, actions, st
           ) : null}
           {progress ? <Text ff="monospace" size="sm" c="dimmed">{progress}</Text> : null}
           {started ? (
-            <Text size="sm" role="status">
+            <MotionFade key={started.id}><Text size="sm" role="status">
               {t('selection.jobStarted', { kind: t(`jobKind.${started.kind}`) })}{' '}
               <Anchor component="button" type="button" size="sm" onClick={() => onViewStarted(started)}>{t('selection.viewJob')}</Anchor>
-            </Text>
+            </Text></MotionFade>
           ) : null}
         </div>
         <div className={classes.actions} ref={rowRef}>
           {shown.map((action) => <ActionButton key={action.id} action={action} />)}
-          {overflow.length > 0 ? (
-            <Menu position="top-end" withinPortal>
-              <Menu.Target>
-              <Button {...BUTTON_SIZE} data-selection-action="more" variant="default" leftSection={<IconDots size={16} aria-hidden />}>{moreLabel}</Button>
-              </Menu.Target>
-              <Menu.Dropdown>
-                {overflow.map((action) => <MenuEntry key={action.id} action={action} />)}
-              </Menu.Dropdown>
-            </Menu>
-          ) : null}
+          {overflow.length > 0 ? <MoreActions actions={overflow} label={moreLabel} /> : null}
           {shownLast.map((action) => <ActionButton key={action.id} action={action} />)}
         </div>
         <div className={classes.measure} ref={measureRef} aria-hidden>
@@ -155,8 +152,38 @@ export function SelectionBar({ count, hidden, unavailable, progress, actions, st
             <Button data-measure tabIndex={-1} {...BUTTON_SIZE} variant="default" leftSection={<IconDots size={16} />}>{moreLabel}</Button>
           </div>
         </div>
-      </section>
+      </motion.section>
     </div>
+  );
+}
+
+function MoreActions({ actions, label }: { actions: readonly BarAction[]; label: string }) {
+  const [opened, setOpened] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+
+  useLayoutEffect(() => {
+    if (!opened) return;
+    // A fast Escape can arrive before Mantine moves focus into the opened menu.
+    const close = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      setOpened(false);
+      trigger.current?.focus({ preventScroll: true });
+    };
+    window.addEventListener('keydown', close, true);
+    return () => window.removeEventListener('keydown', close, true);
+  }, [opened]);
+
+  return (
+    <Menu position="top-end" withinPortal opened={opened} onChange={setOpened} closeOnEscape={false}>
+      <Menu.Target>
+        <Button {...BUTTON_SIZE} ref={trigger} data-selection-action="more" variant="default"
+          leftSection={<IconDots size={16} aria-hidden />}>{label}</Button>
+      </Menu.Target>
+      <Menu.Dropdown>
+        {actions.map((action) => <MenuEntry key={action.id} action={action} />)}
+      </Menu.Dropdown>
+    </Menu>
   );
 }
 

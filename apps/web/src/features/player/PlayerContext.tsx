@@ -50,7 +50,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   const pause = useCallback(() => audio.current?.pause(), []);
   const seek = useCallback((seconds: number) => {
-    if (audio.current) audio.current.currentTime = seconds;
+    const element = audio.current;
+    if (element !== null && Number.isFinite(element.duration)) {
+      element.currentTime = Math.max(0, Math.min(seconds, element.duration));
+      setPosition(element.currentTime);
+    }
   }, []);
   const stop = useCallback(() => {
     const element = audio.current;
@@ -62,6 +66,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     setTrack(null);
     setPlaying(false);
     setPosition(0);
+    setDuration(0);
   }, []);
 
   useEffect(() => {
@@ -73,10 +78,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     };
     const events: [string, () => void][] = [
       ['play', () => setPlaying(true)],
-      ['pause', () => setPlaying(false)],
-      ['ended', () => setPlaying(false)],
+      ['pause', () => { sync(); setPlaying(false); }],
+      ['ended', () => { sync(); setPlaying(false); }],
       ['timeupdate', sync],
       ['loadedmetadata', sync],
+      ['seeked', sync],
       ['error', () => { setFailed(true); setPlaying(false); }],
     ];
     for (const [name, handler] of events) element.addEventListener(name, handler);

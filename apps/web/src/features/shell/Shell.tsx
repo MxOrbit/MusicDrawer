@@ -1,13 +1,15 @@
 import { ActionIcon, Badge } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { IconFolders, IconListDetails, IconMenu2, IconRobot } from '@tabler/icons-react';
+import { IconFolders, IconListDetails, IconMenu2, IconRobot, IconX } from '@tabler/icons-react';
 import { useQueryClient } from '@tanstack/react-query';
+import { motion, useTransform } from 'motion/react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate, useSearchParams } from 'react-router';
 import { LanguageSwitch } from '../../app/LanguageSwitch';
 import { ThemeSwitch } from '../../app/ThemeSwitch';
 import type { Job } from '../../api/types';
+import { useAnimatedValue } from '../../app/AnimatedNumber';
 import { useLibraryEvents } from '../files/queries';
 import { applyJobSnapshot } from '../jobs/queries';
 import { useFormatters } from '../../i18n/format';
@@ -81,26 +83,32 @@ function ShellFrame() {
   // Same breakpoint as the off-canvas sidebar in Sidebar.module.css.
   const narrow = useMediaQuery('(max-width: 63.99em)', undefined, { getInitialValueInEffect: false });
   const overlay = useMediaQuery('(max-width: 89.99em)', undefined, { getInitialValueInEffect: false });
-  const formOverlay = overlay && (
-    (request?.mode === 'action'
-      && (request.kind === 'archive_music' || request.kind === 'cleanup_scan' || request.target.kind === 'retry_items'))
-    || (request?.mode === 'file' && request.focusOnOpen)
-  );
+  const inspectorOverlay = overlay && request !== null;
+  const sidebarOpen = narrow && menuOpen && request === null;
+  const drawerProgress = useAnimatedValue(sidebarOpen ? 1 : 0, !narrow);
+  const sidebarX = useTransform(drawerProgress, (open) => `${(open - 1) * 100}%`);
   const menuButton = useRef<HTMLButtonElement>(null);
   const sidebarStart = useRef<HTMLAnchorElement>(null);
+  const restoreMenuFocus = useRef(false);
   const { activeCount } = useQueue();
   const rememberedDirectory = useRememberedDirectory();
   // The same fallback as the library page, so the tree highlights the folder the list shows.
   const currentDirectory = location.pathname === '/' ? (params.get('dir') ?? rememberedDirectory) : null;
   const closeMenu = useCallback(() => {
+    restoreMenuFocus.current = sidebarOpen;
     setMenuOpen(false);
-    if (narrow && menuOpen) menuButton.current?.focus({ preventScroll: true });
-  }, [menuOpen, narrow]);
+  }, [sidebarOpen]);
 
   useEffect(() => setMenuOpen(false), [location.pathname]);
   useLayoutEffect(() => {
-    if (narrow && menuOpen) sidebarStart.current?.focus({ preventScroll: true });
-  }, [menuOpen, narrow]);
+    if (request !== null) setMenuOpen(false);
+    if (sidebarOpen) {
+      sidebarStart.current?.focus({ preventScroll: true });
+    } else if (restoreMenuFocus.current) {
+      restoreMenuFocus.current = false;
+      if (!inspectorOverlay) menuButton.current?.focus({ preventScroll: true });
+    }
+  }, [inspectorOverlay, request, sidebarOpen]);
 
   // A panel belongs to the page that opened it. Going to another page closes it, unless the new
   // address names the very file the panel shows, as when a scan opens a replacement in the library.
@@ -116,15 +124,16 @@ function ShellFrame() {
 
   return (
     <div className={classes.root}>
-      <a className="skip-link" href="#main" inert={formOverlay}>{t('app.skipToContent')}</a>
-      <aside
+      <a className="skip-link" href="#main" inert={inspectorOverlay || sidebarOpen}>{t('app.skipToContent')}</a>
+      <motion.aside
         id="shell-sidebar"
         className={sidebar.sidebar}
-        data-open={menuOpen || undefined}
-        inert={formOverlay || (narrow && !menuOpen)}
+        data-open={sidebarOpen || undefined}
+        inert={inspectorOverlay || (narrow && !sidebarOpen)}
+        style={{ x: narrow ? sidebarX : 0 }}
         aria-label={t('app.name')}
         onKeyDown={(event) => {
-          if (narrow && menuOpen && event.key === 'Escape' && !event.defaultPrevented
+          if (sidebarOpen && event.key === 'Escape' && !event.defaultPrevented
             && event.currentTarget.contains(event.target as Node)) {
             event.preventDefault();
             closeMenu();
@@ -134,6 +143,11 @@ function ShellFrame() {
         <h1 className={sidebar.brand}>
           <Link ref={sidebarStart} className={classes.brandLink} to="/" onClick={closeMenu}>{t('app.name')}</Link>
         </h1>
+        {narrow ? (
+          <ActionIcon className={sidebar.close} variant="subtle" aria-label={t('inspector.close')} onClick={closeMenu}>
+            <IconX size={18} aria-hidden />
+          </ActionIcon>
+        ) : null}
         <section className={`${sidebar.section} ${sidebar.folders}`} aria-label={t('folders.label')}>
           <h2 className={sidebar.sectionTitle}>{t('folders.heading')}</h2>
           <FolderTree current={currentDirectory} onNavigate={closeMenu} />
@@ -156,17 +170,19 @@ function ShellFrame() {
           <ThemeSwitch />
           <LanguageSwitch />
         </div>
-      </aside>
-      <div className={classes.scrim} data-open={menuOpen || undefined} onClick={closeMenu} aria-hidden />
-      <main ref={mainRef} className={classes.main} id="main" tabIndex={-1} inert={formOverlay}>
+      </motion.aside>
+      <motion.div className={classes.scrim} data-open={sidebarOpen || undefined}
+        style={{ opacity: drawerProgress }} onClick={closeMenu} aria-hidden />
+      <main ref={mainRef} className={classes.main} id="main" tabIndex={-1} inert={inspectorOverlay || sidebarOpen}>
         <div ref={topBarRef} className={classes.topBar}>
           <ActionIcon
             ref={menuButton}
+            id="shell-menu"
             variant="subtle"
             aria-label={t('shell.menu')}
-            aria-expanded={menuOpen}
+            aria-expanded={sidebarOpen}
             aria-controls="shell-sidebar"
-            onClick={menuOpen ? closeMenu : () => setMenuOpen(true)}
+            onClick={sidebarOpen ? closeMenu : () => setMenuOpen(true)}
           >
             <IconMenu2 size={20} aria-hidden />
           </ActionIcon>
@@ -176,12 +192,12 @@ function ShellFrame() {
         </div>
         <Outlet />
       </main>
-      <Inspector />
+      <Inspector overlay={overlay} />
       {deletionScope ? <LibraryDeletionModal scope={deletionScope} onClose={closeLibraryDeletion} onQueued={jobStarted} /> : null}
-      <div className={classes.miniMobile} inert={formOverlay}>
+      <div className={classes.miniMobile} inert={inspectorOverlay || sidebarOpen}>
         <MiniPlayer hidden={request?.mode === 'file'} onShow={(fileId) => navigate(`/?file=${encodeURIComponent(fileId)}`)} />
       </div>
-      <nav className={classes.tabs} aria-label={t('shell.tabs')} inert={formOverlay}>
+      <nav className={classes.tabs} aria-label={t('shell.tabs')} inert={inspectorOverlay || sidebarOpen}>
         <NavLink className={classes.tab} to="/" end>
           <IconFolders size={20} aria-hidden />
           {t('nav.library')}

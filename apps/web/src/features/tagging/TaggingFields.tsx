@@ -1,5 +1,6 @@
 import { Checkbox, Fieldset, SimpleGrid, Stack, Text } from '@mantine/core';
 import { useTranslation } from 'react-i18next';
+import { MotionDisclosure } from '../../app/MotionDisclosure';
 import { AutomaticDecisionNotice } from '../organization/AutomaticDecisionNotice';
 import { CatalogOrderField } from './CatalogOrderField';
 import { MatchModeField } from './MatchModeField';
@@ -45,7 +46,9 @@ export function TaggingFields({ value, onChange, showDecisionNotice = true }: Ta
             />
           ))}
         </SimpleGrid>
-        {value.fields.length === 0 ? <Text size="xs" c="red" mt="xs" role="alert">{t('tagging.selectField')}</Text> : null}
+        <MotionDisclosure open={value.fields.length === 0}>
+          <Text size="xs" c="red" pt="xs" role="alert">{t('tagging.selectField')}</Text>
+        </MotionDisclosure>
       </Fieldset>
       <MatchModeField context="tagging" value={value.match_mode}
         onChange={(match_mode) => onChange({ ...value, match_mode })} />

@@ -1,12 +1,17 @@
 import { ActionIcon, Group, Stack, UnstyledButton } from '@mantine/core';
 import { IconArrowDown, IconArrowUp, IconChevronDown, IconGripVertical, IconTrash } from '@tabler/icons-react';
-import { useLayoutEffect, useRef, type DragEvent, type ReactNode } from 'react';
+import { useIsPresent } from 'motion/react';
+import { useLayoutEffect, useRef, type DragEvent, type ReactNode, type Ref } from 'react';
+import { MotionDisclosure } from '../../app/MotionDisclosure';
+import { MotionListItem } from '../../app/MotionListItem';
 import classes from './SourcesPanel.module.css';
 
 interface Props {
+  ref?: Ref<HTMLLIElement>;
   id: string;
   index: number;
   total: number;
+  layoutDependency: string;
   labels: { title: string; drag: string; up: string; down: string; remove: string };
   detailsId: string;
   expanded: boolean;
@@ -21,8 +26,9 @@ interface Props {
   onMove: (id: string, to: number) => void;
 }
 
-export function SortablePlanCard({ id, index, total, labels, detailsId, expanded, focused, focusKey, dragId, summary,
+export function SortablePlanCard({ ref, id, index, total, layoutDependency, labels, detailsId, expanded, focused, focusKey, dragId, summary,
   children, onDrag, onToggle, onRemove, onMove }: Props) {
+  const present = useIsPresent();
   const header = useRef<HTMLButtonElement>(null);
   const moveUp = useRef<HTMLButtonElement>(null);
   const moveDown = useRef<HTMLButtonElement>(null);
@@ -54,7 +60,8 @@ export function SortablePlanCard({ id, index, total, labels, detailsId, expanded
   }
 
   return (
-    <li className={classes.step} data-dragging={dragId === id || undefined} data-focused={focused || undefined}
+    <MotionListItem ref={ref} layoutDependency={layoutDependency}
+      className={classes.step} data-dragging={dragId === id || undefined} data-focused={focused || undefined}
       onDragOver={(event) => {
         if (dragId === null) return;
         event.preventDefault();
@@ -82,9 +89,12 @@ export function SortablePlanCard({ id, index, total, labels, detailsId, expanded
         </Group>
       </div>
       <Stack gap="xs" className={classes.stepSummary}>{summary}</Stack>
-      <div id={detailsId} hidden={!expanded}>
-        {expanded ? <Stack className={classes.stepFields} gap="sm">{children}</Stack> : null}
-      </div>
-    </li>
+      {/* Only the summary and inert row controls are retained during a list exit. */}
+      {present ? (
+        <MotionDisclosure id={detailsId} open={expanded}>
+          <Stack className={classes.stepFields} gap="sm">{children}</Stack>
+        </MotionDisclosure>
+      ) : null}
+    </MotionListItem>
   );
 }

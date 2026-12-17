@@ -1,4 +1,5 @@
 import { Badge, createTheme, Modal, type MantineColorsTuple } from '@mantine/core';
+import { motionDuration, motionEase } from './motion';
 
 const vermilion: MantineColorsTuple = [
   '#fff1ec',
@@ -36,10 +37,15 @@ export const theme = createTheme({
   defaultRadius: 'sm',
   cursorType: 'pointer',
   focusRing: 'auto',
+  respectReducedMotion: true,
   components: {
     Badge: Badge.extend({ defaultProps: { radius: 'sm' }, styles: { root: { textTransform: 'none', fontWeight: 600 } } }),
     Modal: Modal.extend({
-      defaultProps: { radius: 'md', overlayProps: { backgroundOpacity: 0.45, blur: 2 } },
+      defaultProps: {
+        radius: 'md',
+        overlayProps: { backgroundOpacity: 0.45, blur: 2 },
+        transitionProps: { transition: 'fade-down', duration: motionDuration, timingFunction: `cubic-bezier(${motionEase.join(', ')})` },
+      },
       styles: { title: { fontWeight: 600 } },
     }),
   },

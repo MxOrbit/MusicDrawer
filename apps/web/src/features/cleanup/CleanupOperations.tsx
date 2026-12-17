@@ -1,10 +1,13 @@
 import { Button, Group, Loader, Text } from '@mantine/core';
 import { useQuery } from '@tanstack/react-query';
+import { motion } from 'motion/react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../../api/ApiProvider';
 import { isCleanupOperationActive, type CleanupOperation } from '../../api/cleanup';
 import { ApiError } from '../../api/errors';
+import { AnimatedNumber, useAnimatedValue } from '../../app/AnimatedNumber';
+import { MotionFade } from '../../app/MotionFade';
 import type { QueueNode } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { errorLabel } from '../jobs/labels';
@@ -93,6 +96,10 @@ export function CleanupOperationDetails({ jobId, operation, automatic = false, n
   const [expanded, setExpanded] = useState(false);
   const active = isCleanupOperationActive(operation);
   const progress = t('cleanup.operationProgress', { processed: operation.processed, total: operation.total });
+  const confirmed = Math.min(Math.max(operation.processed, 0), operation.total);
+  const position = operation.total > 0 ? confirmed / operation.total : 0;
+  const immediate = !active || operation.cancel_requested;
+  const ratio = useAnimatedValue(position, immediate);
   const partial = !active && operation.cleaned < operation.total
     && (operation.cleaned > 0 || operation.freed_bytes > 0 || (operation.processed > 0 && operation.processed < operation.total));
   const stats = {
@@ -112,11 +119,19 @@ export function CleanupOperationDetails({ jobId, operation, automatic = false, n
         {automatic ? (active && operation.cancel_requested ? <Text size="xs" role="status">{t('queue.cancelling')}</Text> : null)
           : <CancelOperation jobId={jobId} operation={operation} />}
       </Group>
-      <Text ff="monospace" size="sm" role={active ? 'status' : undefined}>{progress}</Text>
-      {active && operation.total > 0 ? <progress value={operation.processed} max={operation.total} aria-label={progress} /> : null}
+      <Text ff="monospace" size="sm" role={active ? 'status' : undefined}>
+        <AnimatedNumber value={operation.processed} immediate={immediate}
+          format={(value) => t('cleanup.operationProgress', { processed: Math.round(value), total: operation.total })} />
+      </Text>
+      {active && operation.total > 0 ? (
+        <div className={classes.operationProgress} role="progressbar" aria-label={progress}
+          aria-valuemin={0} aria-valuemax={operation.total} aria-valuenow={confirmed}>
+          <motion.div className={classes.operationProgressFill} style={{ scaleX: immediate ? position : ratio }} />
+        </div>
+      ) : null}
       <div className={classes.metadata}>
         {Object.entries(stats).map(([name, count]) => (
-          <Text key={name} size="xs">{t(`cleanup.outcome.${name}`)} · <span className="live-value">{format.number(count)}</span></Text>
+          <Text key={name} size="xs">{t(`cleanup.outcome.${name}`)} · <AnimatedNumber className="live-value" value={count} immediate={immediate} /></Text>
         ))}
         <Text ff="monospace" size="xs">{t('cleanup.freed', { size: format.fileSize(operation.freed_bytes) })}</Text>
       </div>
@@ -124,7 +139,7 @@ export function CleanupOperationDetails({ jobId, operation, automatic = false, n
         <Text size="xs">{t(automatic ? 'cleanup.operationStartedAt' : 'cleanup.operationQueuedAt', { time: format.dateTime(operation.created_at) })}</Text>
         {operation.finished_at != null ? <Text size="xs">{t('cleanup.operationFinishedAt', { time: format.dateTime(operation.finished_at) })}</Text> : null}
       </div>
-      {operation.error ? <Text size="sm" c="red" role="alert"><bdi>{operation.error}</bdi></Text> : null}
+      {operation.error ? <MotionFade><Text size="sm" c="red" role="alert"><bdi>{operation.error}</bdi></Text></MotionFade> : null}
       {node ? <QueueWaits node={node} /> : null}
       {operation.total > 0 ? (
         <div>
@@ -132,7 +147,7 @@ export function CleanupOperationDetails({ jobId, operation, automatic = false, n
             {t('cleanup.operationItems')}
           </Button>
           <div id={detailsId} className={classes.operationDetails} hidden={!expanded}>
-            {expanded ? <OperationItems jobId={jobId} operation={operation} /> : null}
+            {expanded ? <MotionFade><OperationItems jobId={jobId} operation={operation} /></MotionFade> : null}
           </div>
         </div>
       ) : null}

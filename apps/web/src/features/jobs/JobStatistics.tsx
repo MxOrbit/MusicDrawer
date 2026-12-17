@@ -1,9 +1,11 @@
 import { IconChevronDown, IconChevronRight } from '@tabler/icons-react';
 import { Alert, Button, Group, SimpleGrid, Stack, Text, Title } from '@mantine/core';
-import { useId, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useId, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { components } from '../../api/schema';
-import { isJobActive, type Job } from '../../api/types';
+import { isJobActive, isJobCancelling, type Job } from '../../api/types';
+import { AnimatedNumber } from '../../app/AnimatedNumber';
+import { MotionDisclosure } from '../../app/MotionDisclosure';
 import { useFormatters } from '../../i18n/format';
 import { JobWaits, PathSamples, useProviderName } from './JobRunStatus';
 import { UsageMetrics } from './UsageMetrics';
@@ -13,6 +15,7 @@ import classes from './JobStatistics.module.css';
 
 type Statistics = components['schemas']['JobStatistics'];
 type ProviderStatistics = components['schemas']['ProviderStatistics'];
+const ImmediateMetrics = createContext(false);
 
 function useDuration() {
   const { i18n } = useTranslation();
@@ -28,19 +31,24 @@ function useDuration() {
     unit: 'millisecond',
     maximumFractionDigits: 2,
   }), [locale]);
-  return (ms: number | null | undefined) => {
-    if (ms == null) return '—';
+  return (ms: number) => {
     if (ms > 0 && ms < 100) return milliseconds.format(ms);
     return ms < 60_000 ? seconds.format(ms / 1000) : format.duration(ms);
   };
 }
 
-function Metric({ name, value, note }: { name: string; value: ReactNode; note?: string }) {
+function Metric({ name, value, format, note }: {
+  name: string;
+  value: ReactNode;
+  format?: (value: number) => string;
+  note?: string;
+}) {
+  const immediate = useContext(ImmediateMetrics);
   return (
     <div>
       <dt>{name}</dt>
       <dd>
-        {value}
+        {typeof value === 'number' ? <AnimatedNumber value={value} format={format} immediate={immediate} /> : value ?? '—'}
         {note ? <span className={classes.metricNote}>{note}</span> : null}
       </dd>
     </div>
@@ -56,11 +64,12 @@ function RunTiming({ stats }: { stats: Statistics }) {
   return (
     <div className={classes.timing}>
       <dl className={`${classes.metrics} ${classes.timingMetrics} ${classes.durations}`}>
-        <Metric name={t('jobControl.runTime')} value={duration(stats.duration_ms)} />
-        <Metric name={t('jobControl.queuedTime')} value={duration(stats.queued_ms)} />
+        <Metric name={t('jobControl.runTime')} value={stats.duration_ms} format={duration} />
+        <Metric name={t('jobControl.queuedTime')} value={stats.queued_ms} format={duration} />
         <Metric
           name={t('jobControl.averageFile')}
-          value={hasAverage ? duration(stats.average_file_ms) : '—'}
+          value={hasAverage ? stats.average_file_ms : null}
+          format={duration}
           note={hasAverage ? t('jobControl.timedFiles', { count: stats.timed_files }) : undefined}
         />
       </dl>
@@ -84,7 +93,6 @@ function RunTiming({ stats }: { stats: Statistics }) {
 
 function WorkTotals({ stats, kind }: { stats: Statistics; kind: Job['kind'] }) {
   const { t } = useTranslation();
-  const format = useFormatters();
   const albums = !stats.usage_complete && stats.processed_albums === 0 ? null : stats.processed_albums;
   const albumJob = kind === 'archive_music';
   const hasUsage = stats.providers.length > 0 || stats.network_requests > 0 || stats.cache_hits > 0
@@ -95,8 +103,8 @@ function WorkTotals({ stats, kind }: { stats: Statistics; kind: Job['kind'] }) {
   return (
     <Stack gap={6} className={classes.counts}>
       <dl className={`${classes.metrics} ${classes.workCounts}`}>
-        <Metric name={t('jobControl.processedFiles')} value={format.number(stats.processed_files)} />
-        {albumJob ? <Metric name={t('jobControl.processedAlbums')} value={albums == null ? '—' : format.number(albums)} /> : null}
+        <Metric name={t('jobControl.processedFiles')} value={stats.processed_files} />
+        {albumJob ? <Metric name={t('jobControl.processedAlbums')} value={albums} /> : null}
         {showUsage ? <UsageMetrics usage={stats} complete={stats.usage_complete} /> : null}
       </dl>
       {albumJob ? <Text size="xs" c="dimmed">{t(albumNote)}</Text> : null}
@@ -127,16 +135,16 @@ function ProviderDetails({ provider, complete }: { provider: ProviderStatistics;
       <Title order={5} size="sm">{providerName(provider.provider)}</Title>
       <dl className={`${classes.metrics} ${classes.providerCounts}`}>
         <UsageMetrics usage={{ ...provider, network_requests: provider.requests }} complete={complete} />
-        <Metric name={t('jobControl.requestFailures')} value={format.number(provider.failures)} />
-        <Metric name={t('jobControl.averageRequest')} value={duration(provider.average_request_ms)} />
+        <Metric name={t('jobControl.requestFailures')} value={provider.failures} />
+        <Metric name={t('jobControl.averageRequest')} value={provider.average_request_ms} format={duration} />
       </dl>
       <details className={classes.providerDetails}>
         <summary>{t('jobControl.providerDetails')}</summary>
         <dl className={classes.metrics}>
-          <Metric name={t('jobControl.consecutiveFailures')} value={format.number(provider.consecutive_failures)} />
-          <Metric name={t('jobControl.rateLimited')} value={format.number(provider.rate_limited)} />
-          <Metric name={t('jobControl.requestTime')} value={duration(provider.request_ms)} />
-          <Metric name={t('jobControl.limiterTime')} value={duration(provider.rate_wait_ms)} />
+          <Metric name={t('jobControl.consecutiveFailures')} value={provider.consecutive_failures} />
+          <Metric name={t('jobControl.rateLimited')} value={provider.rate_limited} />
+          <Metric name={t('jobControl.requestTime')} value={provider.request_ms} format={duration} />
+          <Metric name={t('jobControl.limiterTime')} value={provider.rate_wait_ms} format={duration} />
         </dl>
         {failure ? (
           <Text size="sm" mt="xs" className={classes.failure}>
@@ -152,13 +160,12 @@ function ProviderDetails({ provider, complete }: { provider: ProviderStatistics;
 
 function TagFieldCounts({ counts, heading }: { counts: Record<string, number | undefined>; heading: string }) {
   const { t } = useTranslation();
-  const format = useFormatters();
   return (
     <div>
       <Text size="sm" fw={600}>{heading}</Text>
       <dl className={classes.metrics}>
         {Object.entries(counts).map(([field, count]) => count ? (
-          <Metric key={field} name={selectedTagFieldLabel(t, field)} value={format.number(count)} />
+          <Metric key={field} name={selectedTagFieldLabel(t, field)} value={count} />
         ) : null)}
       </dl>
     </div>
@@ -187,7 +194,6 @@ function TagFieldSummary({ stats }: { stats: Statistics }) {
 
 export function JobStatisticsPanel({ job }: { job: Job }) {
   const { t } = useTranslation();
-  const format = useFormatters();
   const duration = useDuration();
   const query = useJobStats(job);
   const stats = query.data;
@@ -198,57 +204,61 @@ export function JobStatisticsPanel({ job }: { job: Job }) {
 
   return (
     <section aria-labelledby="job-stats-heading" className={classes.panel}>
-      <Stack gap="md">
-        <div className={classes.summary}>
-          <Title order={3} size="h5" id="job-stats-heading">
-            <button type="button" className={classes.toggle} aria-expanded={expanded} aria-controls={detailsId} onClick={() => setPreference(!expanded)}>
-              {expanded ? <IconChevronDown size={16} /> : <IconChevronRight size={16} />}
-              {t('jobControl.statistics')}
-            </button>
-          </Title>
-          {stats && !expanded && (
-            <dl className={classes.headlineMetrics}>
-              <Metric name={t('jobControl.processedFiles')} value={format.number(stats.processed_files)} />
-              <Metric name={t('jobControl.runTime')} value={duration(stats.duration_ms)} />
-              <Metric name={t('jobControl.averageFile')} value={duration(stats.average_file_ms)} />
-            </dl>
-          )}
-        </div>
-        {query.isPending ? <Text size="sm" c="dimmed" role="status">{t('jobControl.loadingStatistics')}</Text> : null}
-        {query.isError ? (
-          <Alert color="red" role="alert">
-            <Group justify="space-between">
-              <Text size="sm">{t('jobControl.statisticsFailed')}</Text>
-              <Button size="compact-sm" variant="default" onClick={() => void query.refetch()}>{t('detail.retry')}</Button>
-            </Group>
-          </Alert>
-        ) : null}
-        <div id={detailsId} hidden={!stats || !expanded}>
-          {stats && expanded ? <Stack gap="md">
-            {active ? <JobWaits stats={stats} /> : null}
-            <RunTiming stats={stats} />
-            <WorkTotals stats={stats} kind={job.kind} />
-            {job.kind === 'tag' ? <TagFieldSummary stats={stats} /> : null}
-            <Stack gap={4} className={classes.cumulative}>
-              <Title order={4} size="h6">{t('jobControl.cumulativeTime')}</Title>
-              <Text size="xs" c="dimmed">{t('jobControl.cumulativeHint')}</Text>
-              <dl className={`${classes.metrics} ${classes.timingMetrics}`}>
-                <Metric name={t('jobControl.readTime')} value={duration(stats.stages.read_ms)} />
-                <Metric name={t('jobControl.fileWaitTime')} value={duration(stats.stages.file_wait_ms)} />
-                <Metric name={t('jobControl.writeTime')} value={duration(stats.stages.write_ms)} />
+      <ImmediateMetrics value={job.state !== 'running' || isJobCancelling(job)}>
+        <Stack gap="md">
+          <div className={classes.summary}>
+            <Title order={3} size="h5" id="job-stats-heading">
+              <button type="button" className={classes.toggle} aria-expanded={expanded} aria-controls={detailsId} onClick={() => setPreference(!expanded)}>
+                {expanded ? <IconChevronDown size={16} /> : <IconChevronRight size={16} />}
+                {t('jobControl.statistics')}
+              </button>
+            </Title>
+            {stats && !expanded && (
+              <dl className={classes.headlineMetrics}>
+                <Metric name={t('jobControl.processedFiles')} value={stats.processed_files} />
+                <Metric name={t('jobControl.runTime')} value={stats.duration_ms} format={duration} />
+                <Metric name={t('jobControl.averageFile')} value={stats.average_file_ms} format={duration} />
               </dl>
-            </Stack>
-            {stats.providers.length > 0 ? (
-              <Stack gap="xs">
-                <Title order={4} size="h6">{t('jobControl.providers')}</Title>
-                {stats.providers.map((provider) => (
-                  <ProviderDetails key={provider.provider} provider={provider} complete={stats.usage_complete} />
-                ))}
-              </Stack>
-            ) : null}
-          </Stack> : null}
-        </div>
-      </Stack>
+            )}
+          </div>
+          {query.isPending ? <Text size="sm" c="dimmed" role="status">{t('jobControl.loadingStatistics')}</Text> : null}
+          {query.isError ? (
+            <Alert color="red" role="alert">
+              <Group justify="space-between">
+                <Text size="sm">{t('jobControl.statisticsFailed')}</Text>
+                <Button size="compact-sm" variant="default" onClick={() => void query.refetch()}>{t('detail.retry')}</Button>
+              </Group>
+            </Alert>
+          ) : null}
+          <div id={detailsId}>
+            <MotionDisclosure open={Boolean(stats && expanded)}>
+              {stats ? <Stack gap="md">
+                {active ? <JobWaits stats={stats} /> : null}
+                <RunTiming stats={stats} />
+                <WorkTotals stats={stats} kind={job.kind} />
+                {job.kind === 'tag' ? <TagFieldSummary stats={stats} /> : null}
+                <Stack gap={4} className={classes.cumulative}>
+                  <Title order={4} size="h6">{t('jobControl.cumulativeTime')}</Title>
+                  <Text size="xs" c="dimmed">{t('jobControl.cumulativeHint')}</Text>
+                  <dl className={`${classes.metrics} ${classes.timingMetrics}`}>
+                    <Metric name={t('jobControl.readTime')} value={stats.stages.read_ms} format={duration} />
+                    <Metric name={t('jobControl.fileWaitTime')} value={stats.stages.file_wait_ms} format={duration} />
+                    <Metric name={t('jobControl.writeTime')} value={stats.stages.write_ms} format={duration} />
+                  </dl>
+                </Stack>
+                {stats.providers.length > 0 ? (
+                  <Stack gap="xs">
+                    <Title order={4} size="h6">{t('jobControl.providers')}</Title>
+                    {stats.providers.map((provider) => (
+                      <ProviderDetails key={provider.provider} provider={provider} complete={stats.usage_complete} />
+                    ))}
+                  </Stack>
+                ) : null}
+              </Stack> : null}
+            </MotionDisclosure>
+          </div>
+        </Stack>
+      </ImmediateMetrics>
     </section>
   );
 }

@@ -1,4 +1,4 @@
-import { Alert, Badge, Group, Loader, Modal, Stack, Text } from '@mantine/core';
+import { Alert, Badge, Group, Loader, Stack, Text } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
@@ -11,6 +11,7 @@ import { errorLabel } from '../jobs/labels';
 import { CleanupItemResult } from './CleanupItemResult';
 import { CleanupFindings } from './CleanupRow';
 import classes from './Cleanup.module.css';
+import { MotionModal as Modal } from '../../app/MotionModal';
 
 export interface PreviewTarget {
   candidate: CleanupCandidate;

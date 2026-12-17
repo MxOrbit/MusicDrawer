@@ -1,3 +1,8 @@
+.disclosure {
+  flex: 0 0 100%;
+  min-inline-size: 0;
+}
+
 .notice {
   --decision-accent: var(--mantine-color-yellow-filled);
   --decision-icon: var(--mantine-color-yellow-light-color);

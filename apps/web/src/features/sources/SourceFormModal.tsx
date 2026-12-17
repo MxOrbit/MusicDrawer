@@ -1,8 +1,9 @@
-import { Alert, Button, Group, Modal, NativeSelect, NumberInput, Stack, Switch, Text, Textarea } from '@mantine/core';
+import { Alert, Button, Group, NativeSelect, NumberInput, Stack, Switch, Text, Textarea } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Source } from '../../api/types';
+import { MotionDisclosure } from '../../app/MotionDisclosure';
 import { DirectoryPicker } from '../library/DirectoryPicker';
 import type { AutomationNotice } from './AffectedRunsNotice';
 import { defaultQuiet, patternLines, quietModes } from './fileEventForm';
@@ -12,6 +13,7 @@ import { sourceFolderLabel } from './labels';
 import { sourceError, useDeleteSource, useSaveSource } from './queries';
 import { integerValue } from './scheduleForm';
 import classes from './SourcesPanel.module.css';
+import { MotionModal as Modal } from '../../app/MotionModal';
 
 interface Props {
   source?: Source;
@@ -81,7 +83,7 @@ export function SourceFormModal({ source, sources, onClose, onSaved }: Props) {
                 error={attempted && graceSeconds === null ? t('folderAutomation.graceInvalid', { max: MAX_SOURCE_SECONDS }) : undefined} />
               <Textarea label={t('folderAutomation.ignore')} description={t('folderAutomation.ignoreHint')}
                 value={ignore} onChange={(event) => setIgnore(event.currentTarget.value)} autosize minRows={3} maxRows={8} spellCheck={false} />
-              {hasFileTriggers ? (
+              <MotionDisclosure open={hasFileTriggers}>
                 <fieldset className={classes.overrides}>
                   <legend>{t('fileEvents.quiet.title')}</legend>
                   <Stack gap="sm">
@@ -100,7 +102,7 @@ export function SourceFormModal({ source, sources, onClose, onSaved }: Props) {
                       checked={includeIgnored} onChange={(event) => setIncludeIgnored(event.currentTarget.checked)} />
                   </Stack>
                 </fieldset>
-              ) : null}
+              </MotionDisclosure>
             </Stack>
           </fieldset>
         </Stack>

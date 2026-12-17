@@ -1,0 +1,22 @@
+.number {
+  display: inline-grid;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.value,
+.visual {
+  grid-area: 1 / 1;
+}
+
+.number:has(.visual[data-display]) .value {
+  clip-path: inset(50%);
+}
+
+.visual {
+  pointer-events: none;
+}
+
+.visual::before {
+  content: attr(data-display);
+}

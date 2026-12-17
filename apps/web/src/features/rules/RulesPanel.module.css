@@ -12,6 +12,14 @@
   list-style: none;
 }
 
+.list {
+  position: relative;
+}
+
+.list:empty {
+  display: none;
+}
+
 .row {
   display: grid;
   grid-template-columns: minmax(8rem, 1fr) minmax(0, 3fr) auto;

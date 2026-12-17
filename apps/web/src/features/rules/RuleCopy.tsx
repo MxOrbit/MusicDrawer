@@ -1,4 +1,4 @@
-import { Alert, Button, Group, Modal, Select, Stack, Text, TextInput } from '@mantine/core';
+import { Alert, Button, Group, Select, Stack, Text, TextInput } from '@mantine/core';
 import { useMutation } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -6,6 +6,7 @@ import { useApi } from '../../api/ApiProvider';
 import type { RuleConfig, TaskRule } from '../../api/types';
 import { isRuleNameValid } from './form';
 import { ruleError, useRules, useSaveRule } from './queries';
+import { MotionModal as Modal } from '../../app/MotionModal';
 
 interface RuleCopyProps {
   config: RuleConfig;

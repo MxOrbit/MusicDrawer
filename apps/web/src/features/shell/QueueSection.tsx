@@ -1,8 +1,12 @@
 import { ActionIcon, Button, Tooltip } from '@mantine/core';
 import { IconCalendarTime, IconHandStop, IconX } from '@tabler/icons-react';
+import { AnimatePresence, motion } from 'motion/react';
+import type { Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
-import { isJobActive, isJobCancelling, type Job, type QueueNode } from '../../api/types';
+import { isJobActive, isJobCancelling, isMainQueueNode, type Job, type QueueNode } from '../../api/types';
+import { MotionFade } from '../../app/MotionFade';
+import { MotionListItem } from '../../app/MotionListItem';
 import { useCancelCleanupOperation } from '../cleanup/queries';
 import { CancelActions } from '../jobs/CancelActions';
 import { useCancelQueuedDeletion } from '../jobs/queries';
@@ -30,9 +34,9 @@ function TriggerIcon({ job }: { job: Job }) {
 }
 
 type QueueRowProps = ({ node: QueueNode; job?: Job } | { node?: undefined; job: Job })
-  & { selected: boolean; onNavigate: () => void };
+  & { selected: boolean; onNavigate: () => void; ref?: Ref<HTMLLIElement> };
 
-function QueueRow({ node, job, selected, onNavigate }: QueueRowProps) {
+function QueueRow({ node, job, selected, onNavigate, ref }: QueueRowProps) {
   const { t } = useTranslation();
   const id = node === undefined ? job.id : node.job_id;
   const kind = node === undefined ? job.kind : node.kind;
@@ -61,7 +65,7 @@ function QueueRow({ node, job, selected, onNavigate }: QueueRowProps) {
   );
 
   return (
-    <li className={classes.queueRow} data-cancellable={cancellable || undefined} data-selected={selected || undefined}>
+    <MotionListItem ref={ref} className={classes.queueRow} data-cancellable={cancellable || undefined} data-selected={selected || undefined}>
       <div className={classes.queueBody}>
         <Link className={classes.queueLink} to={`/jobs/${encodeURIComponent(id)}`} aria-current={selected ? 'page' : undefined} onClick={onNavigate}>
           <span className={classes.queueTop}><span className={classes.name}>{kindName}</span></span>
@@ -87,13 +91,13 @@ function QueueRow({ node, job, selected, onNavigate }: QueueRowProps) {
         {node ? <JobStateLine node={node} job={cancellingAction ? undefined : job} compact /> : <JobStateLine job={job} compact />}
       </div>
       {cancelling ? (
-        <div className={classes.stateLine}>
+        <MotionFade className={classes.stateLine}>
           <span role="status">{t('queue.cancelling')}</span>
-        </div>
+        </MotionFade>
       ) : null}
-      {cancellingAction?.isError && active ? <div className={classes.stateLine} role="alert">{t('jobControl.cancelFailed')}</div> : null}
+      {cancellingAction?.isError && active ? <MotionFade className={classes.stateLine} role="alert">{t('jobControl.cancelFailed')}</MotionFade> : null}
       {node ? <QueueWaits node={node} compact onNavigate={onNavigate} className={classes.waitDetails} /> : null}
-    </li>
+    </MotionListItem>
   );
 }
 
@@ -117,24 +121,27 @@ export function QueueSection({ selectedId, onNavigate }: { selectedId: string | 
   return (
     <section className={`${classes.section} ${classes.queue}`} aria-label={t('jobControl.queue')}>
       <h2 className={classes.sectionTitle} tabIndex={-1}>{t('queue.heading')}</h2>
-      <div className={classes.scroll}>
+      <motion.div className={classes.scroll} layoutScroll>
         {error ? (
-          <div className={classes.stateLine} role="alert">
+          <MotionFade className={classes.stateLine} role="alert">
             {t('queue.loadFailed')}{' '}
             <Button size="compact-xs" variant="subtle" onClick={refresh}>{t('recent.retry')}</Button>
-          </div>
+          </MotionFade>
         ) : null}
-        {pending ? <div className={classes.stateLine} role="status">{t('jobControl.loading')}</div> : null}
-        {!pending && !error && visibleEntries.length === 0 && recent.length === 0 ? <div className={classes.stateLine}>{t('queue.summaryIdle')}</div> : null}
+        {pending ? <MotionFade className={classes.stateLine} role="status">{t('jobControl.loading')}</MotionFade> : null}
+        {!pending && !error && visibleEntries.length === 0 && recent.length === 0 ? <MotionFade className={classes.stateLine}>{t('queue.summaryIdle')}</MotionFade> : null}
         <ul className={classes.queueList}>
-          {visibleEntries.map((entry) => entry.kind === 'listener' ? (
-            <ListenerQueueRow key={`listener:${entry.listener.directory}`} item={entry.listener} selected={entry.listener.batch?.job.id === selectedId} onNavigate={onNavigate} />
-          ) : (
-            <QueueRow key={entry.node.id} node={entry.node} job={jobs.get(entry.node.job_id)} selected={!entry.node.deletion && entry.node.job_id === selectedId} onNavigate={onNavigate} />
-          ))}
-          {recent.map((job) => <QueueRow key={job.id} job={job} selected={job.id === selectedId} onNavigate={onNavigate} />)}
+          <AnimatePresence initial={false} mode="popLayout">
+            {visibleEntries.map((entry) => entry.kind === 'listener' ? (
+              <ListenerQueueRow key={`listener:${entry.listener.directory}`} item={entry.listener} selected={entry.listener.batch?.job.id === selectedId} onNavigate={onNavigate} />
+            ) : (
+              <QueueRow key={isMainQueueNode(entry.node) ? `job:${entry.node.job_id}` : `operation:${entry.node.id}`}
+                node={entry.node} job={jobs.get(entry.node.job_id)} selected={!entry.node.deletion && entry.node.job_id === selectedId} onNavigate={onNavigate} />
+            ))}
+            {recent.map((job) => <QueueRow key={`job:${job.id}`} job={job} selected={job.id === selectedId} onNavigate={onNavigate} />)}
+          </AnimatePresence>
         </ul>
-      </div>
+      </motion.div>
     </section>
   );
 }

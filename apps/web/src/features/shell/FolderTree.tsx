@@ -1,11 +1,13 @@
 import { ActionIcon, Menu } from '@mantine/core';
-import { IconChevronDown, IconChevronRight, IconDots, IconFolder } from '@tabler/icons-react';
+import { IconChevronRight, IconDots, IconFolder } from '@tabler/icons-react';
 import { useMutation, useQueries } from '@tanstack/react-query';
 import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual';
+import { motion } from 'motion/react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import { useApi } from '../../api/ApiProvider';
+import { useReducedUiMotion } from '../../app/motion';
 import { baseName } from '../library/paths';
 import { useCreateJob } from '../jobs/queries';
 import { useShell } from './ShellContext';
@@ -80,6 +82,7 @@ interface FolderRowProps extends TreeRow {
   isCurrent: boolean;
   /** The one row of the tree that is in the Tab order. */
   active: boolean;
+  entering: boolean;
   onToggle: (path: string, expanded: boolean) => void;
   onActivate: (path: string) => void;
   onNavigate: () => void;
@@ -99,6 +102,7 @@ const FolderRow = memo(function FolderRow({
   start,
   isCurrent,
   active,
+  entering,
   onToggle,
   onActivate,
   onNavigate,
@@ -107,6 +111,7 @@ const FolderRow = memo(function FolderRow({
   onCopy,
 }: FolderRowProps) {
   const { t } = useTranslation();
+  const reduced = useReducedUiMotion();
   const tabIndex = active ? 0 : -1;
 
   return (
@@ -121,7 +126,8 @@ const FolderRow = memo(function FolderRow({
       aria-expanded={leaf ? undefined : expanded}
       style={{ height: ROW_HEIGHT, transform: `translateY(${start}px)` }}
     >
-      <div className={classes.node} data-current={isCurrent || undefined} style={{ paddingInlineStart: `${depth * 0.75}rem` }}>
+      <motion.div className={classes.node} data-current={isCurrent || undefined} style={{ paddingInlineStart: `${depth * 0.75}rem` }}
+        initial={entering && !reduced ? { opacity: 0.55 } : false} animate={{ opacity: 1 }}>
         {leaf ? (
           <span className={classes.chevronSpace} aria-hidden />
         ) : (
@@ -135,7 +141,9 @@ const FolderRow = memo(function FolderRow({
               onToggle(path, !expanded);
             }}
           >
-            {expanded ? <IconChevronDown size={12} aria-hidden /> : <IconChevronRight size={12} aria-hidden />}
+            <motion.span className={classes.chevronIcon} initial={false} animate={{ rotate: expanded ? 90 : 0 }} aria-hidden>
+              <IconChevronRight size={12} />
+            </motion.span>
           </button>
         )}
         <Link
@@ -173,7 +181,7 @@ const FolderRow = memo(function FolderRow({
             <Menu.Item onClick={() => onCopy(path)}>{t('folders.copyPath')}</Menu.Item>
           </Menu.Dropdown>
         </Menu>
-      </div>
+      </motion.div>
     </div>
   );
 });
@@ -226,6 +234,8 @@ export const FolderTree = memo(function FolderTree({ current, onNavigate }: { cu
   const rootLabel = t('directoryPicker.root');
   const rows = useMemo(() => flatten(listings, toggles, anchor, rootLabel), [listings, toggles, anchor, rootLabel]);
   const indexByPath = useMemo(() => new Map(rows.map((row, index) => [row.path, index])), [rows]);
+  const previousIndex = useRef(indexByPath);
+  useLayoutEffect(() => { previousIndex.current = indexByPath; }, [indexByPath]);
 
   const currentIndex = current === null ? -1 : (indexByPath.get(current) ?? -1);
   const activePath = [focusedPath, anchor, ''].find((path) => path !== null && indexByPath.has(path)) as string;
@@ -353,6 +363,7 @@ export const FolderTree = memo(function FolderTree({ current, onNavigate }: { cu
             <FolderRow
               key={item.key}
               {...row}
+              entering={previousIndex.current.size > 1 && !previousIndex.current.has(row.path)}
               start={item.start}
               isCurrent={current !== null && row.path === current}
               active={item.index === activeIndex}

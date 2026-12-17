@@ -26,6 +26,14 @@
   align-items: start;
 }
 
+.editList {
+  position: relative;
+}
+
+.editList:empty {
+  display: none;
+}
+
 .directory,
 .plan,
 .step,
@@ -330,6 +338,16 @@
   padding: 0;
   font-size: var(--mantine-font-size-sm);
   font-weight: 600;
+}
+
+.scheduleTimeField {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+}
+
+.scheduleTimeField > * {
+  grid-area: 1 / 1;
 }
 
 @media (max-width: 30em) {

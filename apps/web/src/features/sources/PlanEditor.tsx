@@ -1,11 +1,14 @@
-import { Alert, Button, Group, Menu, Modal, Stack, Switch, Text, TextInput, Title } from '@mantine/core';
+import { Alert, Button, Group, Menu, Stack, Switch, Text, TextInput, Title } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { IconPlus } from '@tabler/icons-react';
 import { useMutation } from '@tanstack/react-query';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion, useIsPresent } from 'motion/react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../../api/ApiProvider';
 import type { AutomationPlan, Job, RuleConfig, Source, TaskRule } from '../../api/types';
+import { MotionModal as Modal } from '../../app/MotionModal';
+import { MotionListItem } from '../../app/MotionListItem';
 import { useCatalogs } from '../refinement/queries';
 import { SaveRuleCopy } from '../rules/RuleCopy';
 import { RuleEditor } from '../rules/RuleEditor';
@@ -25,6 +28,11 @@ import { sourceFolderLabel } from './labels';
 import { sourceError, useRunPlanTrigger, useSaveSource } from './queries';
 import classes from './SourcesPanel.module.css';
 
+function PlanTriggerRow({ ref, children }: { ref?: Ref<HTMLLIElement>; children: ReactNode }) {
+  const present = useIsPresent();
+  return <MotionListItem ref={ref} className={classes.trigger}>{present ? children : null}</MotionListItem>;
+}
+
 interface Props {
   source: Source;
   currentSource?: Source;
@@ -37,6 +45,8 @@ interface Props {
 }
 
 type RuleDialog = { action: 'copy'; config: RuleConfig } | { action: 'edit'; rule: TaskRule };
+
+const EditorScroll = motion.create(Stack);
 
 export function PlanEditor({ source, currentSource, original, focusStepId, focusKey, onClose, onSaved, onJobStarted }: Props) {
   const { t } = useTranslation();
@@ -56,6 +66,9 @@ export function PlanEditor({ source, currentSource, original, focusStepId, focus
   const ruleDialogTrigger = useRef<HTMLButtonElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
   const addFileButton = useRef<HTMLButtonElement>(null);
+  const addScheduleButton = useRef<HTMLButtonElement>(null);
+  const addScanButton = useRef<HTMLButtonElement>(null);
+  const restoreTriggerFocus = useRef<HTMLButtonElement | null>(null);
 
   const rules = useRules();
   const catalogs = useCatalogs();
@@ -88,6 +101,8 @@ export function PlanEditor({ source, currentSource, original, focusStepId, focus
   const hasSchedule = draft.triggers.some(({ kind }) => kind === 'schedule');
   const hasScanEvent = draft.triggers.some(({ kind }) => kind === 'scan_added');
   const fileTriggers = draft.triggers.filter((trigger) => trigger.kind === 'files');
+  const stepOrder = JSON.stringify(draft.steps.map(({ id }) => id));
+  const fileTriggerOrder = JSON.stringify(fileTriggers.map(({ id }) => id));
   const otherTriggers = draft.triggers.filter((trigger) => trigger.kind !== 'files');
   const triggerPositions = { schedule: 0, scan_added: 0 };
   const canRunSavedPlan = original !== undefined && sourceCurrent && !dirty && !ruleDialog;
@@ -181,6 +196,11 @@ export function PlanEditor({ source, currentSource, original, focusStepId, focus
     setDraft((current) => clearUnusedTargetExtras({ ...current, triggers: current.triggers.filter((trigger) => trigger.id !== id) }));
   }
 
+  useLayoutEffect(() => {
+    restoreTriggerFocus.current?.focus({ preventScroll: true });
+    restoreTriggerFocus.current = null;
+  }, [draft.triggers]);
+
   function close() {
     if (!deleting) {
       onClose();
@@ -197,7 +217,7 @@ export function PlanEditor({ source, currentSource, original, focusStepId, focus
         title={t(original ? 'plans.edit' : 'plans.add')}
         closeButtonProps={{ 'aria-label': t('controls.closeDialog'), disabled: busy || Boolean(ruleDialog) }}
         classNames={{ content: classes.editorContent, body: classes.editorBody }}>
-        <Stack className={classes.editorScroll} gap="md">
+        <EditorScroll className={classes.editorScroll} gap="md" layoutScroll>
           <Text className={classes.path} size="sm" c="var(--md-ink-muted)"><bdi>{sourceFolderLabel(t, directory)}</bdi></Text>
           {notice ? <AffectedRunsNotice notice={notice} preserveDraft={dirty} onClose={() => setNotice(null)} /> : null}
           {!sourceCurrent ? <Alert color="yellow" role="alert">{t('sources.form.conflict')}</Alert> : null}
@@ -236,20 +256,23 @@ export function PlanEditor({ source, currentSource, original, focusStepId, focus
                   {convert.error ? <Alert color="red" role="alert">{ruleError(t, convert.error)}</Alert> : null}
                   {attempted && draft.steps.length === 0 ? <Text size="sm" c="red" role="alert">{t('plans.stepRequired')}</Text> : null}
                   <ol className={classes.editList} role="list">
-                    {draft.steps.map((step, index) => (
-                      <PlanStepCard key={step.id} step={step} triggers={draft.triggers} index={index} total={draft.steps.length} directory={directory}
-                        catalogs={catalogs.data} rules={rules.data} expanded={expanded.has(step.id)} focused={focusStepId === step.id}
-                        focusKey={focusKey} dragId={stepDragId} onDrag={setStepDragId} showErrors={attempted} onChange={editStep} onMove={reorderStep}
-                        onToggle={() => setExpanded((current) => {
-                          const next = new Set(current);
-                          if (next.has(step.id)) next.delete(step.id);
-                          else next.add(step.id);
-                          return next;
-                        })} onRemove={() => setDraft((current) => withoutStep(current, step.id))}
-                        onSaveCopy={(config, trigger) => openRuleDialog({ action: 'copy', config }, trigger)}
-                        onEditRule={(rule, trigger) => openRuleDialog({ action: 'edit', rule }, trigger)}
-                        onConvertRule={(rule, stepId) => convert.mutate({ rule, stepId })} />
-                    ))}
+                    <AnimatePresence initial={false} mode="popLayout">
+                      {draft.steps.map((step, index) => (
+                        <PlanStepCard key={step.id} step={step} triggers={draft.triggers} index={index} total={draft.steps.length}
+                          layoutDependency={stepOrder} directory={directory}
+                          catalogs={catalogs.data} rules={rules.data} expanded={expanded.has(step.id)} focused={focusStepId === step.id}
+                          focusKey={focusKey} dragId={stepDragId} onDrag={setStepDragId} showErrors={attempted} onChange={editStep} onMove={reorderStep}
+                          onToggle={() => setExpanded((current) => {
+                            const next = new Set(current);
+                            if (next.has(step.id)) next.delete(step.id);
+                            else next.add(step.id);
+                            return next;
+                          })} onRemove={() => setDraft((current) => withoutStep(current, step.id))}
+                          onSaveCopy={(config, trigger) => openRuleDialog({ action: 'copy', config }, trigger)}
+                          onEditRule={(rule, trigger) => openRuleDialog({ action: 'edit', rule }, trigger)}
+                          onConvertRule={(rule, stepId) => convert.mutate({ rule, stepId })} />
+                      ))}
+                    </AnimatePresence>
                   </ol>
                 </Stack>
               </section>
@@ -258,29 +281,39 @@ export function PlanEditor({ source, currentSource, original, focusStepId, focus
                   <Group justify="space-between">
                     <Title order={3} size="h5" id="plan-triggers-heading">{t('plans.triggers')}</Title>
                     <Group gap="xs" className={classes.triggerActions}>
-                      <Button variant="light" size="compact-sm" leftSection={<IconPlus size={15} />}
+                      <Button ref={addScheduleButton} variant="light" size="compact-sm" leftSection={<IconPlus size={15} />}
                         onClick={() => addTrigger(newScheduleTrigger())}>{t('plans.addSchedule')}</Button>
-                      <Button variant="default" size="compact-sm" leftSection={<IconPlus size={15} />} disabled={hasScanEvent}
+                      <Button ref={addScanButton} variant="default" size="compact-sm" leftSection={<IconPlus size={15} />} disabled={hasScanEvent}
                         onClick={() => addTrigger(newScanAddedTrigger())}>{t('plans.scanAdded.add')}</Button>
                     </Group>
                   </Group>
                   {draft.triggers.length === 0 ? <Text size="sm" c="var(--md-ink-muted)">{t('plans.noTriggers')}</Text> : null}
-                  {otherTriggers.length > 0 ? <ul className={classes.editList} role="list">
-                    {otherTriggers.map((trigger) => {
-                      const position = ++triggerPositions[trigger.kind];
-                      const reason = pauseReason(folderEnabled, draft.enabled, trigger.enabled);
-                      const onRemove = () => removeTrigger(trigger.id);
-                      if (trigger.kind === 'scan_added') {
-                        return <PlanScanAddedCard key={trigger.id} trigger={trigger} position={position} steps={draft.steps}
-                          reason={reason} onChange={editTrigger} onRemove={onRemove} />;
-                      }
-                      return <PlanScheduleCard key={trigger.id} trigger={trigger} position={position} steps={draft.steps}
-                        reason={reason} offerRun={canRunSavedPlan}
-                        running={run.isPending && run.variables === trigger.id} error={run.variables === trigger.id ? run.error : null}
-                        showErrors={attempted} onChange={editTrigger} onRemove={onRemove}
-                        onRun={() => { if (!busy && !deleting && canRunSavedPlan && !reason) run.mutate(trigger.id); }} />;
-                    })}
-                  </ul> : null}
+                  <ul className={classes.editList} role="list">
+                    <AnimatePresence initial={false} mode="popLayout">
+                      {otherTriggers.map((trigger) => {
+                        const position = ++triggerPositions[trigger.kind];
+                        const reason = pauseReason(folderEnabled, draft.enabled, trigger.enabled);
+                        const onRemove = () => {
+                          restoreTriggerFocus.current = trigger.kind === 'scan_added' ? addScanButton.current : addScheduleButton.current;
+                          removeTrigger(trigger.id);
+                        };
+                        return (
+                          <PlanTriggerRow key={trigger.id}>
+                            {trigger.kind === 'scan_added' ? (
+                              <PlanScanAddedCard trigger={trigger} position={position} steps={draft.steps}
+                                reason={reason} onChange={editTrigger} onRemove={onRemove} />
+                            ) : (
+                              <PlanScheduleCard trigger={trigger} position={position} steps={draft.steps}
+                                reason={reason} offerRun={canRunSavedPlan}
+                                running={run.isPending && run.variables === trigger.id} error={run.variables === trigger.id ? run.error : null}
+                                showErrors={attempted} onChange={editTrigger} onRemove={onRemove}
+                                onRun={() => { if (!busy && !deleting && canRunSavedPlan && !reason) run.mutate(trigger.id); }} />
+                            )}
+                          </PlanTriggerRow>
+                        );
+                      })}
+                    </AnimatePresence>
+                  </ul>
                   <section aria-labelledby="plan-file-triggers-heading" className={classes.fileTriggers}>
                     <Stack gap="xs">
                       <Group justify="space-between">
@@ -288,11 +321,11 @@ export function PlanEditor({ source, currentSource, original, focusStepId, focus
                         <Button ref={addFileButton} variant="light" size="compact-sm" leftSection={<IconPlus size={15} />}
                           className={classes.wrapButton} onClick={() => addTrigger(newFileTrigger())}>{t('fileEvents.add')}</Button>
                       </Group>
-                      {fileTriggers.length > 0 ? <>
-                        <Text size="sm" c="var(--md-ink-muted)">{t('fileEvents.priorityHint')}</Text>
-                        <ol className={classes.editList} role="list">
+                      {fileTriggers.length > 0 ? <Text size="sm" c="var(--md-ink-muted)">{t('fileEvents.priorityHint')}</Text> : null}
+                      <ol className={classes.editList} role="list">
+                        <AnimatePresence initial={false} mode="popLayout">
                           {fileTriggers.map((trigger, index) => (
-                            <PlanFileTriggerCard key={trigger.id} trigger={trigger} index={index} total={fileTriggers.length}
+                            <PlanFileTriggerCard key={trigger.id} trigger={trigger} index={index} total={fileTriggers.length} layoutDependency={fileTriggerOrder}
                               steps={draft.steps} reason={pauseReason(folderEnabled, draft.enabled, trigger.enabled)}
                               expanded={expandedFiles.has(trigger.id)} focusKey={fileFocus?.id === trigger.id ? String(fileFocus.request) : undefined}
                               dragId={fileDragId} onDrag={setFileDragId} showErrors={attempted} onChange={editTrigger} onMove={reorderFileTrigger}
@@ -309,15 +342,15 @@ export function PlanEditor({ source, currentSource, original, focusStepId, focus
                                 else addFileButton.current?.focus();
                               }} />
                           ))}
-                        </ol>
-                      </> : null}
+                        </AnimatePresence>
+                      </ol>
                     </Stack>
                   </section>
                 </Stack>
               </section>
             </Stack>
           </fieldset>
-        </Stack>
+        </EditorScroll>
         <Stack component="footer" className={classes.planFooter} gap="xs">
           <PlanWarnings steps={draft.steps} rules={rules.data} />
           {dirty && (hasSchedule || saved.triggers.some(({ kind }) => kind === 'schedule')) ? (

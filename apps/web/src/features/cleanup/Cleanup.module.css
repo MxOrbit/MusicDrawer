@@ -223,10 +223,17 @@
   border-radius: var(--mantine-radius-md);
 }
 
-.operation progress {
-  width: 100%;
+.operationProgress {
   height: 6px;
-  accent-color: var(--md-accent);
+  overflow: hidden;
+  border-radius: var(--mantine-radius-xl);
+  background-color: var(--md-rule);
+}
+
+.operationProgressFill {
+  height: 100%;
+  background-color: var(--md-accent);
+  transform-origin: left;
 }
 
 .operationDetails {

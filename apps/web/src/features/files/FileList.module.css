@@ -16,25 +16,11 @@
   padding: var(--mantine-spacing-md);
 }
 
-.frame {
-  transition: opacity 120ms ease-out;
-}
-
-.frame[data-stale] {
-  opacity: 0.6;
-}
-
 .sticky {
   position: sticky;
   top: var(--file-list-sticky-top, 0px);
   z-index: 3;
   background: var(--md-surface);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .frame {
-    transition: none;
-  }
 }
 
 .virtual:focus-visible {

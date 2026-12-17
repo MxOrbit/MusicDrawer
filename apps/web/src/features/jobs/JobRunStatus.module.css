@@ -57,6 +57,7 @@
 }
 
 .progressTrack {
+  --progress-color: var(--mantine-primary-color-filled);
   overflow: hidden;
   height: 0.3rem;
   border-radius: 1rem;
@@ -68,47 +69,23 @@
 }
 
 .progressFill {
-  width: 34%;
+  width: 100%;
   height: 100%;
   border-radius: inherit;
-  background: var(--mantine-primary-color-filled);
-  animation: progress-traverse 1.6s ease-in-out infinite;
-}
-
-.stage[data-state='waiting'] .progressFill {
-  background: var(--mantine-color-yellow-filled);
-}
-
-.stage[data-state='waiting'] .progressTrack:not([data-counted]) .progressFill {
-  width: 100%;
-  background: repeating-linear-gradient(135deg, transparent 0 4px, var(--mantine-color-yellow-filled) 4px 7px);
-  animation: none;
-}
-
-.progressTrack[data-counted] .progressFill {
-  width: 100%;
+  background: var(--progress-color);
   transform-origin: left center;
-  transform: scaleX(var(--progress-ratio));
-  transition: transform 330ms ease-out;
-  animation: none;
 }
 
-@keyframes progress-traverse {
-  from { transform: translateX(-100%); }
-  to { transform: translateX(300%); }
+.stage[data-state='waiting'] .progressTrack {
+  --progress-color: var(--mantine-color-yellow-filled);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .progressTrack .progressFill,
-  .progressTrack[data-counted] .progressFill {
-    animation: none;
-    transition: none;
-  }
+.progressSweep {
+  width: 34%;
+}
 
-  .stage[data-state='active'] .progressTrack:not([data-counted]) .progressFill {
-    width: 100%;
-    background: repeating-linear-gradient(135deg, transparent 0 4px, var(--mantine-primary-color-filled) 4px 7px);
-  }
+.progressStatic {
+  background: repeating-linear-gradient(135deg, transparent 0 4px, var(--progress-color) 4px 7px);
 }
 
 .paths {

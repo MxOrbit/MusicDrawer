@@ -1,6 +1,7 @@
 import { Tabs } from '@mantine/core';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useSearchParams } from 'react-router';
+import { MotionFade } from '../../app/MotionFade';
 import { RulesPanel } from '../rules/RulesPanel';
 import { SourcesPanel } from '../sources/SourcesPanel';
 import classes from './Page.module.css';
@@ -29,10 +30,10 @@ export function AutomationPage() {
           <Tabs.Tab value="rules">{t('rules.title')}</Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="directories">
-          <SourcesPanel onJobStarted={(job) => navigate(`/jobs/${encodeURIComponent(job.id)}`)} />
+          <MotionFade><SourcesPanel onJobStarted={(job) => navigate(`/jobs/${encodeURIComponent(job.id)}`)} /></MotionFade>
         </Tabs.Panel>
         <Tabs.Panel value="rules">
-          <RulesPanel />
+          <MotionFade><RulesPanel /></MotionFade>
         </Tabs.Panel>
       </Tabs>
     </div>

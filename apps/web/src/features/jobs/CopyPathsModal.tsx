@@ -1,5 +1,6 @@
-import { Button, Group, Modal, Stack, Text, Textarea } from '@mantine/core';
+import { Button, Group, Stack, Text, Textarea } from '@mantine/core';
 import { useTranslation } from 'react-i18next';
+import { MotionModal as Modal } from '../../app/MotionModal';
 
 interface CopyPathsModalProps {
   text: string | null;

@@ -1,9 +1,10 @@
-import { Alert, Button, Collapse, Loader, SegmentedControl, TextInput, Textarea } from '@mantine/core';
+import { Alert, Button, Loader, SegmentedControl, TextInput, Textarea } from '@mantine/core';
 import { useMutation } from '@tanstack/react-query';
 import { IconChevronDown, IconChevronRight } from '@tabler/icons-react';
 import type { TFunction } from 'i18next';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { MotionDisclosure } from '../../../app/MotionDisclosure';
 import { useFormatters } from '../../../i18n/format';
 import {
   BULK_FIELDS,
@@ -45,6 +46,7 @@ const TRACK_ROWS = BULK_FIELDS.filter((field) => TRACK_FIELDS.includes(field));
  */
 export function BulkEditPanel({ fileIds, scope, onJobCreated, onViewJob, onDirtyChange, footerHost }: BulkEditPanelProps) {
   const { t } = useTranslation();
+  const trackFieldsId = useId();
   const format = useFormatters();
   const api = useEditorApi();
   const ids = useMemo(() => [...new Set(fileIds)], [fileIds]);
@@ -177,18 +179,19 @@ export function BulkEditPanel({ fileIds, scope, onJobCreated, onViewJob, onDirty
             variant="subtle"
             size="compact-sm"
             aria-expanded={trackFieldsOpen}
+            aria-controls={trackFieldsId}
             leftSection={trackFieldsOpen ? <IconChevronDown size={14} aria-hidden /> : <IconChevronRight size={14} aria-hidden />}
             onClick={() => setShowTrackFields(!trackFieldsOpen)}
           >
             {t('bulkEdit.trackFields')}
           </Button>
-          <Collapse expanded={trackFieldsOpen}>
+          <MotionDisclosure id={trackFieldsId} open={trackFieldsOpen}>
             <ul className={classes.rows} aria-label={t('bulkEdit.trackFieldList')}>
               {TRACK_ROWS.map((field) => (
                 <BulkRowView key={field} {...rowProps(field)} />
               ))}
             </ul>
-          </Collapse>
+          </MotionDisclosure>
           {prepare.isError ? <ErrorNote error={prepare.error} /> : null}
         </div>
       </div>
@@ -254,27 +257,29 @@ function BulkRowView({ field, row, error, summary, summarized, onMode, onText }:
         />
       </div>
       <p className={classes.current}>{describeSummary(summary, summarized, t)}</p>
-      {row.mode !== 'set' ? null : kind === 'multiline' ? (
-        <Textarea
-          aria-label={t('bulkEdit.valueFor', { field: label })}
-          value={row.text}
-          autosize
-          minRows={3}
-          maxRows={8}
-          error={shownError}
-          description={description}
-          onChange={(event) => onText(event.currentTarget.value)}
-        />
-      ) : (
-        <TextInput
-          aria-label={t('bulkEdit.valueFor', { field: label })}
-          value={row.text}
-          inputMode={kind === 'number' ? 'numeric' : undefined}
-          error={shownError}
-          description={description}
-          onChange={(event) => onText(event.currentTarget.value)}
-        />
-      )}
+      <MotionDisclosure open={row.mode === 'set'}>
+        {kind === 'multiline' ? (
+          <Textarea
+            aria-label={t('bulkEdit.valueFor', { field: label })}
+            value={row.text}
+            autosize
+            minRows={3}
+            maxRows={8}
+            error={shownError}
+            description={description}
+            onChange={(event) => onText(event.currentTarget.value)}
+          />
+        ) : (
+          <TextInput
+            aria-label={t('bulkEdit.valueFor', { field: label })}
+            value={row.text}
+            inputMode={kind === 'number' ? 'numeric' : undefined}
+            error={shownError}
+            description={description}
+            onChange={(event) => onText(event.currentTarget.value)}
+          />
+        )}
+      </MotionDisclosure>
     </li>
   );
 }

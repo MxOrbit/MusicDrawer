@@ -26,6 +26,10 @@
   color: var(--md-tombstone-ink);
 }
 
+.row[style*='--row-highlight'] {
+  background-image: linear-gradient(color-mix(in srgb, var(--md-flash) var(--row-highlight), transparent) 0 0);
+}
+
 /* A removed file keeps the grid of the other rows, so its This run column lines up with them. */
 .row[data-tombstone] > .main {
   grid-column: 2 / -1;
@@ -350,22 +354,6 @@ button.name:focus-visible {
 
 .run[data-block] .runCaption {
   display: block;
-}
-
-.row[data-flash] {
-  animation: row-flash 600ms ease-out;
-}
-
-@keyframes row-flash {
-  from {
-    background: var(--md-flash);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .row[data-flash] {
-    animation: none;
-  }
 }
 
 .row[data-groups] {

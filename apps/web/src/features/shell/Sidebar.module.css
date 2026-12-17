@@ -12,13 +12,18 @@
   background: var(--md-sidebar);
   border-inline-end: 1px solid var(--md-rule);
 }
-
 .brand {
   margin: 0;
   padding: 0 var(--mantine-spacing-xs);
   font-size: var(--mantine-font-size-lg);
   font-weight: 700;
   letter-spacing: -0.01em;
+}
+
+.close {
+  position: absolute;
+  inset-block-start: var(--mantine-spacing-xs);
+  inset-inline-end: var(--mantine-spacing-xs);
 }
 
 .section {
@@ -108,6 +113,10 @@
   width: 1rem;
 }
 
+.chevronIcon {
+  display: inline-flex;
+}
+
 .nodeLink {
   flex: 1;
   min-width: 0;
@@ -171,6 +180,7 @@
 }
 
 .queueList {
+  position: relative;
   list-style: none;
   margin: 0;
   padding: 0;
@@ -325,19 +335,10 @@
     inset-block: 0;
     inset-inline-start: 0;
     z-index: 210;
-    transform: translateX(-100%);
-    transition: transform 160ms ease-out;
   }
 
   /* The shadow only belongs to an open sidebar. A closed one sits off screen and must not leak onto the page. */
   .sidebar[data-open] {
-    transform: none;
     box-shadow: 12px 0 32px rgb(0 0 0 / 22%);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .sidebar {
-    transition: none;
   }
 }

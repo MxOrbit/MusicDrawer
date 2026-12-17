@@ -1,8 +1,9 @@
-import { Alert, Button, Group, Modal, NativeSelect, SimpleGrid, Stack, Text, TextInput } from '@mantine/core';
+import { Alert, Button, Group, NativeSelect, SimpleGrid, Stack, Text, TextInput } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { RuleConfig, TaskRule } from '../../api/types';
+import { MotionDisclosure } from '../../app/MotionDisclosure';
 import { useFormatters } from '../../i18n/format';
 import { AutomaticCleanupNotice } from '../cleanup/CleanupFields';
 import { archiveDecisionRisks, needsCatalogs } from '../musicArchive/options';
@@ -15,6 +16,7 @@ import { isStaleRuleError, RuleEditorError, type RuleReload } from './RuleEditor
 import { RuleReferences } from './RulesPanelReferences';
 import { RuleFields } from './RuleFields';
 import classes from './RulesPanel.module.css';
+import { MotionModal as Modal } from '../../app/MotionModal';
 
 export function RuleEditor({ original, reload, onClose, onSaved, onReferenceNavigate = onClose }: {
   original?: TaskRule;
@@ -108,9 +110,9 @@ export function RuleEditor({ original, reload, onClose, onSaved, onReferenceNavi
       <Stack className={classes.editorFooter} gap="xs">
         <AutomaticDecisionNotice {...(archive ? archiveDecisionRisks(archive) : undefined)} tags={tagging?.overwrite} />
         {cleanup && cleanup.autoClean.length > 0 ? <AutomaticCleanupNotice categories={cleanup.autoClean} /> : null}
-        {archive && showErrors && !config && !noArchiveBranches ? (
+        <MotionDisclosure open={Boolean(archive && showErrors && !config && !noArchiveBranches)}>
           <Alert color="red" role="alert">{t('musicArchive.invalidOptions')}</Alert>
-        ) : null}
+        </MotionDisclosure>
         {save.error ? <RuleEditorError error={save.error} reload={reload} original={original} replacesEdits /> : null}
         <Group gap="xs" justify="flex-end">
           <Button variant="default" disabled={busy} onClick={onClose}>{t('controls.cancel')}</Button>

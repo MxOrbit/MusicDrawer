@@ -53,16 +53,21 @@ export function ShellProvider({ children, onJobStarted }: { children: ReactNode;
 
   const close = useCallback(() => {
     currentInstance.current += 1;
+    const closedInstance = currentInstance.current;
     setInspector(null);
     const target = opener.current;
     const action = selectionAction.current;
     opener.current = null;
     selectionAction.current = null;
     window.requestAnimationFrame(() => {
+      if (currentInstance.current !== closedInstance) return;
       const fallback = action && !target?.isConnected
         ? document.querySelector<HTMLElement>(`[data-selection-action="${action}"], [data-selection-action="more"]`)
         : null;
-      (fallback ?? target)?.focus({ preventScroll: true });
+      const candidate = fallback ?? target;
+      const menu = candidate?.closest('#shell-sidebar[inert]') ? document.getElementById('shell-menu') : null;
+      const visible = candidate?.isConnected && !candidate.closest('[inert]') ? candidate : null;
+      (menu ?? visible ?? (target ? document.getElementById('main') : null))?.focus({ preventScroll: true });
     });
   }, []);
 

@@ -1,6 +1,7 @@
 import { Checkbox, SegmentedControl, Stack, Text } from '@mantine/core';
 import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
+import { MotionDisclosure } from '../../app/MotionDisclosure';
 import { useFolderLabel } from '../shell/labels';
 import { archiveExtrasUnavailable, archiveModes, archiveTargets, type ArchiveMode, type MusicArchiveForm } from './options';
 import classes from './MusicArchiveFields.module.css';
@@ -34,7 +35,7 @@ export function ArchiveScopeField({ form, sourceDirectory, onChange }: {
         {t(`musicArchive.scopeHelp.${form.mode}`)}
         {targets.length > 0 ? <> {t('musicArchive.scopeTargets', { directories })}</> : null}
       </Text>
-      {form.mode === 'scan' && (targets.length > 0 || extrasUnavailable) ? (
+      <MotionDisclosure open={form.mode === 'scan' && (targets.length > 0 || extrasUnavailable)}>
         <Checkbox
           label={t('musicArchive.scopeExtras')}
           aria-describedby={descriptionId}
@@ -43,7 +44,7 @@ export function ArchiveScopeField({ form, sourceDirectory, onChange }: {
           checked={form.includeTargetExtras}
           onChange={(event) => onChange({ ...form, includeTargetExtras: event.currentTarget.checked })}
         />
-      ) : null}
+      </MotionDisclosure>
     </Stack>
   );
 }

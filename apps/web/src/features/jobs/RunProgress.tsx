@@ -1,27 +1,60 @@
-import { Box, Text } from '@mantine/core';
-import type { CSSProperties } from 'react';
+import { Text } from '@mantine/core';
+import { motion } from 'motion/react';
 import { useTranslation } from 'react-i18next';
 import type { JobStage } from '../../api/types';
+import { AnimatedNumber, useAnimatedValue } from '../../app/AnimatedNumber';
+import { useReducedUiMotion } from '../../app/motion';
 import { useFormatters } from '../../i18n/format';
 import classes from './JobRunStatus.module.css';
 
-function StageProgress({ stage, compact }: { stage: JobStage; compact: boolean }) {
+const sweepStart = { x: '-100%' };
+const sweepEnd = { x: '300%' };
+const sweepTransition = { type: 'tween', duration: 1.6, ease: 'easeInOut', repeat: Infinity } as const;
+
+function DeterminateFill({ ratio, immediate }: { ratio: number; immediate: boolean }) {
+  const scaleX = useAnimatedValue(ratio, immediate);
+  if (immediate) {
+    // Commit the static transform together with the progressbar's accessible value.
+    return <div className={classes.progressFill} style={{ transform: `scaleX(${ratio})` }} aria-hidden="true" />;
+  }
+  return <motion.div className={classes.progressFill} style={{ scaleX }} aria-hidden="true" />;
+}
+
+function StageProgress({ stage, compact, cancelling }: { stage: JobStage; compact: boolean; cancelling: boolean }) {
   const { t } = useTranslation();
   const format = useFormatters();
+  const reduced = useReducedUiMotion();
   const { phase, state, completed, total, elapsed_ms, units_per_second } = stage;
   const name = t(`runProgress.phase.${phase}`, { defaultValue: phase });
   const stateLabel = t(`jobStatus.${state === 'active' ? 'running' : state}`);
-  const counted = completed != null && total != null && total > 0;
-  const current = counted ? Math.min(completed, total) : undefined;
-  const ratio = current === undefined || total === null ? undefined : current / total;
-  let count: string | null = null;
-  if (completed != null) {
-    const quantity = total == null ? format.number(completed) : `${format.number(completed)} / ${format.number(total)}`;
-    count = t('runProgress.confirmed', { quantity });
-  } else if (total != null) {
-    count = t('runProgress.total', { count: total });
-  }
+  const progress = completed != null && total != null && total > 0
+    ? { current: Math.min(Math.max(0, completed), total), total }
+    : undefined;
+  const immediate = state !== 'active' || cancelling || reduced;
+  const count = completed ?? total;
+  const formatStageCount = (value: number) => {
+    if (completed == null) return t('runProgress.total', { count: Math.round(value) });
+    const confirmed = format.number(Math.round(value));
+    const quantity = total == null ? confirmed : `${confirmed} / ${format.number(total)}`;
+    return t('runProgress.confirmed', { quantity });
+  };
   const size = compact ? 'xs' : 'sm';
+  let fill;
+  if (progress) {
+    fill = <DeterminateFill ratio={progress.current / progress.total} immediate={immediate} />;
+  } else if (immediate) {
+    fill = <div className={`${classes.progressFill} ${classes.progressStatic}`} aria-hidden="true" />;
+  } else {
+    fill = (
+      <motion.div
+        className={`${classes.progressFill} ${classes.progressSweep}`}
+        initial={sweepStart}
+        animate={sweepEnd}
+        transition={sweepTransition}
+        aria-hidden="true"
+      />
+    );
+  }
 
   return (
     <li className={classes.stage} data-state={state}>
@@ -30,26 +63,45 @@ function StageProgress({ stage, compact }: { stage: JobStage; compact: boolean }
         <Text component="span" size="xs" className={classes.stageState}>{stateLabel}</Text>
       </div>
       <div className={`${classes.stageMetrics} live-value`}>
-        {count === null ? null : <Text component="span" size={size} fw={500}>{count}</Text>}
-        <Text component="span" size="xs" c="dimmed">{t('runProgress.elapsed', { time: format.duration(elapsed_ms) })}</Text>
+        {count === null ? null : (
+          <Text component="span" size={size} fw={500}>
+            <AnimatedNumber
+              key={completed == null ? 'total' : 'completed'}
+              value={count}
+              format={formatStageCount}
+              immediate={immediate}
+            />
+          </Text>
+        )}
+        <Text component="span" size="xs" c="dimmed">
+          <AnimatedNumber
+            value={elapsed_ms}
+            format={(ms) => t('runProgress.elapsed', { time: format.duration(ms) })}
+            immediate={immediate}
+          />
+        </Text>
         {units_per_second == null ? null : (
-          <Text component="span" size="xs" c="dimmed">{t('runProgress.rate', { rate: units_per_second })}</Text>
+          <Text component="span" size="xs" c="dimmed">
+            <AnimatedNumber
+              value={units_per_second}
+              format={(rate) => t('runProgress.rate', { rate })}
+              immediate={immediate}
+            />
+          </Text>
         )}
       </div>
       {state !== 'finished' && total !== 0 ? (
-        <Box
+        <div
           className={classes.progressTrack}
-          data-counted={counted || undefined}
           role="progressbar"
           aria-label={name}
-          aria-valuetext={count === null ? stateLabel : `${count} · ${stateLabel}`}
-          aria-valuemin={counted ? 0 : undefined}
-          aria-valuenow={current}
-          aria-valuemax={counted ? total : undefined}
-          style={{ '--progress-ratio': ratio } as CSSProperties}
+          aria-valuetext={count === null ? stateLabel : `${formatStageCount(count)} · ${stateLabel}`}
+          aria-valuemin={progress ? 0 : undefined}
+          aria-valuenow={progress?.current}
+          aria-valuemax={progress?.total}
         >
-          <div className={classes.progressFill} />
-        </Box>
+          {fill}
+        </div>
       ) : null}
     </li>
   );
@@ -58,9 +110,10 @@ function StageProgress({ stage, compact }: { stage: JobStage; compact: boolean }
 export function RunProgress({ stages, compact = false }: { stages: readonly JobStage[]; compact?: boolean }) {
   const { t } = useTranslation();
   if (stages.length === 0) return null;
+  const cancelling = stages.some(({ phase, state }) => phase === 'cancelling' && state !== 'finished');
   return (
     <ul className={classes.runProgress} data-compact={compact || undefined} aria-label={t('history.progress')}>
-      {stages.map((stage) => <StageProgress key={stage.phase} stage={stage} compact={compact} />)}
+      {stages.map((stage) => <StageProgress key={stage.phase} stage={stage} compact={compact} cancelling={cancelling} />)}
     </ul>
   );
 }

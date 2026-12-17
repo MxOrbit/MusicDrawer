@@ -1,4 +1,4 @@
-import { Alert, Button, Group, Loader, Modal, Stack, Text, TextInput } from '@mantine/core';
+import { Alert, Button, Group, Loader, Stack, Text, TextInput } from '@mantine/core';
 import { IconCopy, IconMusic } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
@@ -9,6 +9,7 @@ import { ApiError } from '../../api/errors';
 import { useFormatters } from '../../i18n/format';
 import { baseName } from '../library/paths';
 import classes from './ViewerModal.module.css';
+import { MotionModal as Modal } from '../../app/MotionModal';
 
 /** A file to open. The ID pins the file across verified moves and blocks a replacement at the same path. */
 export interface ViewerTarget {

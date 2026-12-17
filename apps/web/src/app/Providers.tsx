@@ -6,6 +6,7 @@ import { BrowserRouter } from 'react-router';
 import { ApiProvider } from '../api/ApiProvider';
 import type { Api } from '../api/client';
 import { appI18n } from '../i18n';
+import { MotionProvider } from './motion';
 import { theme } from './theme';
 
 export function Providers({ api, children }: { api?: Api; children: ReactNode }) {
@@ -22,7 +23,7 @@ export function Providers({ api, children }: { api?: Api; children: ReactNode })
       <MantineProvider theme={theme} defaultColorScheme="auto">
         <QueryClientProvider client={queryClient}>
           <ApiProvider api={api}>
-            <BrowserRouter>{children}</BrowserRouter>
+            <BrowserRouter><MotionProvider>{children}</MotionProvider></BrowserRouter>
           </ApiProvider>
         </QueryClientProvider>
       </MantineProvider>

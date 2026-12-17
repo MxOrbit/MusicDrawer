@@ -1,9 +1,11 @@
 import { ActionIcon, Button, Tooltip } from '@mantine/core';
+import { useMergedRef } from '@mantine/hooks';
 import { IconAlertCircle, IconX } from '@tabler/icons-react';
-import { useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect, useRef, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import { isJobActive, isJobCancelling, type QueueNode } from '../../api/types';
+import { MotionListItem } from '../../app/MotionListItem';
 import { useCancelCleanupOperation } from '../cleanup/queries';
 import { CancelActions } from '../jobs/CancelActions';
 import { RunStatusBadges } from '../jobs/StatusBadge';
@@ -17,6 +19,7 @@ interface ListenerQueueRowProps {
   item: ListenerQueueItem;
   selected?: boolean;
   onNavigate?: () => void;
+  ref?: Ref<HTMLLIElement>;
 }
 
 function ListenerCleanup({ node, onNavigate }: { node: QueueNode; onNavigate?: () => void }) {
@@ -42,11 +45,12 @@ function ListenerCleanup({ node, onNavigate }: { node: QueueNode; onNavigate?: (
   );
 }
 
-export function ListenerQueueRow({ item, selected, onNavigate }: ListenerQueueRowProps) {
+export function ListenerQueueRow({ item, selected, onNavigate, ref }: ListenerQueueRowProps) {
   const { t } = useTranslation();
   const { dismiss } = useQueue();
   const { sourceId, directory, batch, incident, node, backlog, cleanup } = item;
   const row = useRef<HTMLLIElement>(null);
+  const rowRef = useMergedRef(row, ref);
   const mainLink = useRef<HTMLAnchorElement>(null);
   const job = batch?.job;
   const run = node ?? job;
@@ -79,7 +83,7 @@ export function ListenerQueueRow({ item, selected, onNavigate }: ListenerQueueRo
   }
 
   return (
-    <li ref={row} className={classes.row} data-selected={selected || undefined}>
+    <MotionListItem ref={rowRef} className={classes.row} data-selected={selected || undefined}>
       <div className={classes.heading}>
         <Link ref={mainLink} className={classes.batchLink} to={batchUrl} onClick={onNavigate} aria-current={selected ? 'page' : undefined}>
           <span className={classes.label}>{t('queue.listener.label')}</span>{' '}
@@ -134,6 +138,6 @@ export function ListenerQueueRow({ item, selected, onNavigate }: ListenerQueueRo
       ) : null}
       {node ? <QueueWaits key={node.id} node={node} compact onNavigate={onNavigate} /> : null}
       {cleanup.map((operation) => <ListenerCleanup key={operation.id} node={operation} onNavigate={onNavigate} />)}
-    </li>
+    </MotionListItem>
   );
 }
