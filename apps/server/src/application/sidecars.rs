@@ -5,6 +5,7 @@ mod outputs;
 mod ready;
 
 pub(in crate::application) use contributions::ContributionPeer;
+pub(super) use contributions::WINNERS as ALBUM_CONTRIBUTION_WINNERS_PREFIX;
 
 use std::{
     collections::{BTreeMap, BTreeSet},

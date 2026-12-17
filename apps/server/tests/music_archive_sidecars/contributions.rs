@@ -128,3 +128,45 @@ async fn unselected_album_member_prevents_an_attachment_contribution() -> Result
     unselected.check(&library, "Inbox/C/unselected.wav")?;
     Ok(())
 }
+
+#[tokio::test]
+async fn completed_album_contribution_allows_unrelated_library_deletion() -> Result<()> {
+    let library = library()?;
+    track(&library, "Inbox/A/winner.wav", 1, 20)?;
+    track(&library, "Inbox/C/loser.wav", 1, 10)?;
+    let cover = library.root.join("Inbox/C/cover.png");
+    image::RgbImage::from_pixel(2, 2, image::Rgb([0, 128, 0])).save(&cover)?;
+
+    let app = library.start().await?;
+    run(&app, request("move")).await?;
+    let published = library.root.join("Albums/Edition/cover.png");
+    assert_eq!(fs::read(&published)?, fs::read(&cover)?);
+
+    let unrelated = library.wav("Other/Unrelated.wav", Some("Unrelated"))?;
+    app.scan("Other").await?;
+    let id = app.file("Other/Unrelated.wav").await?.id;
+    let scope = json!({"kind": "tracks", "ids": [id]});
+    let preview: Value = app
+        .post(
+            "/api/library/deletions/preview",
+            scope.clone(),
+            StatusCode::OK,
+        )
+        .await?;
+    let deletion: Job = app
+        .post(
+            "/api/library/deletions",
+            json!({
+                "scope": scope,
+                "confirmation_id": preview["confirmation_id"],
+                "fingerprint": preview["fingerprint"],
+            }),
+            StatusCode::ACCEPTED,
+        )
+        .await?;
+    app.finished(&deletion, JobStatus::Completed).await?;
+    assert!(!unrelated.exists());
+    assert_eq!(fs::read(&published)?, fs::read(&cover)?);
+    assert!(library.root.join("Albums/Edition/Track 1.wav").is_file());
+    Ok(())
+}

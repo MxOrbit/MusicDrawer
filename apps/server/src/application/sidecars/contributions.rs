@@ -12,7 +12,7 @@ use crate::{
 };
 
 const DONORS: &str = "/album-contribution-donors/";
-const WINNERS: &str = "/album-contribution-winners/";
+pub(in crate::application) const WINNERS: &str = "/album-contribution-winners/";
 
 /// An admitted loser from the album branch, with its original observation.
 pub(in crate::application) struct ContributionPeer<'a> {

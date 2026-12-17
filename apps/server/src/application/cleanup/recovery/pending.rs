@@ -5,7 +5,7 @@ use serde::{Deserialize, de::IgnoredAny};
 
 use super::ProtectedPaths;
 use crate::{
-    application::albums::RetargetState,
+    application::{albums::RetargetState, sidecars::ALBUM_CONTRIBUTION_WINNERS_PREFIX},
     infrastructure::{
         filesystem::{duplicate_delete, links, merge_audio},
         storage::ManagedLink,
@@ -18,6 +18,11 @@ pub(super) fn attachment(
     source: &str,
     payload: &str,
 ) -> Result<()> {
+    // Winner receipts confirm audio outputs. Unfinished attachment publications
+    // have a separate donor checkpoint with the paths cleanup must protect.
+    if kind == "job_sidecars" && source.starts_with(ALBUM_CONTRIBUTION_WINNERS_PREFIX) {
+        return Ok(());
+    }
     if kind == "group_inputs" {
         #[derive(Deserialize)]
         struct Inputs {
