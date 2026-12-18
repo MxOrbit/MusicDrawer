@@ -3,8 +3,10 @@ import { IconChevronDown, IconChevronUp, IconCornerDownRight } from '@tabler/ico
 import { useId, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
+import { isCleanupReviewRequired } from '../../api/cleanup';
 import type { Job, QueueNode } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
+import { CleanupReviewButton } from '../cleanup/CleanupReviewButton';
 import { PathSamples, resourceWaitText, retryNoticeText, useProviderName, workWaitText } from '../jobs/JobRunStatus';
 import { useCancelQueuedDeletion } from '../jobs/queries';
 import { RunStatusBadges } from '../jobs/StatusBadge';
@@ -21,6 +23,7 @@ export function QueueJobLink({ node, onNavigate, reference = false }: { node: Qu
   const directory = node.listener_directory;
   const listener = node.listener_source_id != null;
   const step = node.step ? t(`jobKind.${node.step.kind}`) : kind;
+  const needsReview = isCleanupReviewRequired(node);
 
   return (
     <Link className={classes.link} to={`/jobs/${encodeURIComponent(node.job_id)}`} onClick={onNavigate} title={`${kind} · ${node.id}`}>
@@ -32,6 +35,7 @@ export function QueueJobLink({ node, onNavigate, reference = false }: { node: Qu
         </>
       ) : reference ? null : <>{kind} </>}
       <code dir="ltr">#{node.id.slice(0, 8)}</code>
+      {needsReview ? <> · {t('cleanup.reviewRequired')}</> : null}
     </Link>
   );
 }
@@ -137,6 +141,8 @@ function Chain({ rows, onNavigate }: { rows: BlockerRow[]; onNavigate?: () => vo
                   </span>
                 ))}
               </span>
+              {!reference && isCleanupReviewRequired(node)
+                ? <CleanupReviewButton jobId={node.job_id} operation={node.id} /> : null}
               {reference ? null : <InlineWaits node={node} includeRunWait />}
             </div>
           </div>

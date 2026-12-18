@@ -298,7 +298,7 @@ async fn ambiguous_cleanup_target_retains_its_checkpoint_and_allows_disjoint_wor
         .context("cleanup result")?;
     assert_eq!(result.status, JobStatus::Interrupted);
     assert_eq!((result.failed, result.cleaned, result.processed), (1, 1, 2));
-    assert_eq!(disk::read(held)?, b"original");
+    assert_eq!(disk::read(&held)?, b"original");
     assert_eq!(disk::read(app.root.join(ambiguous))?, b"replacement");
     assert!(!app.root.join(independent).exists());
     assert_eq!(
@@ -308,6 +308,93 @@ async fn ambiguous_cleanup_target_retains_its_checkpoint_and_allows_disjoint_wor
             .len(),
         1
     );
+    // Simulate the already-persisted interrupted operation after a restart.
+    app.store.recover_queue(key, SystemClock.now()).await?;
+    let pending = app
+        .submit_manual(
+            queued(JobKind::CleanupScan, scope.into())?,
+            None,
+            None,
+            false,
+        )
+        .await?;
+    let queue = app.queue_snapshot().await?;
+    let blocker = queue
+        .iter()
+        .find(|node| node.id == operation.id)
+        .context("review blocker")?;
+    assert_eq!(blocker.run_status.reminders.needs_review, 1);
+    let scan = queue
+        .iter()
+        .find(|node| node.id == pending.id)
+        .context("pending scan")?;
+    assert_eq!(scan.blockers[0].id, operation.id);
+
+    let router = crate::http::router(app.clone(), temp.path().to_path_buf());
+    let review = || {
+        use tower::ServiceExt;
+        router.clone().oneshot(
+            axum::http::Request::post(format!(
+                "/api/jobs/{}/cleanup/operations/{}/review",
+                job.id, operation.id
+            ))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+        )
+    };
+    for restore in [false, true] {
+        if restore {
+            disk::rename(app.root.join(ambiguous), app.root.join("replacement.lrc"))?;
+        }
+        assert_eq!(review().await?.status(), axum::http::StatusCode::ACCEPTED);
+        assert_eq!(review().await?.status(), axum::http::StatusCode::CONFLICT);
+        assert!(matches!(
+            app.store
+                .claim_task(
+                    &operation.id,
+                    position,
+                    key,
+                    SystemClock.now(),
+                    NonZeroUsize::MIN
+                )
+                .await?,
+            Dispatch::Claimed(_)
+        ));
+        app.run_manual_cleanup(&job.id, &operation.id).await?;
+        app.store.recover_queue(key, SystemClock.now()).await?;
+        let result = app
+            .store
+            .cleanup_operation(&job.id, &operation.id)
+            .await?
+            .unwrap();
+        assert_eq!((result.cleaned, result.processed), (1, 2));
+        assert_eq!(result.failed, i64::from(!restore));
+        let queue = app.queue_snapshot().await?;
+        let scan = queue
+            .iter()
+            .find(|node| node.id == pending.id)
+            .context("pending scan")?;
+        if restore {
+            assert_eq!(result.status, JobStatus::Cancelled);
+            assert!(scan.blockers.is_empty());
+            assert_eq!(disk::read(app.root.join(ambiguous))?, b"original");
+            assert_eq!(
+                disk::read(app.root.join("replacement.lrc"))?,
+                b"replacement"
+            );
+            assert!(
+                app.store
+                    .pending_cleanup_checkpoints(key, None)
+                    .await?
+                    .is_empty()
+            );
+        } else {
+            assert_eq!(result.status, JobStatus::Interrupted);
+            assert_eq!(scan.blockers[0].id, operation.id);
+            assert_eq!(disk::read(&held)?, b"original");
+            assert_eq!(disk::read(app.root.join(ambiguous))?, b"replacement");
+        }
+    }
     Ok(())
 }
 
@@ -549,7 +636,7 @@ async fn sidecars_require_verified_owner_removal_and_a_fresh_ownership_check() -
         .await?;
     assert_eq!(removed.outcome, CleanupOutcome::Cleaned);
     app.store
-        .record_cleanup_result(&job.id, &job.id, ordinal, &removed)
+        .record_cleanup_result(&job.id, &job.id, ordinal, &removed, false)
         .await?;
     disk::write(app.root.join("Track.ogg"), "new owner")?;
     app.run_library_delete(&job).await?;

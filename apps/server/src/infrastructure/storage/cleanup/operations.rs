@@ -1,12 +1,14 @@
 use anyhow::{Result, ensure};
 use jiff::Timestamp;
+use task_engine::Status;
 use uuid::Uuid;
 
 use super::{category_bit, targets};
 use crate::{
     domain::{
         cleanup::{
-            CleanupCategory, CleanupOperation, CleanupOperationPage, CleanupOptions, CleanupRequest,
+            CleanupCategory, CleanupOperation, CleanupOperationPage, CleanupOptions,
+            CleanupRequest, CleanupResult,
         },
         jobs::JobStatus,
     },
@@ -422,6 +424,76 @@ impl Store {
             .await?;
             tx.commit().await?;
             Ok(accepted)
+        })
+    }
+
+    pub(crate) async fn request_cleanup_review(
+        &self,
+        job_id: &str,
+        operation_id: &str,
+        root: &str,
+    ) -> Result<bool> {
+        use crate::infrastructure::storage::dispatch::{read_work, save_work};
+
+        begin_write!(&self.pool, pool, tx, {
+            let parent: Option<(String, String)> = lock_parent!(tx, operation_id, "id, root_key");
+            if parent
+                .as_ref()
+                .is_none_or(|(id, key)| id != job_id || key != root)
+            {
+                return Ok(false);
+            }
+            let Some(mut work) = read_work!(&mut *tx, operation_id) else {
+                return Ok(false);
+            };
+            if !matches!(work.status(), Status::Finished(_) | Status::Cancelled) {
+                return Ok(false);
+            }
+            let results: Vec<String> = sqlx::query_scalar(
+                "SELECT t.result FROM cleanup_targets t JOIN cleanup_operations o ON o.id = t.operation_id
+                 WHERE o.id = $1 AND o.position IS NOT NULL AND o.status = 'interrupted'
+                   AND t.checkpoint IS NOT NULL AND t.result IS NOT NULL",
+            )
+            .bind(operation_id)
+            .fetch_all(&mut *tx)
+            .await?;
+            let replaced = results.len() as i64;
+            let freed_bytes = results.iter().try_fold(0_i64, |total, result| {
+                let result: CleanupResult = serde_json::from_str(result)?;
+                Ok::<_, serde_json::Error>(total + result.freed_bytes.unwrap_or_default())
+            })?;
+            let changed = sqlx::query(
+                "UPDATE cleanup_operations SET status = 'queued', cancel_requested = TRUE,
+                    finished_at = NULL, error = NULL, processed = processed - $2,
+                    failed = failed - $2, freed_bytes = freed_bytes - $3
+                 WHERE id = $1 AND position IS NOT NULL AND status = 'interrupted'
+                   AND EXISTS (SELECT 1 FROM cleanup_targets WHERE operation_id = $1 AND checkpoint IS NOT NULL)",
+            )
+            .bind(operation_id)
+            .bind(replaced)
+            .bind(freed_bytes)
+            .execute(&mut *tx)
+            .await?;
+            if changed.rows_affected() == 0 {
+                return Ok(false);
+            }
+            // Reconcile only journaled targets. Keep the original position and
+            // never turn the abandoned selection back into new deletion work.
+            sqlx::query(
+                "UPDATE cleanup_targets SET result = NULL
+                 WHERE operation_id = $1 AND checkpoint IS NOT NULL AND result IS NOT NULL",
+            )
+            .bind(operation_id)
+            .execute(&mut *tx)
+            .await?;
+            work.reopen(true);
+            save_work!(&mut *tx, &work, None);
+            sqlx::query("UPDATE jobs SET revision = revision + 1 WHERE id = $1")
+                .bind(job_id)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            Ok(true)
         })
     }
 

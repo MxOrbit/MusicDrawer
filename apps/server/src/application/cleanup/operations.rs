@@ -121,6 +121,22 @@ impl Application {
         Ok(accepted)
     }
 
+    pub(crate) async fn review_cleanup_operation(
+        &self,
+        job_id: &str,
+        operation: &str,
+    ) -> Result<bool> {
+        let root = self.verified_inventory_root().await?;
+        let accepted = self
+            .store
+            .request_cleanup_review(job_id, operation, root)
+            .await?;
+        if accepted {
+            self.wake.notify_one();
+        }
+        Ok(accepted)
+    }
+
     pub(in crate::application) async fn run_manual_cleanup(
         &self,
         parent: &str,
@@ -476,8 +492,8 @@ impl Application {
                 .position(|(index, _)| *index == ordinal)
                 .expect("running cleanup target");
             let (_, scope) = active.swap_remove(index);
-            let result = match result {
-                Ok(result) => result,
+            let (result, retain_checkpoint) = match result {
+                Ok(result) => (result, false),
                 Err(error) if error.is::<CleanupTargetWait>() => {
                     let at = error
                         .downcast_ref::<CleanupTargetWait>()
@@ -491,15 +507,18 @@ impl Application {
                     let detail = crate::application::diagnostics::error_message(&error);
                     conflict.get_or_insert_with(|| detail.clone());
                     retained.push(scope);
-                    CleanupResult {
-                        trigger,
-                        outcome: CleanupOutcome::Failed,
-                        reason: Some(CleanupReason::Interrupted),
-                        detail: Some(detail),
-                        at: jiff::Timestamp::now().as_millisecond(),
-                        freed_bytes: None,
-                        operation_id: operation.into(),
-                    }
+                    (
+                        CleanupResult {
+                            trigger,
+                            outcome: CleanupOutcome::Failed,
+                            reason: Some(CleanupReason::Interrupted),
+                            detail: Some(detail),
+                            at: jiff::Timestamp::now().as_millisecond(),
+                            freed_bytes: None,
+                            operation_id: operation.into(),
+                        },
+                        true,
+                    )
                 }
                 Err(error) => {
                     run_error.get_or_insert(error);
@@ -508,7 +527,7 @@ impl Application {
             };
             if let Err(error) = self
                 .store
-                .record_cleanup_result(&job.id, operation, ordinal, &result)
+                .record_cleanup_result(&job.id, operation, ordinal, &result, retain_checkpoint)
                 .await
             {
                 run_error.get_or_insert(error);

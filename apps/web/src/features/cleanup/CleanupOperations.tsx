@@ -4,7 +4,7 @@ import { motion } from 'motion/react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../../api/ApiProvider';
-import { isCleanupOperationActive, type CleanupOperation } from '../../api/cleanup';
+import { isCleanupOperationActive, isCleanupReviewRequired, type CleanupOperation } from '../../api/cleanup';
 import { ApiError } from '../../api/errors';
 import { AnimatedNumber, useAnimatedValue } from '../../app/AnimatedNumber';
 import { MotionFade } from '../../app/MotionFade';
@@ -14,6 +14,7 @@ import { errorLabel } from '../jobs/labels';
 import { StatusBadge } from '../jobs/StatusBadge';
 import { QueueWaits } from '../queue/QueueWaits';
 import { CleanupItemResult } from './CleanupItemResult';
+import { CleanupReviewButton } from './CleanupReviewButton';
 import { PageControls, QueryError } from './CleanupPaging';
 import { cleanupKeys, CLEANUP_POLL_MS, useCancelCleanupOperation } from './queries';
 import classes from './Cleanup.module.css';
@@ -117,7 +118,9 @@ export function CleanupOperationDetails({ jobId, operation, automatic = false, n
           {partial ? <Text size="xs">{t('cleanup.partialOperation')}</Text> : null}
         </Group>
         {automatic ? (active && operation.cancel_requested ? <Text size="xs" role="status">{t('queue.cancelling')}</Text> : null)
-          : <CancelOperation jobId={jobId} operation={operation} />}
+          : node && isCleanupReviewRequired(node)
+            ? <CleanupReviewButton jobId={jobId} operation={operation.id} />
+            : <CancelOperation jobId={jobId} operation={operation} />}
       </Group>
       <Text ff="monospace" size="sm" role={active ? 'status' : undefined}>
         <AnimatedNumber value={operation.processed} immediate={immediate}

@@ -205,6 +205,11 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       if (!result.response.ok) throw apiErrorFrom(result.response.status, result.error);
     },
 
+    async reviewCleanupOperation(id: string, operation: string): Promise<void> {
+      const result = await client.POST('/api/jobs/{id}/cleanup/operations/{operation}/review', { params: { path: { id, operation } } });
+      if (!result.response.ok) throw apiErrorFrom(result.response.status, result.error);
+    },
+
     async listDuplicateGroups(
       id: string,
       query: { match_level: DuplicateMatchLevel; timed_out?: boolean; offset: number; limit: number },

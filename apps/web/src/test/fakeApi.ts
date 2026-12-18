@@ -732,6 +732,9 @@ export function createFakeApi(state: FakeApiState) {
     async cancelCleanupOperation() {
       throw new ApiError(404, 'cleanup_operation_not_found', 'Operation unavailable');
     },
+    async reviewCleanupOperation() {
+      throw new ApiError(409, 'cleanup_review_unavailable', 'Cleanup review unavailable');
+    },
     async getJobStats(id) {
       const { updated, unchanged, skipped, failed, missing_tags } = getJob(id);
       const recordedResults = state.items[id]?.length;

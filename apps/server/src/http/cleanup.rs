@@ -88,6 +88,10 @@ pub(super) fn routes() -> Router<Application> {
             post(cancel_operation),
         )
         .route(
+            "/jobs/{id}/cleanup/operations/{operation}/review",
+            post(review_operation),
+        )
+        .route(
             "/jobs/{id}/cleanup/candidates/{candidate}/members",
             get(members),
         )
@@ -214,6 +218,38 @@ pub(super) async fn cancel_operation(
         return Err(ApiError(StatusCode::CONFLICT, "job_already_finished"));
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(post, path="/api/jobs/{id}/cleanup/operations/{operation}/review", operation_id="review_cleanup_operation",
+    params(("id"=String, Path), ("operation"=String, Path)), responses(
+    (status=202, description="Queued reconciliation of an interrupted manual cleanup"),
+    (status=404, body=ErrorBody), (status=409, body=ErrorBody)))]
+pub(super) async fn review_operation(
+    State(app): State<Application>,
+    Path((id, operation)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    cleanup_job(&app, &id).await?;
+    if operation == id
+        || app
+            .store
+            .cleanup_operation(&id, &operation)
+            .await
+            .map_err(internal)?
+            .is_none()
+    {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "cleanup_operation_not_found",
+        ));
+    }
+    if !app
+        .review_cleanup_operation(&id, &operation)
+        .await
+        .map_err(internal)?
+    {
+        return Err(ApiError(StatusCode::CONFLICT, "cleanup_review_unavailable"));
+    }
+    Ok(StatusCode::ACCEPTED)
 }
 
 fn check_id(id: &str) -> Result<(), ApiError> {

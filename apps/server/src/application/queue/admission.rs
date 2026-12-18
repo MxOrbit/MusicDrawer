@@ -76,6 +76,10 @@ impl Application {
             {
                 node.run_status = status;
             }
+            if node.cleanup_operation && node.status == JobStatus::Interrupted {
+                node.run_status.reminders.needs_review =
+                    node.run_status.reminders.needs_review.max(1);
+            }
         }
         Ok(nodes)
     }

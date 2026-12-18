@@ -1,3 +1,4 @@
+import type { QueueNode } from './types';
 import type { components } from './schema';
 
 type Schemas = components['schemas'];
@@ -22,4 +23,8 @@ export interface CleanupFilters {
   category?: CleanupCategory;
   status?: CleanupStatus;
   reason?: CleanupReason;
+}
+
+export function isCleanupReviewRequired(node: QueueNode): boolean {
+  return node.cleanup_operation && node.state === 'finished' && node.reminders.needs_review > 0;
 }

@@ -552,6 +552,7 @@ impl Store {
         operation_id: &str,
         ordinal: i64,
         result: &CleanupResult,
+        retain_checkpoint: bool,
     ) -> Result<()> {
         ensure!(
             result.operation_id == operation_id,
@@ -561,8 +562,12 @@ impl Store {
             result.freed_bytes.is_none_or(|bytes| bytes >= 0),
             "negative freed cleanup bytes"
         );
-        let interrupted = result.outcome == CleanupOutcome::Failed
-            && result.reason == Some(CleanupReason::Interrupted);
+        ensure!(
+            !retain_checkpoint
+                || result.outcome == CleanupOutcome::Failed
+                    && result.reason == Some(CleanupReason::Interrupted),
+            "only an unresolved cleanup failure may retain its checkpoint"
+        );
         let result_json = serde_json::to_string(result)?;
         begin_write!(&self.pool, pool, tx, {
             let parent: Option<(String, String, String)> =
@@ -591,7 +596,7 @@ impl Store {
             .bind(operation_id)
             .bind(ordinal)
             .bind(&result_json)
-            .bind(interrupted)
+            .bind(retain_checkpoint)
             .bind(!library_delete || status == "running")
             .fetch_optional(&mut *tx)
             .await?;
@@ -716,7 +721,7 @@ impl Store {
             .bind(i64::from(result.outcome == CleanupOutcome::Deferred))
             .bind(result.freed_bytes.unwrap_or(0))
             .bind(i64::from(cleaned && result.freed_bytes.is_none()))
-            .bind(interrupted.then(|| result.detail.as_deref().filter(|detail| !detail.is_empty())
+            .bind(retain_checkpoint.then(|| result.detail.as_deref().filter(|detail| !detail.is_empty())
                                                 .unwrap_or("unresolved cleanup checkpoint")))
             .execute(&mut *tx)
             .await?;

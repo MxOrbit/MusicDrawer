@@ -402,18 +402,18 @@ impl Store {
                 ", active AS (
                     SELECT f.*,
                            CAST(NULL AS TEXT) AS deletion, CAST(NULL AS TEXT) AS paths, FALSE AS started,
-                           CAST(NULL AS TEXT) AS cleanup_operation, FALSE AS needs_review
+                           CAST(NULL AS TEXT) AS cleanup_operation, FALSE AS needs_review, FALSE AS reconciling
                     FROM file_claims f
                     UNION ALL
                     SELECT d.job_id, d.position, FALSE, NULL, NULL, NULL, d.id, d.paths, d.started, NULL,
-                           w.state IN ('finished', 'cancelled')
+                           w.state IN ('finished', 'cancelled'), FALSE
                     FROM duplicate_queue d JOIN task_work w ON w.step_id = d.id
                     JOIN duplicate_groups g ON g.job_id = d.job_id AND g.group_id = d.group_id
                     WHERE w.state IN ('pending', 'waiting', 'running')
                        OR g.action IS NOT NULL
                     UNION ALL
                     SELECT o.job_id, o.position, FALSE, NULL, NULL, NULL, NULL, NULL,
-                           o.status = 'running', o.id, o.status = 'interrupted'
+                           o.status = 'running', o.id, o.status = 'interrupted', o.cancel_requested
                     FROM cleanup_operations o JOIN task_work w ON w.step_id = o.id
                     WHERE o.position IS NOT NULL AND (
                         (o.status IN ('queued', 'running') AND w.state IN ('pending', 'waiting', 'running'))
@@ -423,7 +423,7 @@ impl Store {
                     )
                  )
                  SELECT j.*, a.position, a.single_edit, a.deletion, a.paths, a.started,
-                        a.cleanup_operation, a.needs_review, e.failure, a.run_id, a.ordinal, a.step_total,
+                        a.cleanup_operation, a.needs_review, a.reconciling, e.failure, a.run_id, a.ordinal, a.step_total,
                         c.reservation_paths, COALESCE(a.cleanup_operation, auto.id) AS cleanup_scope_id
                  FROM active a JOIN jobs j ON j.id = a.job_id
                  LEFT JOIN job_failures e ON e.job_id = j.id
@@ -509,12 +509,13 @@ impl Store {
                 // Initial manual admission and automatic discovery keep their
                 // FIFO claims. A started manual operation or a sealed automatic
                 // operation keeps its target scope across yields and reclaim.
+                let reconciling: bool = row.try_get("reconciling")?;
                 let cleanup_scope = row
                     .try_get::<Option<String>, _>("cleanup_scope_id")?
                     .filter(|_| {
                         load_cleanup_scopes
                             && deletion.is_none()
-                            && (!child || job.status != JobStatus::Queued)
+                            && (!child || job.status != JobStatus::Queued || reconciling)
                     })
                     .map(|id| {
                         scoped_cleanup.insert(id, queue.len());
@@ -543,7 +544,7 @@ impl Store {
                      JOIN cleanup_candidates c ON c.job_id = t.job_id AND c.id = t.candidate_id
                      LEFT JOIN cleanup_members m ON m.job_id = t.job_id AND m.candidate_id = t.candidate_id
                                                 AND m.id = t.member_id
-                     WHERE (t.checkpoint IS NOT NULL OR (o.status = 'running' AND t.result IS NULL))
+                     WHERE (t.checkpoint IS NOT NULL OR (o.status = 'running' AND NOT o.cancel_requested AND t.result IS NULL))
                        AND t.operation_id IN (",
                 );
                 let mut list = query.separated(", ");

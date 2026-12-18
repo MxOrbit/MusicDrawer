@@ -1,3 +1,4 @@
+import { isCleanupReviewRequired } from '../../api/cleanup';
 import { isJobActive, type QueueBlocker, type QueueNode } from '../../api/types';
 
 export interface QueueEdge {
@@ -26,7 +27,9 @@ export function indexQueue(snapshot: QueueNode[]): QueueGraph {
   const byJob = new Map<string, QueueNode[]>();
   const blockers = new Map<string, QueueEdge[]>();
   const upstreamWait = new Map<string, QueueNode>();
-  for (const node of nodes) {
+  for (const node of snapshot) {
+    // A finished cleanup can still own a filesystem checkpoint.
+    if (!isJobActive(node) && !isCleanupReviewRequired(node)) continue;
     const direct = new Map<string, QueueEdge>();
     for (const scope of node.blockers) {
       const parent = earlier.get(scope.id);

@@ -1392,6 +1392,29 @@ describe('queue, resume and history', () => {
     expect(cancelled).toEqual(['archive', 'organize']);
   });
 
+  it('shows a finished cleanup blocker and verifies the operation from the wait chain', async () => {
+    const user = userEvent.setup();
+    const parent = makeJob({ id: 'old-scan', kind: 'cleanup_scan', state: 'finished', result: 'failed' });
+    const scan = makeJob({ id: 'new-scan', kind: 'cleanup_scan', state: 'queued' });
+    const operation = makeQueueNode(parent, {
+      id: 'old-cleanup', cleanup_operation: true, reminders: { needs_review: 1, related_incomplete: 0 },
+    });
+    let verified = false;
+    const { api } = renderApp('/jobs/new-scan', {
+      jobs: [scan, parent],
+      queue: () => verified ? [makeQueueNode(scan)] : [
+        operation,
+        makeQueueNode(scan, { blockers: [{ id: operation.id, path: '', blocking_path: 'Album' }] }),
+      ],
+    });
+    const review = vi.spyOn(api, 'reviewCleanupOperation').mockImplementation(async () => { verified = true; });
+    const main = within(screen.getByRole('main'));
+    expect(await main.findByRole('link', { name: /Manual cleanup.*Needs review/ })).toHaveAttribute('href', '/jobs/old-scan');
+    await user.click(main.getByRole('button', { name: 'Verify cleanup' }));
+    expect(review).toHaveBeenCalledExactlyOnceWith('old-scan', 'old-cleanup');
+    await waitFor(() => expect(main.queryByRole('button', { name: 'Verify cleanup' })).not.toBeInTheDocument());
+  });
+
   it('renders scheduled runs as separate history rows at their server positions', async () => {
     const common = { kind: 'scan' as const, directory: 'Inbox', trigger: 'automatic' as const, state: 'queued' as const };
     const first = makeJob({ ...common, id: 'first', created_at: 3000 });

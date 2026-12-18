@@ -254,7 +254,9 @@ async fn library_delete_recovery_storage_contract() -> Result<()> {
         None,
         Some(3),
     );
-    store.record_cleanup_result(id, id, 1, &result).await?;
+    store
+        .record_cleanup_result(id, id, 1, &result, false)
+        .await?;
     let proof = r#"{"planned":1,"effects":[],"applied":0}"#;
     store.checkpoint_cleanup_target(id, 2, proof).await?;
     store
@@ -332,7 +334,7 @@ async fn library_delete_recovery_storage_contract() -> Result<()> {
             .is_none()
     );
     store
-        .record_cleanup_result(id, id, replay.ordinal, &result)
+        .record_cleanup_result(id, id, replay.ordinal, &result, false)
         .await?;
     store
         .finish_cleanup_operation(id, JobStatus::Cancelled, None)
@@ -348,7 +350,7 @@ async fn library_delete_recovery_storage_contract() -> Result<()> {
     let last = store.next_cleanup_target(id, None, false).await?.unwrap();
     assert_eq!(last.ordinal, 3);
     store
-        .record_cleanup_result(id, id, last.ordinal, &result)
+        .record_cleanup_result(id, id, last.ordinal, &result, false)
         .await?;
     store
         .finish_cleanup_operation(id, JobStatus::Completed, None)
@@ -938,10 +940,10 @@ async fn cleanup_manual_operations_storage_contract() -> Result<()> {
         .checkpoint_cleanup_target(op, work.ordinal, "directory-receipt")
         .await?;
     store
-        .record_cleanup_result(id, op, work.ordinal, &cleaned)
+        .record_cleanup_result(id, op, work.ordinal, &cleaned, false)
         .await?;
     store
-        .record_cleanup_result(id, op, work.ordinal, &cleaned)
+        .record_cleanup_result(id, op, work.ordinal, &cleaned, false)
         .await?;
     let work = store
         .next_cleanup_target(op, Some(work.ordinal), false)
@@ -956,7 +958,7 @@ async fn cleanup_manual_operations_storage_contract() -> Result<()> {
         None,
     );
     store
-        .record_cleanup_result(id, op, work.ordinal, &changed)
+        .record_cleanup_result(id, op, work.ordinal, &changed, false)
         .await?;
     store
         .finish_cleanup_operation(op, JobStatus::Completed, None)
@@ -1076,7 +1078,7 @@ async fn cleanup_manual_operations_storage_contract() -> Result<()> {
         None,
     );
     store
-        .record_cleanup_result(id, &running.id, work.ordinal, &deferred)
+        .record_cleanup_result(id, &running.id, work.ordinal, &deferred, false)
         .await?;
     store
         .finish_cleanup_operation(&running.id, JobStatus::Cancelled, None)
@@ -1276,11 +1278,11 @@ async fn cleanup_recovery_and_interrupted_proof_storage_contract() -> Result<()>
     );
     failed.detail = Some("unexpected replacement".into());
     store
-        .record_cleanup_result(&open.id, &open.id, open_work.ordinal, &failed)
+        .record_cleanup_result(&open.id, &open.id, open_work.ordinal, &failed, true)
         .await?;
     failed.detail = Some("retry must not overwrite".into());
     store
-        .record_cleanup_result(&open.id, &open.id, open_work.ordinal, &failed)
+        .record_cleanup_result(&open.id, &open.id, open_work.ordinal, &failed, true)
         .await?;
     assert!(
         store
@@ -1373,7 +1375,7 @@ async fn cleanup_automatic_force_storage_contract() -> Result<()> {
                 None,
             );
             store
-                .record_cleanup_result(&job.id, &job.id, work.ordinal, &cleaned)
+                .record_cleanup_result(&job.id, &job.id, work.ordinal, &cleaned, false)
                 .await?;
         }
         let stamps = store
@@ -1463,7 +1465,7 @@ async fn cleanup_member_result_filter_storage_contract() -> Result<()> {
         };
         let result = outcome(&op, CleanupTrigger::Manual, result, reason, None);
         store
-            .record_cleanup_result(id, &op, work.ordinal, &result)
+            .record_cleanup_result(id, &op, work.ordinal, &result, false)
             .await?;
         after = Some(work.ordinal);
     }
@@ -1666,7 +1668,7 @@ async fn cleanup_disjoint_queue_storage_contract() -> Result<()> {
         Some(2),
     );
     store
-        .record_cleanup_result(id, &first.id, work.ordinal, &cleaned)
+        .record_cleanup_result(id, &first.id, work.ordinal, &cleaned, false)
         .await?;
     store
         .finish_cleanup_operation(&first.id, JobStatus::Completed, None)
