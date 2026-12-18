@@ -181,6 +181,55 @@ impl fmt::Display for UnrecordedCheckpoint {
 impl std::error::Error for UnrecordedCheckpoint {}
 
 impl Application {
+    pub(in crate::application) async fn retire_restored_automatic_cleanup_checkpoints(
+        &self,
+        root: &str,
+    ) -> Result<()> {
+        for (operation, ordinal, path, payload) in self
+            .store
+            .interrupted_automatic_cleanup_checkpoints(root)
+            .await?
+        {
+            queue::check_shutdown()?;
+            let journal: Journal = match serde_json::from_str(&payload) {
+                Ok(journal) => journal,
+                Err(_) => continue,
+            };
+            // An already-restored directory can be settled without publishing any effects.
+            if journal.planned == 0
+                || journal.applied != 0
+                || !journal.effects.is_empty()
+                || journal.active_alias.is_some()
+                || journal.unapplied_alias.is_some()
+                || journal.retarget.is_some()
+                || journal.library_inventory.is_some()
+            {
+                continue;
+            }
+            let Some(stage) = journal.active else {
+                continue;
+            };
+            let library = self.root.clone();
+            let result =
+                queue::spawn_publication(move || stage.retire_restored_directory(&library)).await?;
+            match result {
+                Ok(true) => {
+                    self.store
+                        .clear_interrupted_automatic_cleanup_checkpoint(
+                            &operation, ordinal, &payload,
+                        )
+                        .await?;
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    let detail = error_message(&error);
+                    tracing::warn!(%operation, %path, %detail, "automatic cleanup checkpoint awaits reconciliation");
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn execute_cleanup_target(
         &self,
         job: &Job,

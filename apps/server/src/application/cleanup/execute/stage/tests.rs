@@ -34,6 +34,41 @@ fn cancellation_restores_staged_deletion_and_can_reconcile_again() -> Result<()>
 }
 
 #[test]
+fn directory_stage_accepts_a_size_change_across_parents() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let path = "candidate";
+    std::fs::create_dir(root.join(path))?;
+    let (parent, name) = open_parent(&root, path)?;
+    let stat = read_entry(&parent, name)?.expect("test directory");
+    let prepared = Stage::prepare(
+        &root,
+        path,
+        CleanupEntryKind::Directory,
+        &stat,
+        false,
+        &parent.ancestors,
+    )?;
+    // Emulate a staged directory whose on-disk size differs by four bytes on XFS.
+    let mut receipt = serde_json::to_value(&prepared)?;
+    receipt["original"]["size"] = serde_json::json!(stat.st_size + 4);
+    let prepared: Stage = serde_json::from_value(receipt)?;
+    let Step::Moved(moved) = advance(&prepared, &root, false)? else {
+        panic!("expected reversible staging");
+    };
+    assert!(matches!(
+        prepared.review(&root)?,
+        crate::domain::cleanup::CleanupReviewState::Ready
+    ));
+    assert!(matches!(advance(&prepared, &root, false)?, Step::Moved(_)));
+    assert!(matches!(advance(&moved, &root, true)?, Step::Restored));
+    let restored = read_entry(&parent, name)?.expect("restored directory");
+    assert_eq!(EntryIdentity::of(&restored), EntryIdentity::of(&stat));
+    assert!(!root.join(prepared.workspace_path()).exists());
+    Ok(())
+}
+
+#[test]
 fn missing_workspace_without_unlink_authorization_is_unknown() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;

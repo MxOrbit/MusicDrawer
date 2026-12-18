@@ -1,4 +1,4 @@
-use rustix::fs::Stat;
+use rustix::fs::{FileType, Stat};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -122,8 +122,18 @@ impl EntryVersion {
     // A rename can advance ctime; a verified unlink can also lower nlink.
     pub(in crate::application::cleanup) fn matches(&self, current: &Stat, links: u64) -> bool {
         let current = Self::of(current);
+        self.matches_metadata(&current, links) && self.size == current.size
+    }
+
+    pub(in crate::application::cleanup) fn matches_after_rename(&self, current: &Stat) -> bool {
+        let directory = FileType::from_raw_mode(current.st_mode) == FileType::Directory;
+        let current = Self::of(current);
+        // XFS can resize a shortform directory when its new parent needs a wider inode number.
+        self.matches_metadata(&current, self.links) && (directory || self.size == current.size)
+    }
+
+    fn matches_metadata(&self, current: &Self, links: u64) -> bool {
         self.identity == current.identity
-            && self.size == current.size
             && self.modified == current.modified
             && links == current.links
     }

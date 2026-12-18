@@ -175,6 +175,41 @@ impl Stage {
         Ok(stage)
     }
 
+    pub(super) fn retire_restored_directory(&self, root: &Path) -> Result<bool> {
+        if self.kind != CleanupEntryKind::Directory
+            || self.moved.is_some()
+            || self.edited.is_some()
+            || self.replacement.is_some()
+        {
+            return Ok(false);
+        }
+        self.verify_workspace_name()?;
+        let (parent, name) = open_parent(root, &self.path)?;
+        // A new container can have different ancestors above the same library mount.
+        let root_index = root.components().count() - 1;
+        if self.parents.get(root_index..) != Some(&parent.ancestors[root_index..]) {
+            return Ok(false);
+        }
+        lock_parent(&parent, &self.path)?;
+        let Some(visible) = read_entry(&parent, name)? else {
+            return Ok(false);
+        };
+        if !self.original.matches(&visible, self.original.links)
+            || self.is_replacement(&parent, name, &visible)
+        {
+            return Ok(false);
+        }
+        let _directory = lock_empty_dir(&parent, name, &self.path)?;
+        let workspace = self.workspace_name();
+        if read_entry(&parent, &workspace)?.is_some() {
+            retire(&parent, &workspace, &self.workspace_id)?;
+        } else {
+            // The workspace may already have been retired before the checkpoint was cleared.
+            fs::fsync(&parent)?;
+        }
+        Ok(true)
+    }
+
     pub(super) fn review(&self, root: &Path) -> Result<crate::domain::cleanup::CleanupReviewState> {
         use crate::domain::cleanup::CleanupReviewState::{DestinationOccupied, Ready, Unverified};
         self.verify_workspace_name()?;
@@ -213,7 +248,7 @@ impl Stage {
                     DestinationOccupied
                 })
             }
-            (None, None, Some(slot)) if self.original.matches(&slot, self.original.links) => {
+            (None, None, Some(slot)) if self.original.matches_after_rename(&slot) => {
                 Ok(if visible.is_none() {
                     Ready
                 } else {
@@ -337,7 +372,7 @@ impl Stage {
             .is_some_and(|(edited, stat)| edited.matches(stat, edited.links));
         if !original_here {
             if let Some(slot) = slot.as_ref()
-                && self.original.matches(slot, self.original.links)
+                && self.original.matches_after_rename(slot)
                 && (self.edited.is_none() && visible.is_none() || replacement_here)
             {
                 if cancel_only && self.edited.is_none() {
@@ -425,7 +460,7 @@ impl Stage {
         fs::fsync(&parent)?;
         let displaced = read_entry(&workspace, SLOT)?.ok_or_else(|| conflict(&self.path))?;
         let installed = read_entry(&parent, name)?;
-        if !self.original.matches(&displaced, self.original.links) {
+        if !self.original.matches_after_rename(&displaced) {
             // NOREPLACE restores only into a vacant original name. Exchange
             // restores only while the visible name still holds our edit.
             self.restore(&parent, name, &workspace, &displaced)?;
@@ -584,10 +619,10 @@ impl Stage {
         ensure!(
             restored
                 .as_ref()
-                .is_some_and(|stat| expected.matches(stat, expected.links)),
+                .is_some_and(|stat| expected.matches_after_rename(stat)),
             conflict(&self.path)
         );
-        if self.original.matches(slot, self.original.links) {
+        if self.original.matches_after_rename(slot) {
             publication.confirm(
                 visible.as_ref().map(activity::EntryStamp::of),
                 restored.as_ref().map(activity::EntryStamp::of),

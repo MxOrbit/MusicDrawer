@@ -523,6 +523,61 @@ impl Store {
         })
     }
 
+    pub(crate) async fn interrupted_automatic_cleanup_checkpoints(
+        &self,
+        root: &str,
+    ) -> Result<Vec<(String, i64, String, String)>> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let rows = sqlx::query_as(
+                "SELECT t.operation_id, t.ordinal, t.path, t.checkpoint FROM cleanup_targets t
+                 JOIN cleanup_operations o ON o.id = t.operation_id JOIN jobs j ON j.id = o.job_id
+                 WHERE j.root_key = $1 AND j.kind = 'scan' AND j.cleanup_scan IS NOT NULL
+                   AND j.status = 'interrupted' AND o.position IS NULL AND o.status = 'interrupted'
+                   AND t.checkpoint IS NOT NULL AND t.result IS NOT NULL
+                 ORDER BY t.operation_id, t.ordinal",
+            )
+            .bind(root)
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(rows)
+        })
+    }
+
+    pub(crate) async fn clear_interrupted_automatic_cleanup_checkpoint(
+        &self,
+        operation: &str,
+        ordinal: i64,
+        payload: &str,
+    ) -> Result<()> {
+        begin_write!(&self.pool, pool, tx, {
+            let Some(job) = lock_parent!(tx, operation) else {
+                return Ok(());
+            };
+            let cleared = sqlx::query(
+                "UPDATE cleanup_targets SET checkpoint = NULL
+                 WHERE operation_id = $1 AND ordinal = $2 AND checkpoint = $3 AND result IS NOT NULL
+                   AND EXISTS (SELECT 1 FROM cleanup_operations o JOIN jobs j ON j.id = o.job_id
+                       WHERE o.id = $1 AND o.position IS NULL AND o.status = 'interrupted'
+                         AND j.kind = 'scan' AND j.cleanup_scan IS NOT NULL AND j.status = 'interrupted')",
+            )
+            .bind(operation)
+            .bind(ordinal)
+            .bind(payload)
+            .execute(&mut *tx)
+            .await?;
+            if cleared.rows_affected() != 0 {
+                sqlx::query("UPDATE jobs SET revision = revision + 1 WHERE id = $1")
+                    .bind(job)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+
     pub(crate) async fn cleanup_target_checkpoint(
         &self,
         operation: &str,

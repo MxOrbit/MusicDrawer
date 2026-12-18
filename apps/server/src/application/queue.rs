@@ -587,6 +587,8 @@ impl Application {
         // Classify cancelled and unsafe-to-resume work before replaying any
         // plans. Their repair pass only reconciles already-started publication.
         self.store.recover_queue(&root, now_millis()?).await?;
+        self.retire_restored_automatic_cleanup_checkpoints(&root)
+            .await?;
         // Live jobs replay saved work only after admission. In particular a
         // resumed job can now be behind a different writer.
         self.repair_pending().await

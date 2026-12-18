@@ -443,6 +443,132 @@ async fn ambiguous_cleanup_target_retains_its_checkpoint_and_allows_disjoint_wor
 }
 
 #[tokio::test]
+async fn startup_retires_only_the_already_restored_automatic_cleanup_directory() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let app = isolated_app(temp.path()).await?;
+    let key = app.inventory_root_key()?;
+    let restored = "a-restored";
+    let staged = "b-staged";
+    let category = CleanupCategory::EmptyDirectory;
+    let mut records = Vec::new();
+    for path in [restored, staged] {
+        disk::create_dir(app.root.join(path))?;
+        let (member, proof) = snapshot(&app.root, path, CleanupEntryKind::Directory)?;
+        records.push(record(with_proof(member, &proof), vec![category], vec![]));
+    }
+    let mut job = queued(JobKind::CleanupScan, String::new())?;
+    job.status = JobStatus::Running;
+    job.cleanup_scan = Some(CleanupOptions {
+        auto_clean: vec![category],
+        ..Default::default()
+    });
+    app.store.create_scoped(&job, key).await?;
+    app.store.save_cleanup_records(&job.id, &records).await?;
+    assert!(
+        app.store
+            .begin_cleanup_automatic(&job.id, &[category])
+            .await?
+    );
+
+    let failure = "Could not reconcile cleanup evidence";
+    let mut workspaces = Vec::new();
+    for (ordinal, path) in [(1, restored), (2, staged)] {
+        let (parent, name) = open_parent(&app.root, path)?;
+        let stage = Stage::prepare(
+            &app.root,
+            path,
+            CleanupEntryKind::Directory,
+            &read_entry(&parent, name)?.context("original directory")?,
+            false,
+            &parent.ancestors,
+        )?;
+        let workspace = app.root.join(stage.workspace_path());
+        let slot = workspace.join("entry");
+        disk::rename(app.root.join(path), &slot)?;
+        if path == restored {
+            disk::rename(&slot, app.root.join(path))?;
+        }
+        workspaces.push(workspace);
+        let mut receipt = serde_json::to_value(stage)?;
+        // Simulate the root filesystem of a previous container above the library mount.
+        receipt["parents"][0]["inode"] = serde_json::json!(0);
+        let journal = Journal {
+            planned: 1,
+            active: Some(Box::new(serde_json::from_value(receipt)?)),
+            ..Journal::default()
+        };
+        app.save_cleanup_checkpoint(&job.id, ordinal, &journal)
+            .await?;
+        app.store
+            .record_cleanup_result(
+                &job.id,
+                &job.id,
+                ordinal,
+                &CleanupResult {
+                    operation_id: job.id.clone(),
+                    trigger: CleanupTrigger::Automatic,
+                    outcome: CleanupOutcome::Failed,
+                    reason: Some(CleanupReason::Interrupted),
+                    detail: Some(failure.into()),
+                    at: now_ms(),
+                    freed_bytes: None,
+                },
+                true,
+            )
+            .await?;
+    }
+    app.store
+        .finish_cleanup_operation(&job.id, JobStatus::Interrupted, Some(failure))
+        .await?;
+    app.store
+        .interrupt_job(
+            &job.id,
+            "cleanup_conflict",
+            &crate::domain::diagnostics::FileError {
+                stage: crate::domain::diagnostics::FileErrorStage::Verify,
+                message: failure.into(),
+            },
+        )
+        .await?;
+
+    let restarted =
+        Application::start(app.root.to_path_buf(), app.store.clone(), Providers::new()?);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        restarted.queue.wait_ready(),
+    )
+    .await?;
+    restarted.shutdown().await;
+    assert!(app.root.join(restored).is_dir());
+    assert!(!workspaces[0].exists());
+    assert!(!app.root.join(staged).exists());
+    assert!(workspaces[1].join("entry").is_dir());
+    assert!(
+        app.store
+            .cleanup_target_checkpoint(&job.id, 1)
+            .await?
+            .is_none()
+    );
+    assert!(
+        app.store
+            .cleanup_target_checkpoint(&job.id, 2)
+            .await?
+            .is_some()
+    );
+    let operation = app
+        .store
+        .cleanup_operation(&job.id, &job.id)
+        .await?
+        .unwrap();
+    assert_eq!(operation.status, JobStatus::Interrupted);
+    assert_eq!(
+        (operation.failed, operation.cleaned, operation.processed),
+        (2, 0, 2)
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn resumed_album_rechecks_outer_protection_before_authorized_unlink() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let mut app = isolated_app(temp.path()).await?;
