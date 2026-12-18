@@ -79,7 +79,8 @@ impl Store {
         path: &str,
     ) -> Result<Option<(String, String)>> {
         with_pool!(&self.pool, pool, {
-            Ok(sqlx::query_as(
+            let mut tx = pool.begin().await?;
+            let row = sqlx::query_as(
                 "SELECT COALESCE(f.inventory_source, f.path),
                         COALESCE(f.inventory_target, NULLIF(i.actual_path, ''), f.path)
                  FROM file_intents f JOIN job_items i ON i.job_id = f.job_id AND i.path = f.path
@@ -87,8 +88,10 @@ impl Store {
             )
             .bind(job)
             .bind(path)
-            .fetch_optional(pool)
-            .await?)
+            .fetch_optional(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(row)
         })
     }
 

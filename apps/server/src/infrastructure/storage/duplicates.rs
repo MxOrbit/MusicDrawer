@@ -290,6 +290,7 @@ impl Store {
         operation: &str,
     ) -> Result<Option<DuplicateRequest>> {
         with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
             let row: Option<(String, String, String, String, Option<String>, bool)> =
                 sqlx::query_as(
                     "SELECT j.root_key, q.job_id, g.group_json, q.request, g.action, q.started
@@ -298,8 +299,9 @@ impl Store {
                  JOIN jobs j ON j.id = q.job_id WHERE q.id = $1",
                 )
                 .bind(operation)
-                .fetch_optional(pool)
+                .fetch_optional(&mut *tx)
                 .await?;
+            tx.commit().await?;
             row.map(|(root, job, group, request, checkpoint, started)| {
                 Ok(DuplicateRequest {
                     root,
@@ -330,13 +332,16 @@ impl Store {
         operation: &str,
     ) -> Result<Option<DuplicateGroup>> {
         let receipt: Option<(String, String)> = with_pool!(&self.pool, pool, {
-            sqlx::query_as(
+            let mut tx = pool.begin().await?;
+            let row = sqlx::query_as(
                 "SELECT j.root_key, g.group_json FROM duplicate_groups g
                  JOIN jobs j ON j.id = g.job_id WHERE g.completed_operation = $1",
             )
             .bind(operation)
-            .fetch_optional(pool)
-            .await?
+            .fetch_optional(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            row
         });
         let Some((root, payload)) = receipt else {
             return Ok(None);

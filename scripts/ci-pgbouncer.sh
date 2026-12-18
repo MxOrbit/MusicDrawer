@@ -34,6 +34,10 @@ auth_file = $fixture/users.txt
 pool_mode = transaction
 default_pool_size = 1
 max_prepared_statements = $max_prepared_statements
+; A simple query clears unnamed statements when a server is released.
+; This catches missing transactions even when the pool has one server.
+server_reset_query = SELECT 1
+server_reset_query_always = 1
 admin_users = musicdrawer
 pidfile = $fixture/pgbouncer.pid
 logfile = $fixture/pgbouncer.log
@@ -48,6 +52,8 @@ for attempt in {1..30}; do
         cut -d'|' -f1,2 <<< "$settings" | grep -Fx "pool_mode|transaction"
         cut -d'|' -f1,2 <<< "$settings" | grep -Fx "default_pool_size|1"
         cut -d'|' -f1,2 <<< "$settings" | grep -Fx "max_prepared_statements|$max_prepared_statements"
+        cut -d'|' -f1,2 <<< "$settings" | grep -Fx 'server_reset_query|SELECT 1'
+        cut -d'|' -f1,2 <<< "$settings" | grep -Fx 'server_reset_query_always|1'
         exit 0
     fi
     sleep 1

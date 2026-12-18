@@ -524,6 +524,7 @@ impl<'a> Fixture<'a> {
             .run(json!({
                 "kind": "archive_music", "directory": directory,
                 "archive_music": {"albums": {
+                    "lookup_release_date": true,
                     "catalogs": catalogs, "match_mode": mode, "prefer_cache": false,
                     "destination": "Library", "directory_template": ARCHIVE_TEMPLATE
                 }}

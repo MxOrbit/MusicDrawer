@@ -1237,14 +1237,16 @@ impl Store {
         id: &str,
     ) -> Result<Option<(FileRecord, Option<AlbumTags>)>> {
         with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
             let row = sqlx::query(
                 "SELECT id, path, revision, availability, media FROM inventory_files
                  WHERE root_key = $1 AND id = $2 AND availability IN ('available', 'unreadable')",
             )
             .bind(root)
             .bind(id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await?;
+            tx.commit().await?;
             row.as_ref().map(decode_album_track).transpose()
         })
     }
@@ -1289,7 +1291,9 @@ impl Store {
                     .push(" AS INTEGER)) NOT LIKE '%/%')");
             }
             query.push(")");
-            let rows = query.build().fetch_all(pool).await?;
+            let mut tx = pool.begin().await?;
+            let rows = query.build().fetch_all(&mut *tx).await?;
+            tx.commit().await?;
             rows.iter().map(decode_album_track).collect()
         })
     }

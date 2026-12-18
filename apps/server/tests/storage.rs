@@ -54,6 +54,17 @@ macro_rules! with_fixture {
     };
 }
 
+macro_rules! with_fixture_transaction {
+    ($fixture:expr, $tx:ident, $body:block) => {
+        with_fixture!($fixture, conn, {
+            let mut $tx = conn.begin().await?;
+            let result = $body;
+            $tx.commit().await?;
+            result
+        })
+    };
+}
+
 #[path = "storage/archive_checkpoints.rs"]
 mod archive_checkpoints;
 #[path = "storage/archive_scope.rs"]
@@ -87,15 +98,11 @@ impl Fixture {
     }
 
     async fn queue_position(&mut self) -> Result<i64> {
-        with_fixture!(self, conn, {
-            let mut tx = conn.begin().await?;
-            let position =
-                sqlx::query_scalar("SELECT last_position FROM queue_clock WHERE singleton = 1")
-                    .fetch_one(&mut *tx)
-                    .await?;
-            tx.commit().await?;
-            Ok(position)
-        })
+        Ok(with_fixture_transaction!(self, tx, {
+            sqlx::query_scalar("SELECT last_position FROM queue_clock WHERE singleton = 1")
+                .fetch_one(&mut *tx)
+                .await?
+        }))
     }
 }
 
@@ -2900,33 +2907,33 @@ impl Fixture {
     async fn stored_identity(&mut self, job: &str, path: &str) -> Result<Option<FileIdentity>> {
         use musicdrawer::infrastructure::filesystem::FileObservation;
 
-        with_fixture!(self, conn, {
-            let saved: Option<String> = sqlx::query_scalar(
+        let saved: Option<String> = with_fixture_transaction!(self, tx, {
+            sqlx::query_scalar(
                 "SELECT identity FROM job_path_identities
                  WHERE job_id = $1 AND path = $2 AND identity IS NOT NULL",
             )
             .bind(job)
             .bind(path)
-            .fetch_optional(conn)
-            .await?;
-            Ok(saved
-                .as_deref()
-                .map(serde_json::from_str::<FileObservation>)
-                .transpose()?
-                .map(|observation| observation.identity))
-        })
+            .fetch_optional(&mut *tx)
+            .await?
+        });
+        Ok(saved
+            .as_deref()
+            .map(serde_json::from_str::<FileObservation>)
+            .transpose()?
+            .map(|observation| observation.identity))
     }
 
     async fn removal(&mut self, root: &str, path: &str) -> Result<Option<(String, String)>> {
-        with_fixture!(self, conn, {
-            Ok(sqlx::query_as(
+        Ok(with_fixture_transaction!(self, tx, {
+            sqlx::query_as(
                 "SELECT job_id, file_id FROM own_removals WHERE root_key = $1 AND path = $2",
             )
             .bind(root)
             .bind(path)
-            .fetch_optional(conn)
-            .await?)
-        })
+            .fetch_optional(&mut *tx)
+            .await?
+        }))
     }
 
     async fn move_receipt(
@@ -2935,8 +2942,8 @@ impl Fixture {
         source: &str,
         identity: &FileIdentity,
     ) -> Result<Option<(String, String, Option<String>)>> {
-        with_fixture!(self, conn, {
-            Ok(sqlx::query_as(
+        Ok(with_fixture_transaction!(self, tx, {
+            sqlx::query_as(
                 "SELECT job_id, actual_path, output_observation FROM job_move_receipts
                  WHERE root_key = $1 AND source_key = $2 AND old_path = $3 AND identity = $4",
             )
@@ -2944,9 +2951,9 @@ impl Fixture {
             .bind(blake3::hash(source.as_bytes()).to_hex().to_string())
             .bind(source)
             .bind(serde_json::to_string(identity)?)
-            .fetch_optional(conn)
-            .await?)
-        })
+            .fetch_optional(&mut *tx)
+            .await?
+        }))
     }
 }
 
@@ -3448,12 +3455,12 @@ async fn dispatch_contract(url: &str, store: &Store, fixture: &mut Fixture) -> R
     fixture.execute(unblock).await?;
     assert!(format!("{:#}", failed.unwrap_err()).contains("dispatch wait rollback"));
     assert!(store.snapshot(id).await?.unwrap().failure.is_none());
-    let open: i64 = with_fixture!(fixture, conn, {
+    let open: i64 = with_fixture_transaction!(fixture, tx, {
         sqlx::query_scalar(
             "SELECT COUNT(*) FROM run_attempts WHERE job_id = $1 AND ended_at IS NULL",
         )
         .bind(id)
-        .fetch_one(conn)
+        .fetch_one(&mut *tx)
         .await?
     });
     assert_eq!(open, 1);
@@ -3520,10 +3527,10 @@ async fn dispatch_contract(url: &str, store: &Store, fixture: &mut Fixture) -> R
     let lost = engine.execute(reclaimed, &db_error).await;
     assert!(reopened.complete_task(&lost, not_before + 3, 0).await?);
     assert!(!store.complete_task(&lost, not_before + 4, 0).await?);
-    let payload: String = with_fixture!(fixture, conn, {
+    let payload: String = with_fixture_transaction!(fixture, tx, {
         sqlx::query_scalar("SELECT payload FROM task_work WHERE job_id = $1")
             .bind(id)
-            .fetch_one(conn)
+            .fetch_one(&mut *tx)
             .await?
     });
     let work: Work = serde_json::from_str(&payload)?;
@@ -3561,10 +3568,10 @@ async fn dispatch_contract(url: &str, store: &Store, fixture: &mut Fixture) -> R
     let report = engine.execute(claim, &db_error).await;
     reopened.recover_queue(root, 5_000).await?;
     assert!(!reopened.complete_task(&report, 5_001, 0).await?);
-    let running: i64 = with_fixture!(fixture, conn, {
+    let running: i64 = with_fixture_transaction!(fixture, tx, {
         sqlx::query_scalar("SELECT COUNT(*) FROM task_work WHERE job_id = $1 AND state = 'running'")
             .bind(compacted)
-            .fetch_one(conn)
+            .fetch_one(&mut *tx)
             .await?
     });
     assert_eq!(running, 0);
@@ -3989,10 +3996,10 @@ async fn dispatch_exhaustion_contract(store: &Store, fixture: &mut Fixture) -> R
         store.file_intent(id, "pending.flac").await?.as_deref(),
         Some("retained checkpoint")
     );
-    let payload: String = with_fixture!(fixture, conn, {
+    let payload: String = with_fixture_transaction!(fixture, tx, {
         sqlx::query_scalar("SELECT payload FROM task_work WHERE job_id = $1")
             .bind(id)
-            .fetch_one(conn)
+            .fetch_one(&mut *tx)
             .await?
     });
     let work: Work = serde_json::from_str(&payload)?;
@@ -4002,10 +4009,10 @@ async fn dispatch_exhaustion_contract(store: &Store, fixture: &mut Fixture) -> R
     ));
     assert_eq!(work.retry_budget().total(), 3);
     store.recover_queue(root, now + 100_000).await?;
-    let recovered: String = with_fixture!(fixture, conn, {
+    let recovered: String = with_fixture_transaction!(fixture, tx, {
         sqlx::query_scalar("SELECT payload FROM task_work WHERE job_id = $1")
             .bind(id)
-            .fetch_one(conn)
+            .fetch_one(&mut *tx)
             .await?
     });
     assert_eq!(recovered, payload);

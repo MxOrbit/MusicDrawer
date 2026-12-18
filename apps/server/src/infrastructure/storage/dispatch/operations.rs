@@ -363,24 +363,27 @@ impl Store {
         operation: &str,
     ) -> Result<Option<(String, String)>> {
         with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
             let owner = sqlx::query_as(
                 "SELECT j.id, j.root_key FROM task_work w JOIN jobs j ON j.id = w.job_id
                  WHERE w.step_id = $1 AND w.queue_id IS NULL",
             )
             .bind(operation)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await?;
+            tx.commit().await?;
             Ok(owner)
         })
     }
 
     pub(crate) async fn cleanup_replay_issue(&self, operation: &str) -> Result<Option<String>> {
         with_pool!(&self.pool, pool, {
-            Ok(
-                crate::infrastructure::storage::recovery::cleanup_checkpoint_issue!(
-                    pool, operation
-                ),
-            )
+            let mut tx = pool.begin().await?;
+            let issue = crate::infrastructure::storage::recovery::cleanup_checkpoint_issue!(
+                &mut *tx, operation
+            );
+            tx.commit().await?;
+            Ok(issue)
         })
     }
 
@@ -389,11 +392,13 @@ impl Store {
         operation: &str,
     ) -> Result<Option<Option<String>>> {
         with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
             let payload: Option<String> =
                 sqlx::query_scalar("SELECT payload FROM task_work WHERE step_id = $1")
                     .bind(operation)
-                    .fetch_optional(pool)
+                    .fetch_optional(&mut *tx)
                     .await?;
+            tx.commit().await?;
             let Some(payload) = payload else {
                 // Successful or unapplied dispositions release their admission
                 // row and its work in the same transaction.

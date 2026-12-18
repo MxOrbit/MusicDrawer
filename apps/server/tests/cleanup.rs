@@ -375,11 +375,20 @@ impl Fixture {
     }
 
     async fn with_timeouts(busy_timeout: Duration, cleanup_grace_ms: i64) -> Result<Self> {
+        Self::with_database_url(busy_timeout, cleanup_grace_ms, None).await
+    }
+
+    async fn with_database_url(
+        busy_timeout: Duration,
+        cleanup_grace_ms: i64,
+        database_url: Option<&str>,
+    ) -> Result<Self> {
         let temp = tempfile::tempdir()?;
         let base = temp.path().canonicalize()?;
         let root = base.join("Music");
-        let database = base.join("jobs.db");
-        let mut fixture = Self::open(root, database, busy_timeout, cleanup_grace_ms).await?;
+        let sqlite_url = format!("sqlite://{}", base.join("jobs.db").display());
+        let url = database_url.unwrap_or(&sqlite_url);
+        let mut fixture = Self::open_url(root, &base, url, busy_timeout, cleanup_grace_ms).await?;
         fixture._temp = Some(temp);
         Ok(fixture)
     }
@@ -390,12 +399,22 @@ impl Fixture {
         busy_timeout: Duration,
         cleanup_grace_ms: i64,
     ) -> Result<Self> {
-        fs::create_dir_all(root.join("Inbox"))?;
         let base = database
             .parent()
             .context("missing fixture database directory")?;
         let url = format!("sqlite://{}", database.display());
-        let store = Store::connect(&url).await?;
+        Self::open_url(root, base, &url, busy_timeout, cleanup_grace_ms).await
+    }
+
+    async fn open_url(
+        root: PathBuf,
+        base: &Path,
+        url: &str,
+        busy_timeout: Duration,
+        cleanup_grace_ms: i64,
+    ) -> Result<Self> {
+        fs::create_dir_all(root.join("Inbox"))?;
+        let store = Store::connect(url).await?;
         let loopback = "http://127.0.0.1:0";
         let providers = Providers::with_endpoints(loopback, loopback, loopback)?
             .with_qqmusic(loopback)?
@@ -1901,7 +1920,14 @@ async fn cleanup_selection_spans_over_500_and_enforces_member_and_job_scope() ->
 #[tokio::test]
 async fn cleanup_automatic_and_two_manual_operations_share_one_scan_and_exact_totals() -> Result<()>
 {
-    let f = Fixture::with_timeouts(Duration::from_secs(2), 0).await?;
+    let postgres = std::env::var("MUSICDRAWER_TEST_POSTGRES_URL").ok();
+    let f = Fixture::with_database_url(Duration::from_secs(2), 0, postgres.as_deref()).await?;
+    let history_path = "/api/jobs?limit=500";
+    let (status, value) = f.get(history_path).await?;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let previous: Vec<Job> = serde_json::from_value(value)?;
+    assert!(previous.len() < 500, "test history must fit on one page");
+    let previous_ids: BTreeSet<_> = previous.iter().map(|job| job.id.as_str()).collect();
     let cover = png_bytes()?;
     let receipt = b"purchase receipt\n";
     let album_clutter = b"protected album clutter";
@@ -2291,13 +2317,17 @@ async fn cleanup_automatic_and_two_manual_operations_share_one_scan_and_exact_to
     assert_eq!(status, StatusCode::CONFLICT, "{value}");
     assert_eq!(value["code"], "job_already_finished");
 
-    let (status, value) = f.get("/api/jobs").await?;
+    let (status, value) = f.get(history_path).await?;
     assert_eq!(status, StatusCode::OK, "{value}");
     let history: Vec<Job> = serde_json::from_value(value)?;
-    assert_eq!(history.len(), 1);
-    assert_eq!(history[0].id, job.id);
-    assert_eq!(history[0].kind, JobKind::CleanupScan);
-    assert_eq!(history[0].run_status.result, Some(RunResult::Succeeded));
+    let added: Vec<_> = history
+        .iter()
+        .filter(|job| !previous_ids.contains(job.id.as_str()))
+        .collect();
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0].id, job.id);
+    assert_eq!(added[0].kind, JobKind::CleanupScan);
+    assert_eq!(added[0].run_status.result, Some(RunResult::Succeeded));
     Ok(())
 }
 

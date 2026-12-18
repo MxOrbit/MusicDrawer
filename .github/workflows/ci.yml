@@ -178,6 +178,7 @@ jobs:
           fi
           cargo test --locked --test storage
           cargo test --locked --lib infrastructure::storage::cleanup::tests -- --test-threads=1
+          cargo test --locked --test cleanup cleanup_automatic_and_two_manual_operations_share_one_scan_and_exact_totals -- --exact
 
   container:
     runs-on: ubuntu-24.04

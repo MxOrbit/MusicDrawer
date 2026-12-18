@@ -18,10 +18,13 @@ async fn claim_cleanup_fixture(
     operation: &str,
 ) -> Result<Option<String>> {
     let (parent, position): (String, i64) = with_pool!(&store.pool, pool, {
-        sqlx::query_as("SELECT job_id, position FROM cleanup_operations WHERE id = $1")
+        let mut tx = pool.begin().await?;
+        let row = sqlx::query_as("SELECT job_id, position FROM cleanup_operations WHERE id = $1")
             .bind(operation)
-            .fetch_one(pool)
-            .await?
+            .fetch_one(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        row
     });
     let claim = store
         .claim_task(

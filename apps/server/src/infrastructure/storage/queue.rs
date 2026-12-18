@@ -371,33 +371,40 @@ impl Store {
 
     pub(crate) async fn has_link_repair_outcome(&self, id: &str, path: &str) -> Result<bool> {
         with_pool!(&self.pool, pool, {
-            Ok(sqlx::query_scalar(
+            let mut tx = pool.begin().await?;
+            let exists = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM job_items WHERE job_id = $1 AND path = $2
                  AND reason IS DISTINCT FROM 'recovery_unavailable')",
             )
             .bind(id)
             .bind(path)
-            .fetch_one(pool)
-            .await?)
+            .fetch_one(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(exists)
         })
     }
 
     pub(crate) async fn file_repair_needs_review(&self, id: &str, path: &str) -> Result<bool> {
         with_pool!(&self.pool, pool, {
-            Ok(sqlx::query_scalar(
+            let mut tx = pool.begin().await?;
+            let needs_review = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM job_items WHERE job_id = $1 AND path = $2
                  AND reason = 'recovery_unavailable')",
             )
             .bind(id)
             .bind(path)
-            .fetch_one(pool)
-            .await?)
+            .fetch_one(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(needs_review)
         })
     }
 
     pub(crate) async fn terminal_cleanup_repairs(&self, root: &str) -> Result<Vec<String>> {
         with_pool!(&self.pool, pool, {
-            Ok(sqlx::query_scalar(
+            let mut tx = pool.begin().await?;
+            let operations = sqlx::query_scalar(
                 "SELECT o.id FROM cleanup_operations o JOIN jobs j ON j.id = o.job_id
                  WHERE j.root_key = $1 AND j.status NOT IN ('queued', 'running')
                    AND o.position IS NULL AND o.status = 'running'
@@ -405,8 +412,10 @@ impl Store {
                  ORDER BY o.id",
             )
             .bind(root)
-            .fetch_all(pool)
-            .await?)
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(operations)
         })
     }
 

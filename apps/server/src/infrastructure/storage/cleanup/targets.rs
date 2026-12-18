@@ -321,13 +321,16 @@ impl Store {
         operation: &str,
     ) -> Result<Vec<(String, String)>> {
         with_pool!(&self.pool, pool, {
-            Ok(sqlx::query_as(
+            let mut tx = pool.begin().await?;
+            let rows = sqlx::query_as(
                 "SELECT path, candidate_id FROM cleanup_targets
                  WHERE operation_id = $1 AND checkpoint IS NOT NULL AND result IS NOT NULL",
             )
             .bind(operation)
-            .fetch_all(pool)
-            .await?)
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(rows)
         })
     }
 
@@ -469,6 +472,7 @@ impl Store {
         except_open_operation: Option<&str>,
     ) -> Result<Vec<(String, String)>> {
         with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
             let rows = sqlx::query_as(
                 "SELECT t.operation_id, t.checkpoint FROM cleanup_targets t JOIN jobs j ON j.id = t.job_id
                  WHERE j.root_key = $1 AND t.checkpoint IS NOT NULL
@@ -477,8 +481,9 @@ impl Store {
             )
             .bind(root)
             .bind(except_open_operation)
-            .fetch_all(pool)
+            .fetch_all(&mut *tx)
             .await?;
+            tx.commit().await?;
             Ok(rows)
         })
     }

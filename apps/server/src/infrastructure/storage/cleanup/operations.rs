@@ -194,6 +194,7 @@ impl Store {
         operation_id: &str,
     ) -> Result<Option<CleanupOperation>> {
         with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
             let row = sqlx::query_as(concat!(
                 "SELECT ",
                 operation_columns!(),
@@ -201,8 +202,9 @@ impl Store {
             ))
             .bind(job_id)
             .bind(operation_id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await?;
+            tx.commit().await?;
             row.map(decode_operation).transpose()
         })
     }

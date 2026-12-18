@@ -43,6 +43,8 @@ enum Pool {
 
 // Compile shared queries against both typed drivers. PostgreSQL needs startup
 // options that SQLx's Any driver cannot carry.
+// Run SQLx prepared queries inside a transaction, even without bound parameters.
+// PgBouncer can otherwise release the server between Parse and Bind.
 macro_rules! with_pool {
     ($pool:expr, $connection:ident, $body:block) => {
         match $pool {

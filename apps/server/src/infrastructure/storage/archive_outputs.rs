@@ -32,7 +32,8 @@ impl Store {
             .rsplit_once('/')
             .map_or("", |(parent, _)| &directory[..parent.len() + 1]);
         with_pool!(&self.pool, pool, {
-            Ok(sqlx::query_as(
+            let mut tx = pool.begin().await?;
+            let rows = sqlx::query_as(
                 "SELECT source, target, proof FROM archive_outputs
                  WHERE root_key = $1 AND proof LIKE '%\"stages\":%'
                    AND ($2 = '' OR substr(target, 1, length($2) + 1) = $2 || '/'
@@ -42,8 +43,10 @@ impl Store {
             .bind(root)
             .bind(directory)
             .bind(parent_prefix)
-            .fetch_all(pool)
-            .await?)
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(rows)
         })
     }
 
