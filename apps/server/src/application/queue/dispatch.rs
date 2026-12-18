@@ -622,6 +622,7 @@ impl JobExecutor<'_> {
 
     async fn run_duplicate(&self, operation: &str) -> Result<DuplicateGroup> {
         self.checked_operation_parent(operation).await?;
+        self.app.check_recovery_conflict(operation).await?;
         self.app.run_duplicate_request(operation).await
     }
 
@@ -735,6 +736,15 @@ impl JobExecutor<'_> {
 fn classify(id: &str, error: &anyhow::Error) -> Attempt {
     if error.is::<Stopping>() || error.is::<ClaimEnded>() {
         return Attempt::Suspended;
+    }
+    if error.is::<super::RecoveryConflict>() {
+        return Attempt::Failed {
+            failure: Failure {
+                kind: FailureKind::Permanent,
+                detail: diagnostics::error_message(error),
+            },
+            effects: Effects::None,
+        };
     }
     if error.is::<ParkedCancelled>()
         || matches!(

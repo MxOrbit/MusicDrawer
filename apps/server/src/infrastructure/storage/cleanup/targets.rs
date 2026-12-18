@@ -466,15 +466,50 @@ impl Store {
         })
     }
 
+    pub(crate) async fn cleanup_review_checkpoints(
+        &self,
+        job_id: &str,
+        operation_id: &str,
+    ) -> Result<Vec<(String, String)>> {
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let rows = sqlx::query_as(
+                "SELECT t.path, t.checkpoint FROM cleanup_targets t JOIN cleanup_operations o ON o.id = t.operation_id
+                 WHERE o.job_id = $1 AND o.id = $2 AND o.position IS NOT NULL AND o.status = 'interrupted'
+                   AND t.checkpoint IS NOT NULL ORDER BY t.ordinal",
+            )
+            .bind(job_id)
+            .bind(operation_id)
+            .fetch_all(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(rows)
+        })
+    }
+
+    #[cfg(test)]
     pub(crate) async fn pending_cleanup_checkpoints(
         &self,
         root: &str,
         except_open_operation: Option<&str>,
     ) -> Result<Vec<(String, String)>> {
+        Ok(self
+            .cleanup_checkpoints(root, except_open_operation)
+            .await?
+            .into_iter()
+            .map(|(owner, _, checkpoint)| (owner, checkpoint))
+            .collect())
+    }
+
+    pub(crate) async fn cleanup_checkpoints(
+        &self,
+        root: &str,
+        except_open_operation: Option<&str>,
+    ) -> Result<Vec<(String, String, String)>> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             let rows = sqlx::query_as(
-                "SELECT t.operation_id, t.checkpoint FROM cleanup_targets t JOIN jobs j ON j.id = t.job_id
+                "SELECT t.operation_id, t.path, t.checkpoint FROM cleanup_targets t JOIN jobs j ON j.id = t.job_id
                  WHERE j.root_key = $1 AND t.checkpoint IS NOT NULL
                    AND (CAST($2 AS TEXT) IS NULL OR t.operation_id <> $2 OR t.result IS NOT NULL)
                  ORDER BY t.operation_id, t.ordinal",

@@ -2,7 +2,7 @@ use std::{fs::File, path::Path};
 
 use anyhow::{Result, ensure};
 use rustix::{
-    fs::{self, AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, Stat},
+    fs::{self, Access, AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, Stat},
     io::Errno,
 };
 use serde::{Deserialize, Serialize};
@@ -175,6 +175,65 @@ impl Stage {
         Ok(stage)
     }
 
+    pub(super) fn review(&self, root: &Path) -> Result<crate::domain::cleanup::CleanupReviewState> {
+        use crate::domain::cleanup::CleanupReviewState::{DestinationOccupied, Ready, Unverified};
+        self.verify_workspace_name()?;
+        let (parent, name) = open_parent(root, &self.path)?;
+        ensure!(parent.ancestors == self.parents, conflict(&self.path));
+        let visible = read_entry(&parent, name)?;
+        let stage_name = self.workspace_name();
+        let Some(stat) = read_entry(&parent, &stage_name)? else {
+            self.after_slot_absent(&parent, name, &visible)?;
+            return Ok(Ready);
+        };
+        ensure!(
+            EntryIdentity::of(&stat) == self.workspace_id,
+            conflict(&self.path)
+        );
+        let workspace = parent.open_child(stage_name.as_ref())?;
+        ensure!(
+            EntryIdentity::of(&fs::fstat(&workspace)?) == self.workspace_id,
+            conflict(&self.path)
+        );
+        let slot = read_entry(&workspace, SLOT)?;
+        workspace_contents(&workspace, slot.is_some())?;
+        for directory in [&parent, &workspace] {
+            fs::accessat(
+                directory,
+                ".",
+                Access::WRITE_OK | Access::EXEC_OK,
+                AtFlags::EACCESS,
+            )?;
+        }
+        match (&self.moved, &self.edited, slot) {
+            (Some(moved), None, Some(slot)) if moved.old.exact == stamp(&slot) => {
+                Ok(if visible.is_none() {
+                    Ready
+                } else {
+                    DestinationOccupied
+                })
+            }
+            (None, None, Some(slot)) if self.original.matches(&slot, self.original.links) => {
+                Ok(if visible.is_none() {
+                    Ready
+                } else {
+                    DestinationOccupied
+                })
+            }
+            (Some(moved), Some(_), Some(slot)) if moved.old.exact == stamp(&slot) => {
+                self.verify_result(&parent, name, &visible)?;
+                Ok(Ready)
+            }
+            (None, Some(edited), Some(slot)) if edited.exact == stamp(&slot) => Ok(Ready),
+            (None, None, None) => Ok(Ready),
+            (_, _, None) => {
+                self.after_slot_absent(&parent, name, &visible)?;
+                Ok(Ready)
+            }
+            _ => Ok(Unverified),
+        }
+    }
+
     pub(super) fn step(
         &self,
         root: &Path,
@@ -182,12 +241,7 @@ impl Stage {
         verify: impl Fn(&PinnedDirectory, &Stat) -> Result<()>,
         verify_moved: impl Fn(&PinnedDirectory, &PinnedDirectory, &Stat) -> Result<()>,
     ) -> Result<Step> {
-        ensure!(
-            uuid::Uuid::parse_str(&self.workspace).is_ok_and(
-                |token| token.get_version_num() == 4 && token.to_string() == self.workspace
-            ),
-            conflict(&self.path)
-        );
+        self.verify_workspace_name()?;
         let (parent, name) =
             open_parent(root, &self.path).map_err(|error| match error.downcast_ref::<Errno>() {
                 Some(&Errno::NOENT | &Errno::NOTDIR | &Errno::LOOP) => conflict(&self.path),
@@ -397,6 +451,16 @@ impl Stage {
         Ok(Step::Moved(Box::new(
             self.moved_to(&displaced, installed.as_ref()),
         )))
+    }
+
+    fn verify_workspace_name(&self) -> Result<()> {
+        ensure!(
+            uuid::Uuid::parse_str(&self.workspace).is_ok_and(
+                |token| token.get_version_num() == 4 && token.to_string() == self.workspace
+            ),
+            conflict(&self.path)
+        );
+        Ok(())
     }
 
     fn moved_to(&self, displaced: &Stat, installed: Option<&Stat>) -> Self {

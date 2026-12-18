@@ -308,93 +308,137 @@ async fn ambiguous_cleanup_target_retains_its_checkpoint_and_allows_disjoint_wor
             .len(),
         1
     );
-    // Simulate the already-persisted interrupted operation after a restart.
     app.store.recover_queue(key, SystemClock.now()).await?;
-    let pending = app
-        .submit_manual(
-            queued(JobKind::CleanupScan, scope.into())?,
-            None,
-            None,
-            false,
-        )
-        .await?;
+    let mut pending = queued(JobKind::CleanupScan, scope.into())?;
+    pending.cleanup_scan = Some(CleanupOptions::default());
+    let pending = app.submit_manual(pending, None, None, false).await?;
     let queue = app.queue_snapshot().await?;
-    let blocker = queue
+    let old = queue
         .iter()
         .find(|node| node.id == operation.id)
-        .context("review blocker")?;
-    assert_eq!(blocker.run_status.reminders.needs_review, 1);
+        .context("review record")?;
+    assert_eq!(old.run_status.reminders.needs_review, 1);
     let scan = queue
         .iter()
         .find(|node| node.id == pending.id)
         .context("pending scan")?;
-    assert_eq!(scan.blockers[0].id, operation.id);
+    assert!(scan.blockers.is_empty());
+    assert_eq!(scan.recovery_conflicts[0].id, operation.id);
+    assert_eq!(scan.recovery_conflicts[0].blocking_path, ambiguous);
+
+    let unrelated = "Inbox/Z/new-orphan.lrc";
+    disk::write(app.root.join(unrelated), b"new orphan")?;
+    assert!(app.store.claim_dispatch(&pending.id, scan.position).await?);
+    app.run(&pending).await?;
+    let processed = app.store.snapshot(&pending.id).await?.unwrap();
+    assert!(processed.status.is_terminal());
+    assert!(
+        app.cleanup_preview(&pending, &entry_id(unrelated), None)
+            .await
+            .is_ok()
+    );
+    assert!(
+        app.cleanup_preview(&pending, &entry_id(ambiguous), None)
+            .await
+            .is_err()
+    );
+    assert_eq!(disk::read(&held)?, b"original");
+
+    let mut archive = queued(JobKind::ArchiveMusic, scope.into())?;
+    archive.archive_music = Some(crate::domain::organization::MusicArchiveOptions::default());
+    let archive = app.submit_manual(archive, None, None, false).await?;
+    let queue = app.queue_snapshot().await?;
+    let archive_node = queue.iter().find(|node| node.id == archive.id).unwrap();
+    assert!(archive_node.blockers.is_empty());
+    assert!(
+        app.store
+            .claim_dispatch(&archive.id, archive_node.position)
+            .await?
+    );
+    app.run(&archive).await?;
+    let archive = app.store.snapshot(&archive.id).await?.unwrap();
+    assert_eq!(archive.status, JobStatus::Failed);
+    assert_eq!(archive.reason.as_deref(), Some("recovery_conflict"));
 
     let router = crate::http::router(app.clone(), temp.path().to_path_buf());
-    let review = || {
+    let request = |method: axum::http::Method| {
         use tower::ServiceExt;
         router.clone().oneshot(
-            axum::http::Request::post(format!(
-                "/api/jobs/{}/cleanup/operations/{}/review",
-                job.id, operation.id
-            ))
-            .body(axum::body::Body::empty())
-            .unwrap(),
+            axum::http::Request::builder()
+                .method(method)
+                .uri(format!(
+                    "/api/jobs/{}/cleanup/operations/{}/review",
+                    job.id, operation.id
+                ))
+                .body(axum::body::Body::empty())
+                .unwrap(),
         )
     };
-    for restore in [false, true] {
-        if restore {
-            disk::rename(app.root.join(ambiguous), app.root.join("replacement.lrc"))?;
-        }
-        assert_eq!(review().await?.status(), axum::http::StatusCode::ACCEPTED);
-        assert_eq!(review().await?.status(), axum::http::StatusCode::CONFLICT);
-        assert!(matches!(
-            app.store
-                .claim_task(
-                    &operation.id,
-                    position,
-                    key,
-                    SystemClock.now(),
-                    NonZeroUsize::MIN
-                )
-                .await?,
-            Dispatch::Claimed(_)
-        ));
-        app.run_manual_cleanup(&job.id, &operation.id).await?;
-        app.store.recover_queue(key, SystemClock.now()).await?;
-        let result = app
-            .store
-            .cleanup_operation(&job.id, &operation.id)
+    let get_check = || async {
+        let response = request(axum::http::Method::GET).await?;
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 16_384).await?;
+        Ok::<_, anyhow::Error>(serde_json::from_slice::<serde_json::Value>(&body)?)
+    };
+    let inspection = get_check().await?;
+    assert_eq!(inspection[0]["state"], "destination_occupied");
+    assert_eq!(inspection[0]["path"], ambiguous);
+    assert_eq!(
+        request(axum::http::Method::POST).await?.status(),
+        axum::http::StatusCode::CONFLICT
+    );
+    let unchanged = app
+        .store
+        .cleanup_operation(&job.id, &operation.id)
+        .await?
+        .unwrap();
+    assert_eq!(unchanged.status, JobStatus::Interrupted);
+    assert_eq!((unchanged.failed, unchanged.processed), (1, 2));
+    assert_eq!(disk::read(&held)?, b"original");
+    assert_eq!(disk::read(app.root.join(ambiguous))?, b"replacement");
+
+    disk::rename(app.root.join(ambiguous), app.root.join("replacement.lrc"))?;
+    assert_eq!(get_check().await?[0]["state"], "ready");
+    assert_eq!(
+        request(axum::http::Method::POST).await?.status(),
+        axum::http::StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        request(axum::http::Method::POST).await?.status(),
+        axum::http::StatusCode::CONFLICT
+    );
+    app.store.recover_queue(key, SystemClock.now()).await?;
+    assert!(matches!(
+        app.store
+            .claim_task(
+                &operation.id,
+                position,
+                key,
+                SystemClock.now(),
+                NonZeroUsize::MIN
+            )
+            .await?,
+        Dispatch::Claimed(_)
+    ));
+    app.run_manual_cleanup(&job.id, &operation.id).await?;
+    let result = app
+        .store
+        .cleanup_operation(&job.id, &operation.id)
+        .await?
+        .unwrap();
+    assert_eq!(result.status, JobStatus::Cancelled);
+    assert_eq!((result.cleaned, result.processed, result.failed), (1, 2, 0));
+    assert_eq!(disk::read(app.root.join(ambiguous))?, b"original");
+    assert_eq!(
+        disk::read(app.root.join("replacement.lrc"))?,
+        b"replacement"
+    );
+    assert!(
+        app.store
+            .pending_cleanup_checkpoints(key, None)
             .await?
-            .unwrap();
-        assert_eq!((result.cleaned, result.processed), (1, 2));
-        assert_eq!(result.failed, i64::from(!restore));
-        let queue = app.queue_snapshot().await?;
-        let scan = queue
-            .iter()
-            .find(|node| node.id == pending.id)
-            .context("pending scan")?;
-        if restore {
-            assert_eq!(result.status, JobStatus::Cancelled);
-            assert!(scan.blockers.is_empty());
-            assert_eq!(disk::read(app.root.join(ambiguous))?, b"original");
-            assert_eq!(
-                disk::read(app.root.join("replacement.lrc"))?,
-                b"replacement"
-            );
-            assert!(
-                app.store
-                    .pending_cleanup_checkpoints(key, None)
-                    .await?
-                    .is_empty()
-            );
-        } else {
-            assert_eq!(result.status, JobStatus::Interrupted);
-            assert_eq!(scan.blockers[0].id, operation.id);
-            assert_eq!(disk::read(&held)?, b"original");
-            assert_eq!(disk::read(app.root.join(ambiguous))?, b"replacement");
-        }
-    }
+            .is_empty()
+    );
     Ok(())
 }
 

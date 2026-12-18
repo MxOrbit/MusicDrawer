@@ -14,7 +14,7 @@ import { errorLabel } from '../jobs/labels';
 import { StatusBadge } from '../jobs/StatusBadge';
 import { QueueWaits } from '../queue/QueueWaits';
 import { CleanupItemResult } from './CleanupItemResult';
-import { CleanupReviewButton } from './CleanupReviewButton';
+import { CleanupReview } from './CleanupReview';
 import { PageControls, QueryError } from './CleanupPaging';
 import { cleanupKeys, CLEANUP_POLL_MS, useCancelCleanupOperation } from './queries';
 import classes from './Cleanup.module.css';
@@ -96,6 +96,7 @@ export function CleanupOperationDetails({ jobId, operation, automatic = false, n
   const detailsId = useId();
   const [expanded, setExpanded] = useState(false);
   const active = isCleanupOperationActive(operation);
+  const needsReview = !automatic && node !== undefined && isCleanupReviewRequired(node);
   const progress = t('cleanup.operationProgress', { processed: operation.processed, total: operation.total });
   const confirmed = Math.min(Math.max(operation.processed, 0), operation.total);
   const position = operation.total > 0 ? confirmed / operation.total : 0;
@@ -118,10 +119,9 @@ export function CleanupOperationDetails({ jobId, operation, automatic = false, n
           {partial ? <Text size="xs">{t('cleanup.partialOperation')}</Text> : null}
         </Group>
         {automatic ? (active && operation.cancel_requested ? <Text size="xs" role="status">{t('queue.cancelling')}</Text> : null)
-          : node && isCleanupReviewRequired(node)
-            ? <CleanupReviewButton jobId={jobId} operation={operation.id} />
-            : <CancelOperation jobId={jobId} operation={operation} />}
+          : <CancelOperation jobId={jobId} operation={operation} />}
       </Group>
+      {needsReview ? <CleanupReview jobId={jobId} operation={operation.id} /> : null}
       <Text ff="monospace" size="sm" role={active ? 'status' : undefined}>
         <AnimatedNumber value={operation.processed} immediate={immediate}
           format={(value) => t('cleanup.operationProgress', { processed: Math.round(value), total: operation.total })} />

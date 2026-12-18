@@ -815,6 +815,7 @@ async fn resume(
         cleanup::operation_items,
         cleanup::start_operation,
         cleanup::cancel_operation,
+        cleanup::inspect_operation,
         cleanup::review_operation,
         duplicates::list,
         duplicates::preview,

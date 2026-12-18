@@ -18,6 +18,7 @@ use crate::{
         cleanup::{
             CleanupFilter, CleanupMemberPage, CleanupOperation, CleanupOperationItemPage,
             CleanupOperationPage, CleanupPage, CleanupPreview, CleanupReason, CleanupRequest,
+            CleanupReviewItem,
         },
         jobs::{Job, JobKind},
     },
@@ -89,7 +90,7 @@ pub(super) fn routes() -> Router<Application> {
         )
         .route(
             "/jobs/{id}/cleanup/operations/{operation}/review",
-            post(review_operation),
+            get(inspect_operation).post(review_operation),
         )
         .route(
             "/jobs/{id}/cleanup/candidates/{candidate}/members",
@@ -218,6 +219,20 @@ pub(super) async fn cancel_operation(
         return Err(ApiError(StatusCode::CONFLICT, "job_already_finished"));
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(get, path="/api/jobs/{id}/cleanup/operations/{operation}/review", operation_id="inspect_cleanup_operation",
+    params(("id"=String, Path), ("operation"=String, Path)), responses(
+    (status=200, body=Vec<CleanupReviewItem>), (status=404, body=ErrorBody)))]
+pub(super) async fn inspect_operation(
+    State(app): State<Application>,
+    Path((id, operation)): Path<(String, String)>,
+) -> Result<Json<Vec<CleanupReviewItem>>, ApiError> {
+    cleanup_job(&app, &id).await?;
+    app.inspect_cleanup_operation(&id, &operation)
+        .await
+        .map(Json)
+        .map_err(internal)
 }
 
 #[utoipa::path(post, path="/api/jobs/{id}/cleanup/operations/{operation}/review", operation_id="review_cleanup_operation",

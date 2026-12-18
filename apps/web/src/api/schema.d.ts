@@ -221,7 +221,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["inspect_cleanup_operation"];
         put?: never;
         post: operations["review_cleanup_operation"];
         delete?: never;
@@ -1301,6 +1301,13 @@ export interface components {
             reason?: null | components["schemas"]["CleanupReason"];
             trigger: components["schemas"]["CleanupTrigger"];
         };
+        CleanupReviewItem: {
+            path: string;
+            state: components["schemas"]["CleanupReviewState"];
+            workspace?: string | null;
+        };
+        /** @enum {string} */
+        CleanupReviewState: "ready" | "destination_occupied" | "unverified";
         CleanupSelection: {
             ids: string[];
         };
@@ -1975,6 +1982,8 @@ export interface components {
             listener_directory?: string | null;
             listener_source_id?: string | null;
             provider_waiting: components["schemas"]["ProviderWaiting"][];
+            /** @description Unresolved file effects from terminal work. These never gate admission. */
+            recovery_conflicts?: components["schemas"]["QueueBlocker"][];
             stages: components["schemas"]["StageProgress"][];
             step?: null | components["schemas"]["QueueStep"];
             work_waiting: components["schemas"]["WorkWaiting"][];
@@ -3087,6 +3096,36 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    inspect_cleanup_operation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                operation: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CleanupReviewItem"][];
                 };
             };
             404: {

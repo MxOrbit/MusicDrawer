@@ -1,4 +1,3 @@
-import { isCleanupReviewRequired } from '../../api/cleanup';
 import { isJobActive, type QueueBlocker, type QueueNode } from '../../api/types';
 
 export interface QueueEdge {
@@ -9,6 +8,7 @@ export interface QueueEdge {
 export interface QueueGraph {
   nodes: QueueNode[];
   byJob: ReadonlyMap<string, QueueNode[]>;
+  byId: ReadonlyMap<string, QueueNode>;
   blockers: ReadonlyMap<string, QueueEdge[]>;
   upstreamWait: ReadonlyMap<string, QueueNode>;
 }
@@ -29,7 +29,7 @@ export function indexQueue(snapshot: QueueNode[]): QueueGraph {
   const upstreamWait = new Map<string, QueueNode>();
   for (const node of snapshot) {
     // A finished cleanup can still own a filesystem checkpoint.
-    if (!isJobActive(node) && !isCleanupReviewRequired(node)) continue;
+    if (!isJobActive(node) && node.reminders.needs_review === 0) continue;
     const direct = new Map<string, QueueEdge>();
     for (const scope of node.blockers) {
       const parent = earlier.get(scope.id);
@@ -54,7 +54,7 @@ export function indexQueue(snapshot: QueueNode[]): QueueGraph {
     if (related) related.push(node);
     else byJob.set(node.job_id, [node]);
   }
-  return { nodes, byJob, blockers, upstreamWait };
+  return { nodes, byJob, byId: earlier, blockers, upstreamWait };
 }
 
 function reportsWait(node: QueueNode): boolean {

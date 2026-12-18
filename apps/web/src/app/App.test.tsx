@@ -1392,27 +1392,24 @@ describe('queue, resume and history', () => {
     expect(cancelled).toEqual(['archive', 'organize']);
   });
 
-  it('shows a finished cleanup blocker and verifies the operation from the wait chain', async () => {
-    const user = userEvent.setup();
+  it('shows unresolved cleanup evidence separately from the wait chain', async () => {
     const parent = makeJob({ id: 'old-scan', kind: 'cleanup_scan', state: 'finished', result: 'failed' });
-    const scan = makeJob({ id: 'new-scan', kind: 'cleanup_scan', state: 'queued' });
+    const scan = makeJob({ id: 'new-scan', kind: 'cleanup_scan', state: 'running' });
     const operation = makeQueueNode(parent, {
       id: 'old-cleanup', cleanup_operation: true, reminders: { needs_review: 1, related_incomplete: 0 },
     });
-    let verified = false;
-    const { api } = renderApp('/jobs/new-scan', {
+    renderApp('/jobs/new-scan', {
       jobs: [scan, parent],
-      queue: () => verified ? [makeQueueNode(scan)] : [
+      queue: [
         operation,
-        makeQueueNode(scan, { blockers: [{ id: operation.id, path: '', blocking_path: 'Album' }] }),
+        makeQueueNode(scan, { recovery_conflicts: [{ id: operation.id, path: '', blocking_path: 'Album' }] }),
       ],
     });
-    const review = vi.spyOn(api, 'reviewCleanupOperation').mockImplementation(async () => { verified = true; });
     const main = within(screen.getByRole('main'));
     expect(await main.findByRole('link', { name: /Manual cleanup.*Needs review/ })).toHaveAttribute('href', '/jobs/old-scan');
-    await user.click(main.getByRole('button', { name: 'Verify cleanup' }));
-    expect(review).toHaveBeenCalledExactlyOnceWith('old-scan', 'old-cleanup');
-    await waitFor(() => expect(main.queryByRole('button', { name: 'Verify cleanup' })).not.toBeInTheDocument());
+    expect(main.getByText('/Album')).toBeVisible();
+    expect(main.queryByText(/Waiting for other jobs/)).not.toBeInTheDocument();
+    expect(main.queryByRole('button', { name: 'Settle cleanup checkpoint' })).not.toBeInTheDocument();
   });
 
   it('renders scheduled runs as separate history rows at their server positions', async () => {

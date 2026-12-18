@@ -975,6 +975,55 @@
       }
     },
     "/api/jobs/{id}/cleanup/operations/{operation}/review": {
+      "get": {
+        "tags": [
+          "cleanup"
+        ],
+        "operationId": "inspect_cleanup_operation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "operation",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CleanupReviewItem"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
       "post": {
         "tags": [
           "cleanup"
@@ -5732,6 +5781,35 @@
           }
         }
       },
+      "CleanupReviewItem": {
+        "type": "object",
+        "required": [
+          "path",
+          "state"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/CleanupReviewState"
+          },
+          "workspace": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CleanupReviewState": {
+        "type": "string",
+        "enum": [
+          "ready",
+          "destination_occupied",
+          "unverified"
+        ]
+      },
       "CleanupSelection": {
         "type": "object",
         "required": [
@@ -8473,6 +8551,13 @@
                 "items": {
                   "$ref": "#/components/schemas/ProviderWaiting"
                 }
+              },
+              "recovery_conflicts": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/QueueBlocker"
+                },
+                "description": "Unresolved file effects from terminal work. These never gate admission."
               },
               "stages": {
                 "type": "array",

@@ -96,6 +96,17 @@ pub(crate) fn add_cleanup_target_scope(
     }
 }
 
+pub(crate) fn add_cleanup_recovery_scope(scope: &mut Scope, path: &str, checkpoint: &str) {
+    match recovery_paths(checkpoint) {
+        Ok(paths) if !paths.is_empty() => {
+            for path in paths {
+                scope.add_cleanup_path(&path, true);
+            }
+        }
+        _ => scope.add_cleanup_path(path, true),
+    }
+}
+
 impl Application {
     pub(crate) async fn submit_cleanup_operation(
         &self,
@@ -121,11 +132,44 @@ impl Application {
         Ok(accepted)
     }
 
+    pub(crate) async fn inspect_cleanup_operation(
+        &self,
+        job_id: &str,
+        operation: &str,
+    ) -> Result<Vec<crate::domain::cleanup::CleanupReviewItem>> {
+        let root = self.verified_inventory_root().await?;
+        if self.store.root_key(job_id).await?.as_deref() != Some(root) {
+            return Ok(Vec::new());
+        }
+        let checkpoints = self
+            .store
+            .cleanup_review_checkpoints(job_id, operation)
+            .await?;
+        let root = self.root.clone();
+        Ok(tokio::task::spawn_blocking(move || {
+            checkpoints
+                .into_iter()
+                .map(|(path, checkpoint)| {
+                    super::execute::review_checkpoint(&root, path, &checkpoint)
+                })
+                .collect()
+        })
+        .await?)
+    }
+
     pub(crate) async fn review_cleanup_operation(
         &self,
         job_id: &str,
         operation: &str,
     ) -> Result<bool> {
+        let checks = self.inspect_cleanup_operation(job_id, operation).await?;
+        if checks.is_empty()
+            || checks
+                .iter()
+                .any(|check| check.state != crate::domain::cleanup::CleanupReviewState::Ready)
+        {
+            return Ok(false);
+        }
         let root = self.verified_inventory_root().await?;
         let accepted = self
             .store

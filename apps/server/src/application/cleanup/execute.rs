@@ -31,7 +31,7 @@ use crate::{
         admission::normalized_path,
         cleanup::{
             CleanupEntryKind, CleanupFindingKind, CleanupOutcome, CleanupReason, CleanupResult,
-            CleanupTrigger, CleanupWork,
+            CleanupReviewItem, CleanupReviewState, CleanupTrigger, CleanupWork,
         },
         inventory::{FileVersion, InventoryObservation, ObservationChange, Publish},
         jobs::{Job, JobKind},
@@ -103,6 +103,35 @@ struct Journal {
     library_inventory: Option<FileVersion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stopped: Option<Rejected>,
+}
+
+pub(super) fn review_checkpoint(root: &Path, path: String, payload: &str) -> CleanupReviewItem {
+    let mut item = CleanupReviewItem {
+        path,
+        workspace: None,
+        state: CleanupReviewState::Unverified,
+    };
+    let Ok(journal) = serde_json::from_str::<Journal>(payload) else {
+        return item;
+    };
+    if journal.applied > journal.effects.len() || journal.effects.len() > journal.planned {
+        return item;
+    }
+    if let Some(stage) = &journal.active {
+        item.path.clone_from(&stage.path);
+        item.workspace = Some(stage.workspace_path());
+    }
+    // Unacknowledged publications may still need inventory or alias repair.
+    // This action can settle the active filesystem step and verified effects.
+    if journal.applied == journal.effects.len() && journal.retarget.is_none() {
+        item.state = journal
+            .active
+            .as_ref()
+            .map_or(CleanupReviewState::Ready, |stage| {
+                stage.review(root).unwrap_or(CleanupReviewState::Unverified)
+            });
+    }
+    item
 }
 
 pub(super) fn recovery_paths(payload: &str) -> Result<Vec<String>> {

@@ -54,6 +54,9 @@ pub(crate) struct QueueNode {
     /// A queued manual cleanup shown under its original scan.
     pub cleanup_operation: bool,
     pub blockers: Vec<QueueBlocker>,
+    /// Unresolved file effects from terminal work. These never gate admission.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recovery_conflicts: Vec<QueueBlocker>,
     pub provider_waiting: Vec<ProviderWaiting>,
     pub file_waiting: i64,
     pub work_waiting: Vec<WorkWaiting>,
@@ -233,7 +236,7 @@ impl Scope {
         self.compact();
     }
 
-    fn covers(&self, path: &str) -> bool {
+    pub(crate) fn covers(&self, path: &str) -> bool {
         let path = normalized_path(path);
         let end = self.paths.partition_point(|(claim, _)| claim <= &path);
         self.paths[..end]
@@ -333,10 +336,18 @@ impl Scope {
         {
             return None;
         }
+        self.recovery_conflict(earlier)
+    }
+
+    pub(crate) fn recovery_conflict(&self, earlier: &Self) -> Option<(String, String)> {
         overlap(&self.paths, &earlier.paths)
             .or_else(|| self.folder_conflict(earlier))
             .or_else(|| earlier.folder_conflict(self).map(|(a, b)| (b, a)))
             .or_else(|| overlap(&self.companion_folders, &earlier.companion_folders))
+    }
+
+    pub(crate) fn file_paths(&self) -> impl Iterator<Item = &str> {
+        self.paths.iter().map(|(_, path)| path.as_str())
     }
 
     fn folder_conflict(&self, other: &Self) -> Option<(String, String)> {

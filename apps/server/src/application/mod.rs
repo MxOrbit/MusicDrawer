@@ -216,6 +216,14 @@ impl Application {
         if job.kind == JobKind::Scan {
             return self.run_scan(job).boxed().await;
         }
+        if let Err(error) = self.check_recovery_conflict(&job.id).await {
+            if error.is::<queue::RecoveryConflict>() {
+                return self
+                    .fail_job(job, "recovery_conflict", FileErrorStage::Verify, &error)
+                    .await;
+            }
+            return Err(error);
+        }
         if job.kind != JobKind::FindDuplicates {
             // A previous writer may have moved the file but lost access to
             // the directory containing its aliases. Repair before taking any

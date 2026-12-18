@@ -12,9 +12,9 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 
 use crate::{
-    application::{Application, Operation},
+    application::{Application, Operation, queue::RecoveryConflict},
     domain::{
-        admission::normalized_path,
+        admission::{Scope, normalized_path},
         jobs::{JobKind, JobStatus},
     },
     infrastructure::{
@@ -32,6 +32,57 @@ pub(super) use links::{inspect_link, inspect_staged_link};
 
 pub(super) fn is_private_staging_path(path: &str) -> bool {
     is_staging_path(path) || path.split('/').any(is_rescue_workspace_name)
+}
+
+pub(crate) fn add_publication_recovery_scope(scope: &mut Scope, kind: &str, payload: &str) {
+    let mut paths = ProtectedPaths::default();
+    let result = if kind == "archive_disposition" {
+        pending::disposition(&mut paths, payload)
+    } else {
+        protect_file_intent(&mut paths, kind, payload)
+    };
+    if let Err(error) = result {
+        tracing::debug!(%kind, %error, "retaining recorded paths for an unreadable recovery journal");
+    }
+    for path in paths.files {
+        scope.add_cleanup_path(&path.to_string_lossy(), false);
+    }
+    for path in paths.trees {
+        scope.add_cleanup_path(&path.to_string_lossy(), true);
+    }
+}
+
+fn protect_file_intent(paths: &mut ProtectedPaths, kind: &str, payload: &str) -> Result<()> {
+    let kind = match kind {
+        "archive_music" => JobKind::ArchiveMusic,
+        "tag" => JobKind::Tag,
+        "refine" => JobKind::Refine,
+        _ => anyhow::bail!("Unknown recovery operation {kind:?}"),
+    };
+    match Operation::restore(kind, payload)? {
+        Operation::Links { album_links } => {
+            for path in album_links.affected_paths() {
+                paths.file(&path);
+            }
+            if let Some(stage) = album_links.recovery_stage() {
+                paths.tree(&stage);
+            }
+        }
+        Operation::Group(plan) => {
+            for path in plan
+                .affected_paths()
+                .into_iter()
+                .chain(plan.recovery_stages())
+            {
+                paths.file(&path);
+            }
+        }
+        Operation::Tag(intent) => {
+            paths.file(intent.source_path());
+            paths.file(&intent.recovery_stage()?);
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Default)]
@@ -58,15 +109,18 @@ impl RecoveryEvidence {
         let key = app.inventory_root_key()?;
         let mut evidence = Self::default();
         let protection = &mut evidence.protected;
-        for (owner, payload) in app
-            .store
-            .pending_cleanup_checkpoints(key, operation)
-            .await?
-        {
-            for path in super::execute::recovery_paths(&payload)
-                .with_context(|| format!("Read pending cleanup operation {owner:?}"))?
-            {
-                protection.tree(&path);
+        for (owner, path, payload) in app.store.cleanup_checkpoints(key, operation).await? {
+            match super::execute::recovery_paths(&payload) {
+                Ok(paths) if !paths.is_empty() => {
+                    for path in paths {
+                        protection.tree(&path);
+                    }
+                }
+                Ok(_) => protection.tree(&path),
+                Err(error) => {
+                    protection.tree(&path);
+                    tracing::warn!(operation = %owner, %path, %error, "could not read cleanup checkpoint");
+                }
             }
         }
         for entry in app.store.admission_for_cleanup_revalidation().await? {
@@ -106,40 +160,8 @@ impl RecoveryEvidence {
             for path in [row.source, row.target].into_iter().flatten() {
                 protection.file(&path);
             }
-            let kind = match row.kind.as_str() {
-                "archive_music" => JobKind::ArchiveMusic,
-                "tag" => JobKind::Tag,
-                "refine" => JobKind::Refine,
-                _ => anyhow::bail!(
-                    "Unknown recovery operation {:?} at {:?}",
-                    row.kind,
-                    row.path
-                ),
-            };
-            match Operation::restore(kind, &row.payload)
-                .with_context(|| format!("Read pending operation at {:?}", row.path))?
-            {
-                Operation::Links { album_links } => {
-                    for path in album_links.affected_paths() {
-                        protection.file(&path);
-                    }
-                    if let Some(path) = album_links.recovery_stage() {
-                        protection.tree(&path);
-                    }
-                }
-                Operation::Group(plan) => {
-                    for path in plan
-                        .affected_paths()
-                        .into_iter()
-                        .chain(plan.recovery_stages())
-                    {
-                        protection.file(&path);
-                    }
-                }
-                Operation::Tag(intent) => {
-                    protection.file(intent.source_path());
-                    protection.file(&intent.recovery_stage()?);
-                }
+            if let Err(error) = protect_file_intent(protection, &row.kind, &row.payload) {
+                tracing::warn!(path = %row.path, %error, "could not read file intent");
             }
         }
         for (target, payload) in work.copies {
@@ -214,6 +236,14 @@ impl RecoveryEvidence {
             }
         }
         Ok(evidence)
+    }
+
+    pub(super) fn protect_recovery_paths(&mut self, scopes: &[(RecoveryConflict, Scope)]) {
+        for (_, scope) in scopes {
+            for path in scope.file_paths() {
+                self.protected.tree(path);
+            }
+        }
     }
 
     pub(super) fn protects(&self, path: &str) -> bool {

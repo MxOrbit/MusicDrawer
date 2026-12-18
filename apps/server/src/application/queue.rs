@@ -4,6 +4,8 @@ mod file_work;
 mod slots;
 mod timeouts;
 
+pub(super) use admission::RecoveryConflict;
+
 pub(super) use dispatch::failure_kind;
 pub(super) use file_work::is_retryable_file_read;
 pub(super) use slots::wait_for_task_slot;

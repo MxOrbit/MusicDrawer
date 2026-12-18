@@ -2,11 +2,157 @@ use super::{Application, JobStatus, Result, WorkWaitReason, WorkWaiting};
 use crate::{
     domain::admission::{QueueBlocker, QueueNode, QueueStep, Scope},
     domain::jobs::JobKind,
-    infrastructure::storage::AdmissionEntry,
+    infrastructure::{monitor::is_staging_path, storage::AdmissionEntry},
 };
 use std::collections::HashMap;
 
+#[derive(Debug)]
+pub(in crate::application) struct RecoveryConflict {
+    pub(in crate::application) owner: String,
+    pub(in crate::application) path: String,
+}
+
+impl std::fmt::Display for RecoveryConflict {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            out,
+            "Unresolved file changes at {:?} from task {}",
+            self.path, self.owner
+        )
+    }
+}
+
+impl std::error::Error for RecoveryConflict {}
+
+fn visible_recovery_conflict(scope: &Scope, prior: &Scope) -> Option<(String, String)> {
+    let first = scope.recovery_conflict(prior)?;
+    if !is_staging_path(&first.1) {
+        return Some(first);
+    }
+    prior
+        .file_paths()
+        .filter(|path| !is_staging_path(path))
+        .find_map(|path| {
+            let mut visible = Scope::cleanup_targets();
+            visible.add_cleanup_path(path, true);
+            scope.recovery_conflict(&visible)
+        })
+        .or(Some(first))
+}
+
+struct RecoveryClaim<'a> {
+    root: &'a str,
+    owner: &'a str,
+    task: &'a str,
+    scope: Scope,
+}
+
+fn recovery_claims(entries: &[AdmissionEntry]) -> Vec<RecoveryClaim<'_>> {
+    let mut claims = Vec::new();
+    for entry in entries {
+        let owner = entry
+            .deletion
+            .as_deref()
+            .or(entry.cleanup_operation.as_deref())
+            .unwrap_or(&entry.job.id);
+        if entry.job.kind == JobKind::Workflow {
+            claims.extend(
+                entry
+                    .steps
+                    .iter()
+                    .filter(|step| step.needs_review)
+                    .map(|step| RecoveryClaim {
+                        root: &entry.root_key,
+                        owner,
+                        task: &step.id,
+                        scope: step.scope.clone(),
+                    }),
+            );
+        } else if entry.job.status.is_terminal() {
+            claims.push(RecoveryClaim {
+                root: &entry.root_key,
+                owner,
+                task: owner,
+                scope: entry.scope(),
+            });
+        }
+    }
+    claims
+}
+
 impl Application {
+    /// Resolve the scope of the claimed step. Terminal work contributes file
+    /// protection, never an execution prerequisite.
+    pub(in crate::application) async fn recovery_scopes(
+        &self,
+        id: &str,
+    ) -> Result<Vec<(RecoveryConflict, Scope)>> {
+        let entries = self.store.admission_queue().await?;
+        let Some((root, scope)) = entries.iter().find_map(|entry| {
+            if let Some(step) = entry.steps.iter().find(|step| step.id == id) {
+                return Some((&entry.root_key, step.scope.clone()));
+            }
+            let owner = entry
+                .deletion
+                .as_ref()
+                .or(entry.cleanup_operation.as_ref())
+                .unwrap_or(&entry.job.id);
+            (owner == id).then(|| (&entry.root_key, entry.scope()))
+        }) else {
+            return Ok(Vec::new());
+        };
+        Ok(recovery_claims(&entries)
+            .into_iter()
+            .filter(|claim| claim.root == root && claim.task != id)
+            .filter_map(|claim| {
+                let (_, path) = visible_recovery_conflict(&scope, &claim.scope)?;
+                let conflict = RecoveryConflict {
+                    owner: claim.owner.to_owned(),
+                    path,
+                };
+                Some((conflict, claim.scope))
+            })
+            .collect())
+    }
+
+    pub(in crate::application) async fn report_protected_paths(
+        &self,
+        job_id: &str,
+        directory: &str,
+        recovery: &[(RecoveryConflict, Scope)],
+    ) -> Result<()> {
+        use crate::{domain::diagnostics::FileErrorStage, domain::jobs::JobItem};
+        let directory = crate::domain::admission::normalized_path(directory);
+        for (conflict, scope) in recovery {
+            for path in scope.file_paths() {
+                let normalized = crate::domain::admission::normalized_path(path);
+                if !is_staging_path(path)
+                    && (normalized.starts_with(&directory) || directory.starts_with(&normalized))
+                {
+                    let issue = RecoveryConflict {
+                        owner: conflict.owner.clone(),
+                        path: path.to_owned(),
+                    };
+                    self.store
+                        .put_item(
+                            job_id,
+                            &JobItem::failed(path.to_owned(), "recovery_unavailable")
+                                .with_file_error(FileErrorStage::Verify, issue.to_string()),
+                        )
+                        .await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::application) async fn check_recovery_conflict(&self, id: &str) -> Result<()> {
+        if let Some((conflict, _)) = self.recovery_scopes(id).await?.into_iter().next() {
+            return Err(conflict.into());
+        }
+        Ok(())
+    }
+
     /// There is a single dispatcher per application. Every comparison includes
     /// earlier queued tasks, even ones that have not collected their inputs yet.
     pub(super) async fn admission_plan(&self) -> Result<Vec<QueueNode>> {
@@ -76,7 +222,7 @@ impl Application {
             {
                 node.run_status = status;
             }
-            if node.cleanup_operation && node.status == JobStatus::Interrupted {
+            if node.status.is_terminal() {
                 node.run_status.reminders.needs_review =
                     node.run_status.reminders.needs_review.max(1);
             }
@@ -87,8 +233,9 @@ impl Application {
 
 fn plan(entries: Vec<AdmissionEntry>) -> Vec<QueueNode> {
     let mut nodes = Vec::with_capacity(entries.len());
+    let recovery = recovery_claims(&entries);
     let mut predecessors = Vec::<(_, String, Vec<Scope>)>::with_capacity(entries.len());
-    for entry in entries {
+    for entry in &entries {
         let active_step = entry.steps.first();
         let step = active_step.map(|step| QueueStep {
             ordinal: step.ordinal,
@@ -99,21 +246,27 @@ fn plan(entries: Vec<AdmissionEntry>) -> Vec<QueueNode> {
         let active_step_status = active_step.map(|step| step.status);
         let processed = active_step.map_or_else(|| entry.job.processed(), |step| step.processed);
         let scopes = if entry.job.kind == JobKind::Workflow {
-            entry.steps.into_iter().map(|step| step.scope).collect()
+            entry
+                .steps
+                .iter()
+                .filter(|step| !step.status.is_terminal())
+                .map(|step| step.scope.clone())
+                .collect()
         } else {
             vec![entry.scope()]
         };
-        let job = entry.job;
+        let job = &entry.job;
         let deletion = entry.deletion.is_some();
         let cleanup_operation = entry.cleanup_operation.is_some();
         let id = entry
             .deletion
-            .or(entry.cleanup_operation)
+            .clone()
+            .or_else(|| entry.cleanup_operation.clone())
             .unwrap_or_else(|| job.id.clone());
         let mut blockers = Vec::new();
-        if job.status != JobStatus::Running {
+        if job.status == JobStatus::Queued {
             for (other_root, other_id, earlier) in &predecessors {
-                if other_root != &entry.root_key {
+                if *other_root != entry.root_key {
                     continue;
                 }
                 if let Some((path, blocking_path)) = scope_conflict(&scopes, earlier) {
@@ -125,7 +278,25 @@ fn plan(entries: Vec<AdmissionEntry>) -> Vec<QueueNode> {
                 }
             }
         }
-        predecessors.push((entry.root_key, id.clone(), scopes));
+        let mut recovery_conflicts = Vec::new();
+        if !job.status.is_terminal() {
+            for claim in &recovery {
+                if claim.root != entry.root_key {
+                    continue;
+                }
+                if let Some((path, blocking_path)) = scopes
+                    .iter()
+                    .find_map(|scope| visible_recovery_conflict(scope, &claim.scope))
+                {
+                    recovery_conflicts.push(QueueBlocker {
+                        id: claim.owner.to_owned(),
+                        path,
+                        blocking_path,
+                    });
+                }
+            }
+            predecessors.push((entry.root_key.as_str(), id.clone(), scopes));
+        }
         let listener = job
             .origin
             .as_ref()
@@ -133,9 +304,9 @@ fn plan(entries: Vec<AdmissionEntry>) -> Vec<QueueNode> {
         nodes.push(QueueNode {
             position: entry.position,
             id,
-            job_id: job.id,
+            job_id: job.id.clone(),
             listener_source_id: listener.map(|origin| origin.source_id.clone()),
-            listener_directory: listener.map(|_| job.directory),
+            listener_directory: listener.map(|_| job.directory.clone()),
             kind: job.kind,
             run_status: job.status.into(),
             status: job.status,
@@ -147,6 +318,7 @@ fn plan(entries: Vec<AdmissionEntry>) -> Vec<QueueNode> {
             deletion,
             cleanup_operation,
             blockers,
+            recovery_conflicts,
             provider_waiting: Vec::new(),
             file_waiting: 0,
             work_waiting: Vec::new(),
@@ -177,6 +349,50 @@ mod tests {
             storage::{AlbumDirectory, ManagedLink, Store},
         },
     };
+
+    #[tokio::test]
+    async fn terminal_file_intents_protect_only_their_operands() -> Result<()> {
+        let store = Store::connect("sqlite::memory:").await?;
+        let root = "music";
+        let mut old = queued(JobKind::ArchiveMusic, String::new())?;
+        old.archive_music = Some(crate::domain::organization::MusicArchiveOptions::default());
+        store.create_scoped(&old, root).await?;
+        store
+            .save_intent(&old.id, "Source/track.flac", "{}")
+            .await?;
+        store
+            .mark_file_inventory_scope(
+                &old.id,
+                "Source/track.flac",
+                "Source/track.flac",
+                "Target/track.flac",
+            )
+            .await?;
+        store.set_status(&old.id, JobStatus::Failed, None).await?;
+        for directory in ["Source", "Target", "Unrelated"] {
+            store
+                .create_scoped(&queued(JobKind::Tag, directory.into())?, root)
+                .await?;
+        }
+
+        let entries = store.admission_queue().await?;
+        let queue = plan(entries);
+        assert_eq!(queue.len(), 4);
+        assert!(queue.iter().all(|node| node.blockers.is_empty()));
+        for node in &queue[1..3] {
+            assert_eq!(node.recovery_conflicts[0].id, old.id);
+        }
+        assert_eq!(
+            queue[1].recovery_conflicts[0].blocking_path,
+            "Source/track.flac"
+        );
+        assert_eq!(
+            queue[2].recovery_conflicts[0].blocking_path,
+            "Target/track.flac"
+        );
+        assert!(queue[3].recovery_conflicts.is_empty());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn event_scope_pending_scan_claims_only_direct_files_and_their_aliases() -> Result<()> {
@@ -338,7 +554,8 @@ mod tests {
             .await?;
         let nodes = plan(store.admission_queue().await?);
         assert_eq!(nodes[0].active_step_status, Some(JobStatus::Interrupted));
-        assert_eq!(nodes[4].blockers[0].id, run.id);
+        assert!(nodes[4].blockers.is_empty());
+        assert!(nodes[4].recovery_conflicts.is_empty());
         store
             .set_status(&run.id, JobStatus::Interrupted, None)
             .await?;

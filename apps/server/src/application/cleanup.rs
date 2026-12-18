@@ -4,7 +4,8 @@ mod operations;
 mod recovery;
 mod scan;
 
-pub(crate) use operations::add_cleanup_target_scope;
+pub(crate) use operations::{add_cleanup_recovery_scope, add_cleanup_target_scope};
+pub(crate) use recovery::add_publication_recovery_scope;
 
 use std::{io::Read, path::Path, sync::Arc};
 
@@ -113,7 +114,11 @@ impl Application {
             .collect();
         protected_dirs.push(String::new());
         protected_dirs.push(job.directory.clone());
-        let recovery = recovery::RecoveryEvidence::load(self, &job.directory).await?;
+        let protections = self.recovery_scopes(&job.id).await?;
+        self.report_protected_paths(&job.id, &job.directory, &protections)
+            .await?;
+        let mut recovery = recovery::RecoveryEvidence::load(self, &job.directory).await?;
+        recovery.protect_recovery_paths(&protections);
         queue::check_cancelled()?;
         self.store.clear_cleanup_records(&job.id).await?;
 

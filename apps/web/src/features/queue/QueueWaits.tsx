@@ -3,10 +3,8 @@ import { IconChevronDown, IconChevronUp, IconCornerDownRight } from '@tabler/ico
 import { useId, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
-import { isCleanupReviewRequired } from '../../api/cleanup';
 import type { Job, QueueNode } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
-import { CleanupReviewButton } from '../cleanup/CleanupReviewButton';
 import { PathSamples, resourceWaitText, retryNoticeText, useProviderName, workWaitText } from '../jobs/JobRunStatus';
 import { useCancelQueuedDeletion } from '../jobs/queries';
 import { RunStatusBadges } from '../jobs/StatusBadge';
@@ -23,7 +21,7 @@ export function QueueJobLink({ node, onNavigate, reference = false }: { node: Qu
   const directory = node.listener_directory;
   const listener = node.listener_source_id != null;
   const step = node.step ? t(`jobKind.${node.step.kind}`) : kind;
-  const needsReview = isCleanupReviewRequired(node);
+  const needsReview = node.reminders.needs_review > 0 && (node.state === 'finished' || node.state === 'cancelled');
 
   return (
     <Link className={classes.link} to={`/jobs/${encodeURIComponent(node.job_id)}`} onClick={onNavigate} title={`${kind} · ${node.id}`}>
@@ -141,8 +139,6 @@ function Chain({ rows, onNavigate }: { rows: BlockerRow[]; onNavigate?: () => vo
                   </span>
                 ))}
               </span>
-              {!reference && isCleanupReviewRequired(node)
-                ? <CleanupReviewButton jobId={node.job_id} operation={node.id} /> : null}
               {reference ? null : <InlineWaits node={node} includeRunWait />}
             </div>
           </div>
@@ -158,6 +154,7 @@ export function QueueWaits({ node, compact = false, onNavigate, className }: { n
   const [expanded, setExpanded] = useState(false);
   const contentId = useId();
   const blockers = graph.blockers.get(node.id) ?? [];
+  const reviews = node.recovery_conflicts ?? [];
   const own = useWaitNotes(node);
   const inherited = useWaitNotes(graph.upstreamWait.get(node.id), true);
   const primary = own[0] ?? inherited[0];
@@ -168,7 +165,7 @@ export function QueueWaits({ node, compact = false, onNavigate, className }: { n
   const rows = expanded ? blockerRows(graph, node) : preview.slice(0, PREVIEW_SIZE);
   const chainLabel = t('queue.waitChain');
 
-  if (count === 0 && own.length === 0) return null;
+  if (count === 0 && own.length === 0 && reviews.length === 0) return null;
 
   const note = primary ? <span className={`${classes.ellipsis} live-value`} title={primary.text}>{primary.short ?? primary.text}</span> : null;
   const toggle = expandable ? (
@@ -206,6 +203,19 @@ export function QueueWaits({ node, compact = false, onNavigate, className }: { n
           {count > 0 ? <div className={classes.summary}><span className="live-value">{t('queue.blockedBy', { count })}</span>{toggle}</div> : null}
         </>
       )}
+      {reviews.length > 0 ? (
+        <ul className={classes.notes}>
+          {reviews.map(({ id, path, blocking_path }, index) => {
+            const review = graph.byId.get(id);
+            return (
+              <li key={JSON.stringify([id, path, blocking_path, index])}>
+                {review ? <QueueJobLink node={review} onNavigate={onNavigate} /> : <code>#{id.slice(0, 8)}</code>}
+                {' · '}<QueuePath path={blocking_path} onNavigate={onNavigate} />
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
       {rows.length > 0 || expandable ? (
         <section id={contentId} aria-label={count > 0 ? chainLabel : t('inspector.details')} hidden={rows.length === 0 && !expanded}>
           {compact && expanded && own.length > 0 ? <InlineWaits node={node} /> : null}

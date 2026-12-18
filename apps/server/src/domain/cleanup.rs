@@ -224,6 +224,21 @@ pub(crate) struct CleanupOperationPage {
     pub(crate) total: i64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CleanupReviewState {
+    Ready,
+    DestinationOccupied,
+    Unverified,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct CleanupReviewItem {
+    pub(crate) path: String,
+    pub(crate) workspace: Option<String>,
+    pub(crate) state: CleanupReviewState,
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct CleanupOperationItem {
     pub(crate) target: CleanupTarget,

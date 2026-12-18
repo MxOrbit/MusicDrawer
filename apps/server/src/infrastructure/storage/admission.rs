@@ -9,7 +9,7 @@ use sqlx::{ColumnIndex, Decode, Row, Type};
 
 use super::{Pool, Store, decode_job};
 use crate::{
-    application::cleanup::add_cleanup_target_scope,
+    application::cleanup::{add_cleanup_recovery_scope, add_cleanup_target_scope},
     domain::{
         admission::{Scope, normalized_path},
         cleanup::CleanupCandidate,
@@ -20,6 +20,15 @@ use crate::{
     },
     infrastructure::{audio::is_music, filesystem::attachments},
 };
+
+type RecoveryPublicationRow = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+    String,
+);
 
 #[derive(Debug)]
 pub struct AdmissionEntry {
@@ -33,6 +42,7 @@ pub struct AdmissionEntry {
     pub deletion: Option<String>,
     pub cleanup_operation: Option<String>,
     cleanup_scope: Option<Scope>,
+    recovery_scope: Option<Scope>,
     pub(crate) steps: Vec<AdmissionStep>,
 }
 
@@ -41,6 +51,7 @@ pub(crate) struct AdmissionStep {
     pub(crate) id: String,
     pub(crate) kind: JobKind,
     pub(crate) status: JobStatus,
+    pub(crate) needs_review: bool,
     pub(crate) ordinal: i64,
     pub(crate) total: i64,
     pub(crate) processed: i64,
@@ -49,6 +60,9 @@ pub(crate) struct AdmissionStep {
 
 impl AdmissionEntry {
     pub(crate) fn scope(&self) -> Scope {
+        if let Some(scope) = &self.recovery_scope {
+            return scope.clone();
+        }
         if self.deletion.is_some() {
             Scope::deletion(self.paths.as_deref().expect("deletion paths"))
         } else if let Some(scope) = &self.cleanup_scope {
@@ -339,7 +353,7 @@ macro_rules! admission_claims {
         "WITH interrupted_publications AS (
             SELECT s.run_id, j.id AS job_id FROM jobs j
             LEFT JOIN workflow_steps s ON s.step_id = j.id
-            WHERE j.status = 'interrupted' AND (
+            WHERE j.status NOT IN ('queued', 'running') AND (
                 EXISTS (SELECT 1 FROM file_intents f WHERE f.job_id = j.id
                         AND (f.inventory_source IS NOT NULL OR f.inventory_target IS NOT NULL))
                 OR EXISTS (SELECT 1 FROM archive_disposition_work d WHERE d.job_id = j.id AND d.recovering)
@@ -348,14 +362,11 @@ macro_rules! admission_claims {
             )
          ), active_runs AS (
             SELECT j.id AS job_id, j.kind, q.position, q.single_edit,
-                   j.status = 'interrupted' AS fenced
+                   j.status NOT IN ('queued', 'running') AS fenced
             FROM jobs j JOIN queue_entries q ON q.job_id = j.id
             WHERE j.status IN ('queued', 'running')
-               OR (j.status = 'interrupted' AND EXISTS (
+               OR (j.status NOT IN ('queued', 'running') AND EXISTS (
                    SELECT 1 FROM interrupted_publications p WHERE p.run_id = j.id OR p.job_id = j.id
-               ))
-               OR (j.kind = 'library_delete' AND EXISTS (
-                   SELECT 1 FROM cleanup_targets t WHERE t.job_id = j.id AND t.checkpoint IS NOT NULL
                ))
          ),
          workflow_steps_in_queue AS (
@@ -372,7 +383,7 @@ macro_rules! admission_claims {
             SELECT s.step_id, s.position, FALSE, s.run_id, s.ordinal, s.step_total
             FROM workflow_steps_in_queue s JOIN jobs j ON j.id = s.step_id
             WHERE (NOT s.fenced AND j.status IN ('queued', 'running', 'interrupted'))
-               OR (s.fenced AND EXISTS (SELECT 1 FROM interrupted_publications p WHERE p.job_id = s.step_id))
+               OR EXISTS (SELECT 1 FROM interrupted_publications p WHERE p.job_id = s.step_id)
          )"
     };
 }
@@ -424,12 +435,15 @@ impl Store {
                  )
                  SELECT j.*, a.position, a.single_edit, a.deletion, a.paths, a.started,
                         a.cleanup_operation, a.needs_review, a.reconciling, e.failure, a.run_id, a.ordinal, a.step_total,
-                        c.reservation_paths, COALESCE(a.cleanup_operation, auto.id) AS cleanup_scope_id
+                        c.reservation_paths,
+                        EXISTS (SELECT 1 FROM interrupted_publications p WHERE p.job_id = j.id) AS interrupted_publication,
+                        COALESCE(a.cleanup_operation, auto.id) AS cleanup_scope_id
                  FROM active a JOIN jobs j ON j.id = a.job_id
                  LEFT JOIN job_failures e ON e.job_id = j.id
                  LEFT JOIN library_delete_confirmations c ON c.job_id = j.id
                  LEFT JOIN cleanup_operations auto ON auto.id = j.id AND auto.position IS NULL
-                      AND j.kind = 'scan' AND j.cleanup_scan IS NOT NULL
+                      AND (j.kind = 'scan' AND j.cleanup_scan IS NOT NULL
+                           OR j.kind = 'library_delete' AND j.status NOT IN ('queued', 'running'))
                  ORDER BY a.position, COALESCE(a.ordinal, 0)"
             ))
             .fetch_all(&mut *tx)
@@ -456,7 +470,12 @@ impl Store {
                     may_expand = expanding_run.as_ref() == Some(&run_id);
                     step_order.insert(
                         queue.len(),
-                        (run_id, row.try_get("ordinal")?, row.try_get("step_total")?),
+                        (
+                            run_id,
+                            row.try_get("ordinal")?,
+                            row.try_get("step_total")?,
+                            row.try_get("interrupted_publication")?,
+                        ),
                     );
                 }
                 let deletion: Option<String> = row.try_get("deletion")?;
@@ -532,13 +551,16 @@ impl Store {
                     deletion,
                     cleanup_operation,
                     cleanup_scope,
+                    recovery_scope: None,
                     steps: Vec::new(),
                 });
             }
             let operations: Vec<_> = scoped_cleanup.keys().collect();
             for operations in operations.chunks(256) {
                 let mut query = sqlx::QueryBuilder::new(
-                    "SELECT t.operation_id, t.checkpoint, c.payload AS candidate, c.stamp AS candidate_stamp,
+                    "SELECT t.operation_id, t.path, t.checkpoint,
+                            o.status = 'interrupted' OR o.cancel_requested AS recovery_only,
+                            c.payload AS candidate, c.stamp AS candidate_stamp,
                             m.payload AS member, m.stamp AS member_stamp
                      FROM cleanup_targets t JOIN cleanup_operations o ON o.id = t.operation_id
                      JOIN cleanup_candidates c ON c.job_id = t.job_id AND c.id = t.candidate_id
@@ -559,9 +581,15 @@ impl Store {
                         .cleanup_scope
                         .as_mut()
                         .expect("scoped cleanup operation");
+                    let checkpoint: Option<&str> = row.try_get("checkpoint")?;
+                    if row.try_get::<bool, _>("recovery_only")?
+                        && let Some(checkpoint) = checkpoint
+                    {
+                        add_cleanup_recovery_scope(scope, row.try_get("path")?, checkpoint);
+                        continue;
+                    }
                     let candidate: CleanupCandidate =
                         serde_json::from_str(row.try_get("candidate")?)?;
-                    let checkpoint: Option<&str> = row.try_get("checkpoint")?;
                     if let Some(member) = row.try_get::<Option<&str>, _>("member")? {
                         add_cleanup_target_scope(
                             scope,
@@ -578,6 +606,42 @@ impl Store {
                             None,
                             checkpoint,
                         );
+                    }
+                }
+            }
+            if load_cleanup_scopes && queue.iter().any(|entry| entry.job.status.is_terminal()) {
+                let rows: Vec<RecoveryPublicationRow> =
+                    sqlx::query_as(concat!(
+                        admission_claims!(),
+                        " SELECT f.job_id, f.path, f.inventory_source, f.inventory_target, j.kind, f.payload
+                          FROM interrupted_publications p JOIN file_intents f ON f.job_id = p.job_id
+                          JOIN jobs j ON j.id = f.job_id
+                          WHERE f.inventory_source IS NOT NULL OR f.inventory_target IS NOT NULL
+                          UNION ALL
+                          SELECT d.job_id, d.winner, NULL, NULL, 'archive_disposition', d.payload
+                          FROM interrupted_publications p JOIN archive_disposition_work d
+                            ON d.job_id = p.job_id WHERE d.recovering"
+                    ))
+                    .fetch_all(&mut *tx)
+                    .await?;
+                let mut recovery = HashMap::<String, Scope>::new();
+                for (job, path, source, target, kind, payload) in rows {
+                    let scope = recovery.entry(job).or_insert_with(Scope::cleanup_targets);
+                    for path in [Some(path), source, target].into_iter().flatten() {
+                        scope.add_cleanup_path(&path, false);
+                    }
+                    crate::application::cleanup::add_publication_recovery_scope(
+                        scope, &kind, &payload,
+                    );
+                }
+                for entry in &mut queue {
+                    if entry.deletion.is_none()
+                        && entry.cleanup_operation.is_none()
+                        && entry.cleanup_scope.is_none()
+                        && let Some(mut scope) = recovery.remove(&entry.job.id)
+                    {
+                        scope.compact();
+                        entry.recovery_scope = Some(scope);
                     }
                 }
             }
@@ -653,7 +717,9 @@ impl Store {
                 .iter()
                 .filter(|entry| {
                     load_cleanup_scopes
-                        && (entry.cleanup_operation.is_some() || cleanup_writes(&entry.job))
+                        && (entry.cleanup_operation.is_some()
+                            || entry.recovery_scope.is_some()
+                            || cleanup_writes(&entry.job))
                 })
                 .map(|entry| entry.root_key.as_str())
                 .collect();
@@ -690,7 +756,11 @@ impl Store {
                 if matches!(entry.job.kind, JobKind::Workflow | JobKind::LibraryDelete) {
                     continue;
                 }
-                if let Some(scope) = &mut entry.cleanup_scope {
+                if let Some(scope) = entry
+                    .recovery_scope
+                    .as_mut()
+                    .or(entry.cleanup_scope.as_mut())
+                {
                     scope.compact();
                     if let Some(links) = cleanup_aliases.get(&entry.root_key) {
                         scope.add_cleanup_aliases(links);
@@ -728,7 +798,7 @@ impl Store {
             }
             let mut runs = Vec::<AdmissionEntry>::with_capacity(queue.len() - step_order.len());
             for (index, entry) in queue.into_iter().enumerate() {
-                if let Some((run_id, ordinal, total)) = step_order.remove(&index) {
+                if let Some((run_id, ordinal, total, needs_review)) = step_order.remove(&index) {
                     let scope = entry.scope();
                     let parent = runs
                         .last_mut()
@@ -739,6 +809,7 @@ impl Store {
                         id: entry.job.id,
                         kind: entry.job.kind,
                         status: entry.job.status,
+                        needs_review,
                         ordinal,
                         total,
                         processed,

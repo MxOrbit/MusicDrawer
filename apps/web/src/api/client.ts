@@ -205,6 +205,12 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       if (!result.response.ok) throw apiErrorFrom(result.response.status, result.error);
     },
 
+    async inspectCleanupOperation(id: string, operation: string, signal?: AbortSignal) {
+      return unwrap(await client.GET('/api/jobs/{id}/cleanup/operations/{operation}/review', {
+        params: { path: { id, operation } }, signal, cache: 'no-store',
+      }));
+    },
+
     async reviewCleanupOperation(id: string, operation: string): Promise<void> {
       const result = await client.POST('/api/jobs/{id}/cleanup/operations/{operation}/review', { params: { path: { id, operation } } });
       if (!result.response.ok) throw apiErrorFrom(result.response.status, result.error);

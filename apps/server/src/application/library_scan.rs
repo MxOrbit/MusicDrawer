@@ -11,7 +11,7 @@ use tokio::{sync::mpsc, task::spawn_blocking};
 use super::{
     Application,
     diagnostics::error_message,
-    queue::{check_cancelled, interruptible, is_retryable_file_read},
+    queue::{RecoveryConflict, check_cancelled, interruptible, is_retryable_file_read},
     root_key,
     telemetry::{Stage, Track},
 };
@@ -86,6 +86,7 @@ struct Scan<'a> {
     root: Arc<ScanRoot>,
     exclusions: Vec<String>,
     ignores: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    recovery: Arc<Vec<(RecoveryConflict, crate::domain::admission::Scope)>>,
 }
 
 #[derive(Default)]
@@ -419,6 +420,11 @@ impl Application {
         .await??
         .with_context(|| format!("initialize scan for directory {:?}", job.directory))?;
 
+        let recovery = Arc::new(self.recovery_scopes(&job.id).await?);
+        self.report_protected_paths(&job.id, &job.directory, &recovery)
+            .await?;
+        let protected = recovery.clone();
+        let ignores = job.automation_ignore();
         let scan = Scan {
             app: self,
             job,
@@ -429,7 +435,10 @@ impl Application {
                 .as_ref()
                 .map(|origin| origin.excluded_directories.clone())
                 .unwrap_or_default(),
-            ignores: Arc::new(job.automation_ignore()),
+            ignores: Arc::new(move |path| {
+                ignores(path) || protected.iter().any(|(_, scope)| scope.covers(path))
+            }),
+            recovery,
         };
         let event = job.event_roots();
         let candidates = candidates.or(match &event {
@@ -522,13 +531,16 @@ impl Scan<'_> {
         let walk_candidates = candidates.map(<[String]>::to_vec);
         let ignores = self.ignores.clone();
         let ignore_directory = self.job.automation_directory_ignore();
+        let recovery = self.recovery.clone();
         let root = self.root.clone();
         let walker = spawn_blocking(move || {
             root.walk(
                 &directory,
                 walk_candidates.as_deref(),
                 |path| ignores(path),
-                ignore_directory,
+                |path| {
+                    ignore_directory(path) || recovery.iter().any(|(_, scope)| scope.covers(path))
+                },
                 |event| tx.blocking_send(event).is_ok(),
                 || !tx.is_closed(),
             );
@@ -636,6 +648,14 @@ impl Scan<'_> {
         restored: bool,
     ) -> Result<()> {
         let track = self.app.telemetry.track(&self.job.id, &path);
+        if self.recovery.iter().any(|(_, scope)| scope.covers(&path)) {
+            self.app
+                .clear_file_retry(self.job, READ_STAGE, &path)
+                .await?;
+            track.finish().await?;
+            schedule.processed();
+            return Ok(());
+        }
         if restored
             && let Some(failure) = self
                 .app

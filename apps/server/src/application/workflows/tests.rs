@@ -531,7 +531,7 @@ async fn archive_with_pending_receipt(f: &Fixture) -> Result<Job> {
 }
 
 #[test]
-fn unreadable_published_receipt_after_restart_keeps_the_step_interrupted_and_its_scope_reserved()
+fn unreadable_published_receipt_keeps_the_step_interrupted_without_blocking_the_next_run()
 -> Result<()> {
     let temp = std::sync::Arc::new(tempfile::tempdir()?);
     let runtime = || {
@@ -587,7 +587,8 @@ fn unreadable_published_receipt_after_restart_keeps_the_step_interrupted_and_its
         let reader = f
             .submit(json!({"kind":"scan","directory":"Destination"}))
             .await?;
-        f.wait_blockers(&reader, &[&run]).await?;
+        let reader = f.finished(&reader, JobStatus::Failed).await?;
+        assert_eq!(reader.run_status.reminders.needs_review, 1);
         let pending: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM file_intents WHERE job_id = $1")
                 .bind(&archive)
