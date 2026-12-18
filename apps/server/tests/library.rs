@@ -1103,22 +1103,48 @@ async fn a_durable_unreconciled_move_fences_source_and_destination() -> Result<(
             .await?;
         assert_eq!(quick, (StatusCode::CONFLICT, json!({"code": "file_busy"})));
     }
-    let scan = library.scan("").await?;
+    let scan = library.scan_with_status("", "failed").await?;
     assert_eq!(library.records("").await?, active);
     assert_eq!(library.stats(&scan).await?["stages"]["file_wait_ms"], 0);
-    let busy = library.items(&scan, "reason=file_busy").await?;
-    assert_eq!(busy.len(), 2);
+    let (_, snapshot) = library.get(&format!("/api/jobs/{scan}")).await?;
+    assert_eq!(snapshot["reminders"]["needs_review"], 2);
+    let protected = library.items(&scan, "reason=recovery_unavailable").await?;
+    assert_eq!(protected.len(), 2);
+    let paths: HashSet<_> = protected
+        .iter()
+        .map(|item| item.result.path.as_str())
+        .collect();
+    assert_eq!(paths, HashSet::from(["source.wav", "target.wav"]));
     assert!(
-        busy.iter()
-            .all(|item| item.result.status == ItemStatus::Skipped && item.file_id.is_none())
+        protected
+            .iter()
+            .all(|item| item.result.status == ItemStatus::Failed
+                && item.result.reason.as_deref() == Some("recovery_unavailable")
+                && item.file_id.is_none())
+    );
+
+    library.wav("independent.wav", Some("Independent"))?;
+    let partial = library.scan_with_status("", "partially_failed").await?;
+    let discovered = library.items(&partial, "observation=discovered").await?;
+    assert_eq!(discovered.len(), 1);
+    assert_eq!(discovered[0].result.path, "independent.wav");
+    assert_eq!(
+        library
+            .items(&partial, "reason=recovery_unavailable")
+            .await?
+            .len(),
+        2
     );
 
     library.store.clear_intent(&job.id, "source.wav").await?;
     let scan = library.scan("").await?;
     let after = library.records("").await?;
-    assert_eq!(after.len(), 1);
-    assert_eq!(after[0].id, active[0].id);
-    assert_eq!(after[0].path, "target.wav");
+    assert_eq!(after.len(), 2);
+    let moved = after
+        .iter()
+        .find(|file| file.id == active[0].id)
+        .context("missing original inventory ID after move reconciliation")?;
+    assert_eq!(moved.path, "target.wav");
     assert_eq!(library.items(&scan, "observation=moved").await?.len(), 1);
     Ok(())
 }
