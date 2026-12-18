@@ -12,7 +12,9 @@ use tokio::{sync::watch, task::JoinSet};
 
 use super::{
     Application,
-    execute::{CleanupEvidenceConflict, CleanupTargetWait, recovery_paths},
+    execute::{
+        CleanupEvidenceConflict, CleanupTargetWait, empty_directory_batch_candidate, recovery_paths,
+    },
     queue,
     scan::ScanProof,
 };
@@ -27,6 +29,7 @@ use crate::domain::{
 };
 
 const PENDING_TARGETS: usize = 24;
+const EMPTY_DIRECTORY_BATCH: usize = 16;
 
 #[derive(Clone)]
 struct TargetScope {
@@ -355,6 +358,7 @@ impl Application {
         let shutdown = queue::SHUTDOWN.try_with(Clone::clone).ok();
         let mut after = None;
         let mut exhausted = false;
+        let mut retry_individually_through = 0;
         let library_delete = job.kind == JobKind::LibraryDelete;
         let blocked_by_wait = |target: &TargetScope, earlier: &TargetScope| {
             if library_delete {
@@ -397,33 +401,92 @@ impl Application {
                     }
                     match self
                         .store
-                        .next_cleanup_target(operation, after, cancel_only)
+                        .next_cleanup_targets(
+                            operation,
+                            after,
+                            cancel_only,
+                            (buffer_limit - pending.len()) as i64,
+                        )
                         .await
                     {
-                        Ok(Some(target)) => {
-                            after = Some(target.ordinal);
-                            let scope = TargetScope::new(&target, &self.root);
-                            let wake = waits
-                                .get(&target.ordinal)
-                                .copied()
-                                .filter(|at| *at > SystemClock.now());
-                            if let Some(at) = wake {
-                                earliest = Some(earliest.map_or(at, |other| other.min(at)));
-                            }
-                            if wake.is_some()
-                                || waiting
-                                    .iter()
-                                    .any(|(_, other)| blocked_by_wait(&scope, other))
-                            {
-                                waiting.push((target.ordinal, scope));
-                            } else {
-                                pending.push_back((scope, target));
+                        Ok(targets) if targets.is_empty() => exhausted = true,
+                        Ok(targets) => {
+                            for target in targets {
+                                after = Some(target.ordinal);
+                                let scope = TargetScope::new(&target, &self.root);
+                                let wake = waits
+                                    .get(&target.ordinal)
+                                    .copied()
+                                    .filter(|at| *at > SystemClock.now());
+                                if let Some(at) = wake {
+                                    earliest = Some(earliest.map_or(at, |other| other.min(at)));
+                                }
+                                if wake.is_some()
+                                    || waiting
+                                        .iter()
+                                        .any(|(_, other)| blocked_by_wait(&scope, other))
+                                {
+                                    waiting.push((target.ordinal, scope));
+                                } else {
+                                    pending.push_back((scope, target));
+                                }
                             }
                         }
-                        Ok(None) => exhausted = true,
                         Err(error) => {
                             run_error = Some(error);
                             break;
+                        }
+                    }
+                }
+                if run_error.is_none()
+                    && !cancel_only
+                    && operation == job.id
+                    && trigger == CleanupTrigger::Automatic
+                    && job.directory.is_empty()
+                    && active.is_empty()
+                    && retained.is_empty()
+                {
+                    let now = SystemClock.now();
+                    let batch: Vec<_> = pending
+                        .iter()
+                        .take(EMPTY_DIRECTORY_BATCH)
+                        .take_while(|(_, target)| {
+                            target.ordinal > retry_individually_through
+                                && empty_directory_batch_candidate(
+                                    target,
+                                    now,
+                                    self.cleanup_grace_ms,
+                                )
+                        })
+                        .map(|(_, target)| target.clone())
+                        .collect();
+                    if batch.len() > 1 {
+                        let count = batch.len();
+                        let last = batch.last().expect("nonempty batch").ordinal;
+                        match self.execute_empty_directory_batch(job, batch).await {
+                            Ok(true) => {
+                                pending.drain(..count);
+                                self.telemetry.advance_progress(operation, count as i64);
+                                continue;
+                            }
+                            Ok(false) => {
+                                // Some targets can already have a saved stage.
+                                // Resume from that durable state in target order.
+                                retry_individually_through = last;
+                                for (scope, target) in pending.iter_mut().take(count) {
+                                    queue::check_cancelled()?;
+                                    let ordinal = target.ordinal;
+                                    let fresh = self
+                                        .store
+                                        .next_cleanup_target(operation, Some(ordinal - 1), false)
+                                        .await?
+                                        .filter(|item| item.ordinal == ordinal)
+                                        .context("automatic cleanup target no longer pending")?;
+                                    *scope = TargetScope::new(&fresh, &self.root);
+                                    *target = fresh;
+                                }
+                            }
+                            Err(error) => run_error = Some(error),
                         }
                     }
                 }

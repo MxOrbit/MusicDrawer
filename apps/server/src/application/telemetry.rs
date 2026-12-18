@@ -17,7 +17,7 @@ use crate::{
     domain::{
         diagnostics::SourceUsage,
         jobs::{JobPhase, StageProgress, StageState},
-        stats::{JobStatistics, PATH_SAMPLE_LIMIT, Provider, ProviderWaiting},
+        stats::{JobStatistics, PATH_SAMPLE_LIMIT, Provider, ProviderWaiting, StageTimings},
     },
     infrastructure::storage::Store,
 };
@@ -156,13 +156,15 @@ impl Drop for StageActivity<'_> {
     }
 }
 
-/// At most one pending counter set per job and service. A subscriber can
+/// At most one pending counter set per job. A subscriber can
 /// wait for events already observed without waiting for future requests.
 #[derive(Default)]
 struct PendingUsage {
     deltas: BTreeMap<Provider, SourceUsage>,
+    stages: StageTimings,
     submitted: u64,
     written: watch::Sender<u64>,
+    wake: Arc<Notify>,
 }
 
 // All paths are kept internally for exact counts. Only a bounded sample is
@@ -336,12 +338,10 @@ impl Telemetry {
     }
 
     pub(super) async fn flush_usage(&self, job_id: &str) {
-        let outstanding = self
-            .usage
-            .lock()
-            .unwrap()
-            .get(job_id)
-            .map(|job| (job.written.subscribe(), job.submitted));
+        let outstanding = self.usage.lock().unwrap().get(job_id).map(|job| {
+            job.wake.notify_one();
+            (job.written.subscribe(), job.submitted)
+        });
         if let Some((mut written, submitted)) = outstanding {
             let _ = written.wait_for(|count| *count >= submitted).await;
         }
@@ -360,13 +360,42 @@ impl Telemetry {
         }
     }
 
-    async fn write_usage(&self, id: String) {
+    fn enqueue_usage(&self, id: &str, eager: bool, update: impl FnOnce(&mut PendingUsage)) {
+        let mut jobs = self.usage.lock().unwrap();
+        let job = jobs.entry(id.to_owned()).or_default();
+        update(job);
+        job.submitted += 1;
+        if eager {
+            job.wake.notify_one();
+        }
+        if job.submitted == 1 {
+            let telemetry = self.clone();
+            let id = id.to_owned();
+            let wake = job.wake.clone();
+            tokio::spawn(async move { telemetry.write_usage(id, wake).await });
+        }
+    }
+
+    async fn write_usage(&self, id: String, wake: Arc<Notify>) {
         loop {
-            let (deltas, submitted) = {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+                _ = wake.notified() => {}
+            }
+            let (deltas, stages, submitted) = {
                 let mut jobs = self.usage.lock().unwrap();
                 let job = jobs.get_mut(&id).unwrap();
-                (std::mem::take(&mut job.deltas), job.submitted)
+                (
+                    std::mem::take(&mut job.deltas),
+                    std::mem::take(&mut job.stages),
+                    job.submitted,
+                )
             };
+            if stages != StageTimings::default()
+                && let Err(error) = self.store.record_stage_timings(&id, &stages).await
+            {
+                tracing::warn!(job = %id, %error, "could not record job stage timings");
+            }
             for (provider, delta) in deltas {
                 if let Err(error) = self.store.record_source_usage(&id, provider, delta).await {
                     tracing::warn!(job = %id, %error, ?provider, "could not record source usage");
@@ -376,7 +405,7 @@ impl Telemetry {
             let mut jobs = self.usage.lock().unwrap();
             let job = jobs.get(&id).unwrap();
             job.written.send_replace(submitted);
-            if job.deltas.is_empty() {
+            if job.submitted == submitted {
                 jobs.remove(&id);
                 return;
             }
@@ -654,13 +683,14 @@ impl Track {
         let started = Instant::now();
         let output = future.await;
         let elapsed = millis(started.elapsed());
-        if let Err(error) = self
-            .telemetry
-            .store
-            .record_stage(&self.job_id, stage, elapsed)
-            .await
-        {
-            tracing::warn!(job = %self.job_id, %error, ?stage, "could not record job stage");
+        if elapsed > 0 {
+            self.telemetry.enqueue_usage(&self.job_id, false, |job| {
+                let total = match stage {
+                    Stage::Read => &mut job.stages.read_ms,
+                    Stage::Write => &mut job.stages.write_ms,
+                };
+                *total += elapsed;
+            });
         }
         output
     }
@@ -723,19 +753,13 @@ pub(crate) fn tracked() -> bool {
 /// to its tracks. Never wait for SQL under a flight or provider lock.
 pub(crate) fn source_usage(provider: Provider, usage: SourceUsage) {
     let _ = TRACK.try_with(|track| {
-        let mut jobs = track.telemetry.usage.lock().unwrap();
-        let job = jobs.entry(track.job_id.clone()).or_default();
-        let delta = job.deltas.entry(provider).or_default();
-        delta.network_requests += usage.network_requests;
-        delta.cache_hits += usage.cache_hits;
-        delta.shared_requests += usage.shared_requests;
-        delta.associations += usage.associations;
-        job.submitted += 1;
-        if job.submitted == 1 {
-            let telemetry = track.telemetry.clone();
-            let id = track.job_id.clone();
-            tokio::spawn(async move { telemetry.write_usage(id).await });
-        }
+        track.telemetry.enqueue_usage(&track.job_id, true, |job| {
+            let delta = job.deltas.entry(provider).or_default();
+            delta.network_requests += usage.network_requests;
+            delta.cache_hits += usage.cache_hits;
+            delta.shared_requests += usage.shared_requests;
+            delta.associations += usage.associations;
+        });
     });
 }
 
@@ -926,6 +950,27 @@ pub(crate) fn millis(duration: Duration) -> i64 {
 mod tests {
     use super::*;
     use tokio::time::timeout;
+
+    #[tokio::test]
+    async fn statistics_snapshot_flushes_all_buffered_stage_timings() -> Result<()> {
+        let store = Store::connect("sqlite::memory:").await?;
+        let job = crate::application::queued(crate::domain::jobs::JobKind::Scan, String::new())?;
+        store.create_scoped(&job, "metrics-root").await?;
+        let telemetry = Telemetry::new(store);
+        for _ in 0..64 {
+            telemetry.enqueue_usage(&job.id, false, |job| {
+                job.stages.read_ms += 2;
+                job.stages.write_ms += 3;
+            });
+        }
+        let stats = telemetry.snapshot(&job.id).await?.unwrap();
+        assert_eq!((stats.stages.read_ms, stats.stages.write_ms), (128, 192));
+        assert_eq!(
+            telemetry.snapshot(&job.id).await?.unwrap().stages,
+            stats.stages
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn archive_progress_reflects_overlapping_worker_phases() -> Result<()> {

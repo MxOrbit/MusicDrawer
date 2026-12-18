@@ -252,6 +252,7 @@ pub(crate) struct CleanupOperationItemPage {
     pub(crate) total: i64,
 }
 
+#[derive(Clone)]
 pub(crate) struct CleanupWork {
     pub(crate) ordinal: i64,
     pub(crate) target: CleanupTarget,

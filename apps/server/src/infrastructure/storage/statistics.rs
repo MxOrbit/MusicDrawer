@@ -208,17 +208,29 @@ impl Store {
     }
 
     pub(crate) async fn start_file_statistics(&self, id: &str, path: &str, at: i64) -> Result<()> {
+        self.start_file_statistics_batch(id, &[path], at).await
+    }
+
+    pub(crate) async fn start_file_statistics_batch(
+        &self,
+        id: &str,
+        paths: &[&str],
+        at: i64,
+    ) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
-            sqlx::query(
-                "INSERT INTO job_file_statistics (job_id, path, started_at) VALUES ($1, $2, $3)
-                 ON CONFLICT (job_id, path) DO NOTHING",
-            )
-            .bind(id)
-            .bind(path)
-            .bind(at)
-            .execute(&mut *tx)
-            .await?;
+            let mut query = sqlx::QueryBuilder::new(
+                "INSERT INTO job_file_statistics (job_id, path, started_at) ",
+            );
+            query
+                .push_values(paths, |mut row, &path| {
+                    row.push_bind(id).push_bind(path).push_bind(at);
+                })
+                .push(" ON CONFLICT (job_id, path) DO NOTHING");
+            query.build().execute(&mut *tx).await?;
             tx.commit().await?;
             Ok(())
         })
@@ -292,11 +304,7 @@ impl Store {
         })
     }
 
-    pub(crate) async fn record_stage(&self, id: &str, stage: Stage, elapsed: i64) -> Result<()> {
-        let (read, write) = match stage {
-            Stage::Read => (elapsed, 0),
-            Stage::Write => (0, elapsed),
-        };
+    pub(crate) async fn record_stage_timings(&self, id: &str, stages: &StageTimings) -> Result<()> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             sqlx::query(
@@ -306,8 +314,8 @@ impl Store {
                     write_ms = job_statistics.write_ms + excluded.write_ms",
             )
             .bind(id)
-            .bind(read)
-            .bind(write)
+            .bind(stages.read_ms)
+            .bind(stages.write_ms)
             .execute(&mut *tx)
             .await?;
             tx.commit().await?;

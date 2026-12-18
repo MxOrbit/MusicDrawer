@@ -2,6 +2,7 @@ mod flight;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{
+    collections::HashMap,
     fmt,
     sync::{Arc, Mutex, Once},
 };
@@ -26,6 +27,9 @@ use crate::{
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
 const MAX_SHORT_RETRY: Duration = Duration::from_secs(3);
+const OUTAGE_DELAY: Duration = Duration::from_secs(30);
+const OUTAGE_FAILURES: u8 = 3;
+const MAX_HEALTH_ENDPOINTS: usize = 64;
 const MAX_REDIRECTS: usize = 4;
 static INSTALL_TLS: Once = Once::new();
 static LOOPBACK_CLIENT: OnceCell<Client> = OnceCell::const_new();
@@ -119,6 +123,81 @@ struct GateState {
     next_request: Instant,
     legacy_admission: Instant,
     cooldown: Option<Deadline>,
+    health: HashMap<Endpoint, ProviderHealth>,
+}
+
+#[derive(Eq, Hash, PartialEq)]
+struct Endpoint {
+    origin: url::Origin,
+    operation: String,
+}
+
+impl Endpoint {
+    fn of(url: &Url) -> Self {
+        let mut parts = url
+            .path_segments()
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.is_empty());
+        let first = parts.next().unwrap_or("");
+        let mut operation = first.to_owned();
+        // Keep separate API routes apart without keying by query parameters
+        // or numeric and UUID resource identifiers.
+        for part in parts.take(3) {
+            if part.bytes().all(|byte| byte.is_ascii_digit()) && first != "ws"
+                || uuid::Uuid::parse_str(part).is_ok()
+            {
+                break;
+            }
+            operation.push('/');
+            operation.push_str(part);
+        }
+        Self {
+            origin: url.origin(),
+            operation,
+        }
+    }
+}
+
+struct WireAttempt {
+    endpoint: Endpoint,
+    started: Instant,
+}
+
+#[derive(Default)]
+struct ProviderHealth {
+    failures: u8,
+    unavailable: Option<Deadline>,
+    probe: Option<Instant>,
+}
+
+impl ProviderHealth {
+    fn observe(&mut self, started: Instant, failure: Option<Duration>) {
+        // A response to an older request cannot reopen the gate or count
+        // against the single probe admitted after an outage.
+        if self.unavailable.is_some() && self.probe != Some(started) {
+            return;
+        }
+        if let Some(delay) = failure {
+            self.failures = self.failures.saturating_add(1);
+            if self.failures >= OUTAGE_FAILURES {
+                self.unavailable = Some(Deadline::from_retry(
+                    Instant::now(),
+                    SystemTime::now(),
+                    delay.max(OUTAGE_DELAY),
+                ));
+                self.probe = None;
+            }
+        } else {
+            *self = Self::default();
+        }
+    }
+}
+
+enum Admission {
+    Ready(Instant),
+    RateLimited(Deadline),
+    Unavailable(Deadline),
 }
 
 impl Default for GateState {
@@ -127,6 +206,7 @@ impl Default for GateState {
             next_request: Instant::now(),
             legacy_admission: Instant::now(),
             cooldown: None,
+            health: HashMap::new(),
         }
     }
 }
@@ -134,17 +214,26 @@ impl Default for GateState {
 impl Gate {
     async fn admit(
         &self,
+        endpoint: &Endpoint,
         interval: Duration,
         admission: &mut HttpAdmission,
         file_retries: bool,
-    ) -> Result<Option<Deadline>> {
+    ) -> Result<Admission> {
         loop {
             let changed = self.changed.notified();
             let next = {
                 let mut state = self.state.lock().unwrap();
                 let now = Instant::now();
                 if let Some(deadline) = state.cooldown.filter(|deadline| deadline.is_live(now)) {
-                    return Ok(Some(deadline));
+                    return Ok(Admission::RateLimited(deadline));
+                }
+                if let Some(deadline) = state
+                    .health
+                    .get(endpoint)
+                    .and_then(|health| health.unavailable)
+                    .filter(|deadline| deadline.is_live(now))
+                {
+                    return Ok(Admission::Unavailable(deadline));
                 }
                 let next = if file_retries {
                     state.next_request
@@ -155,7 +244,18 @@ impl Gate {
                     // Pace admission from the request's start. The response can
                     // overlap independent requests admitted at later slots.
                     state.next_request = now + interval;
-                    return Ok(None);
+                    if let Some(health) = state.health.get_mut(endpoint)
+                        && health.unavailable.is_some()
+                    {
+                        health.probe = Some(now);
+                        // A dropped or timed out probe must eventually release the gate.
+                        health.unavailable = Some(Deadline::from_retry(
+                            now,
+                            SystemTime::now(),
+                            REQUEST_TIMEOUT,
+                        ));
+                    }
+                    return Ok(Admission::Ready(now));
                 }
                 next
             };
@@ -172,6 +272,20 @@ impl Gate {
                     }
                 })
                 .await;
+        }
+    }
+
+    fn observe(&self, attempt: WireAttempt, failure: Option<Duration>) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(health) = state.health.get_mut(&attempt.endpoint) {
+            health.observe(attempt.started, failure);
+            if health.failures == 0 {
+                state.health.remove(&attempt.endpoint);
+            }
+        } else if failure.is_some() && state.health.len() < MAX_HEALTH_ENDPOINTS {
+            let mut health = ProviderHealth::default();
+            health.observe(attempt.started, failure);
+            state.health.insert(attempt.endpoint, health);
         }
     }
 
@@ -426,28 +540,46 @@ impl Http {
             if driver.pending.is_none() {
                 let client = self.client(&driver.url, service).await?;
                 let mut waiting = RateWait::start(provider);
-                if let Some(deadline) = gate
-                    .admit(service.interval(), admission, file_retries)
+                let endpoint = Endpoint::of(&driver.url);
+                let started = match gate
+                    .admit(&endpoint, service.interval(), admission, file_retries)
                     .await?
                 {
-                    drop(driver);
-                    if cache::defer_cooldown() {
-                        waiting.show(deadline);
-                        return Err(ProviderCooldown {
-                            at: deadline.unix_ms,
-                            wait: waiting,
+                    Admission::Ready(started) => started,
+                    Admission::Unavailable(deadline) => {
+                        if cache::defer_unavailable() {
+                            waiting.show(deadline);
+                            return Err(ProviderCooldown {
+                                at: deadline.unix_ms,
+                                wait: waiting,
+                            }
+                            .into());
                         }
-                        .into());
+                        return Err(ProviderRequestError::Upstream(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                        ))
+                        .context("provider is backing off after repeated upstream failures");
                     }
-                    let outcome = admission
-                        .wait(gate.wait_for_cooldown(short, &mut waiting))
-                        .await;
-                    if let Some(record) = waiting.finish() {
-                        let _ = record.await;
+                    Admission::RateLimited(deadline) => {
+                        drop(driver);
+                        if cache::defer_cooldown() {
+                            waiting.show(deadline);
+                            return Err(ProviderCooldown {
+                                at: deadline.unix_ms,
+                                wait: waiting,
+                            }
+                            .into());
+                        }
+                        let outcome = admission
+                            .wait(gate.wait_for_cooldown(short, &mut waiting))
+                            .await;
+                        if let Some(record) = waiting.finish() {
+                            let _ = record.await;
+                        }
+                        outcome?;
+                        continue;
                     }
-                    outcome?;
-                    continue;
-                }
+                };
                 let mut request = match form {
                     Some(body) => client
                         .post(driver.url.clone())
@@ -458,7 +590,14 @@ impl Http {
                 if let Service::Discogs(authorization) = service {
                     request = request.header(header::AUTHORIZATION, authorization.clone());
                 }
-                driver.pending = Some(self.exchange(request, service, &driver, limit, waiting));
+                driver.pending = Some(self.exchange(
+                    request,
+                    service,
+                    &driver,
+                    limit,
+                    waiting,
+                    WireAttempt { endpoint, started },
+                ));
             }
             let result = driver.pending.as_mut().unwrap().await;
             driver.pending = None;
@@ -481,6 +620,7 @@ impl Http {
         driver: &Driver,
         limit: usize,
         waiting: RateWait,
+        wire: WireAttempt,
     ) -> BoxFuture<'static, Result<Exchange>> {
         let http = self.clone();
         let url = driver.url.clone();
@@ -492,7 +632,9 @@ impl Http {
         let interval = service.interval();
         let fixed = service.uses_fixed_endpoint();
         Box::pin(async move {
-            let attempt = http.send(request, provider, interval, waiting).await?;
+            let attempt = http
+                .send(request, provider, interval, waiting, wire)
+                .await?;
             let status = attempt.response.status();
             if status == StatusCode::TOO_MANY_REQUESTS
                 && let Some(delay) = attempt.retry
@@ -582,6 +724,7 @@ impl Http {
         provider: Provider,
         interval: Duration,
         waiting: RateWait,
+        wire: WireAttempt,
     ) -> Result<Attempt> {
         let gate = &self.gates[provider as usize];
         let wait_record = waiting.finish();
@@ -590,6 +733,16 @@ impl Http {
         let result = request.send().await;
         let now = Instant::now();
         let received = SystemTime::now();
+        let failure = match &result {
+            Ok(response) if response.status().is_server_error() => {
+                Some(retry_delay(response, received).unwrap_or_default())
+            }
+            Err(error) if error.is_connect() || error.is_timeout() || error.is_request() => {
+                Some(Duration::ZERO)
+            }
+            _ => None,
+        };
+        gate.observe(wire, failure);
         let mut retry = None;
         let mut cooldown_write = None;
         let mut ordinary_short_retry = false;

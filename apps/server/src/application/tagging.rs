@@ -30,7 +30,7 @@ use crate::{
         },
         discovery,
         filesystem::{self, FileIdentity, activity::WriteEvidence},
-        providers::{ProviderRequestError, TagLookup},
+        providers::{ProviderCooldown, ProviderRequestError, TagLookup},
     },
 };
 use anyhow::{Context, Result};
@@ -584,7 +584,17 @@ impl Application {
                     }
                 }
                 Err(error) => {
-                    let (detail, reason) = lookup_failure(job, &path, source, None, &error);
+                    let (detail, reason) = if error.is::<ProviderCooldown>() {
+                        (
+                            LookupError {
+                                field: None,
+                                message: error_message(&error),
+                            },
+                            "provider_failed",
+                        )
+                    } else {
+                        lookup_failure(job, &path, source, None, &error)
+                    };
                     diagnostic.outcome = LookupOutcome::Failed;
                     diagnostic.reason = Some(reason.into());
                     diagnostic.errors.push(detail);
@@ -606,8 +616,14 @@ impl Application {
                     .map(|(_, reason, error)| (reason, error)),
             );
         let mut error_reason = None;
+        let mut provider_ready_at = None::<i64>;
         for (reason, error) in unresolved {
             error_reason.get_or_insert(reason);
+            if let Some(cooldown) = error.downcast_ref::<ProviderCooldown>() {
+                provider_ready_at =
+                    Some(provider_ready_at.map_or(cooldown.at, |at| at.min(cooldown.at)));
+                continue;
+            }
             if error.is::<ProviderRequestError>()
                 && self
                     .file_retry_available(job, "execute", &original, &error)
@@ -615,6 +631,14 @@ impl Application {
             {
                 return Err(error);
             }
+        }
+        if let Some(at) = provider_ready_at {
+            let delay = at.saturating_sub(super::telemetry::now_ms()).max(0) as u64;
+            return Err(Deferred::new(
+                "provider_unavailable",
+                std::time::Duration::from_millis(delay),
+            )
+            .into());
         }
         if !accepted {
             let (status, reason) = error_reason.map_or((ItemStatus::Skipped, reason), |reason| {

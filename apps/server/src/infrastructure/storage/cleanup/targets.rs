@@ -391,9 +391,22 @@ impl Store {
         after: Option<i64>,
         checkpoint_only: bool,
     ) -> Result<Option<CleanupWork>> {
+        Ok(self
+            .next_cleanup_targets(operation_id, after, checkpoint_only, 1)
+            .await?
+            .pop())
+    }
+
+    pub(crate) async fn next_cleanup_targets(
+        &self,
+        operation_id: &str,
+        after: Option<i64>,
+        checkpoint_only: bool,
+        limit: i64,
+    ) -> Result<Vec<CleanupWork>> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin_with(self.cleanup_read_begin()).await?;
-            let target: Option<WorkRow> = sqlx::query_as(
+            let targets: Vec<WorkRow> = sqlx::query_as(
                 "SELECT t.ordinal, t.job_id, t.candidate_id, t.member_id, t.checkpoint, c.payload,
                         c.stamp, m.payload, m.stamp
                  FROM cleanup_targets t JOIN cleanup_operations o ON o.id = t.operation_id
@@ -406,14 +419,16 @@ impl Store {
                    AND (t.checkpoint IS NOT NULL OR (NOT $3 AND NOT o.cancel_requested
                         AND (o.position IS NOT NULL OR j.cancel_requested = 0)
                         AND (j.kind <> 'library_delete' OR j.status = 'running')))
-                 ORDER BY t.ordinal LIMIT 1",
+                 ORDER BY t.ordinal LIMIT $4",
             )
             .bind(operation_id)
             .bind(after)
             .bind(checkpoint_only)
-            .fetch_optional(&mut *tx)
+            .bind(limit)
+            .fetch_all(&mut *tx)
             .await?;
-            let Some((
+            let mut work = Vec::with_capacity(targets.len());
+            for (
                 ordinal,
                 job_id,
                 candidate_id,
@@ -423,46 +438,46 @@ impl Store {
                 stamp,
                 member,
                 member_stamp,
-            )) = target
-            else {
-                return Ok(None);
-            };
-            let candidate: CleanupCandidate = serde_json::from_str(&candidate)?;
-            let entry = match member {
-                Some(payload) => decode_member(&payload, member_stamp)?,
-                None => CleanupMember {
-                    entry: candidate.entry.clone(),
-                    stamp,
-                },
-            };
-            let mut members = Vec::new();
-            if candidate.member_count != 0 {
-                let rows: Vec<(String, Option<String>)> = sqlx::query_as(
-                    "SELECT payload, stamp FROM cleanup_members
+            ) in targets
+            {
+                let candidate: CleanupCandidate = serde_json::from_str(&candidate)?;
+                let entry = match member {
+                    Some(payload) => decode_member(&payload, member_stamp)?,
+                    None => CleanupMember {
+                        entry: candidate.entry.clone(),
+                        stamp,
+                    },
+                };
+                let mut members = Vec::new();
+                if candidate.member_count != 0 {
+                    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+                        "SELECT payload, stamp FROM cleanup_members
                      WHERE job_id = $1 AND candidate_id = $2
                      ORDER BY LENGTH(path) - LENGTH(REPLACE(path, '/', '')) DESC, path, id",
-                )
-                .bind(&job_id)
-                .bind(&candidate_id)
-                .fetch_all(&mut *tx)
-                .await?;
-                members = rows
-                    .into_iter()
-                    .map(|(payload, stamp)| decode_member(&payload, stamp))
-                    .collect::<Result<_>>()?;
+                    )
+                    .bind(&job_id)
+                    .bind(&candidate_id)
+                    .fetch_all(&mut *tx)
+                    .await?;
+                    members = rows
+                        .into_iter()
+                        .map(|(payload, stamp)| decode_member(&payload, stamp))
+                        .collect::<Result<_>>()?;
+                }
+                work.push(CleanupWork {
+                    ordinal,
+                    target: CleanupTarget {
+                        candidate_id,
+                        member_id,
+                    },
+                    entry,
+                    candidate,
+                    members,
+                    checkpoint,
+                });
             }
             tx.commit().await?;
-            Ok(Some(CleanupWork {
-                ordinal,
-                target: CleanupTarget {
-                    candidate_id,
-                    member_id,
-                },
-                entry,
-                candidate,
-                members,
-                checkpoint,
-            }))
+            Ok(work)
         })
     }
 
@@ -606,14 +621,27 @@ impl Store {
         ordinal: i64,
         checkpoint: &str,
     ) -> Result<()> {
-        ensure!(!checkpoint.is_empty(), "empty cleanup checkpoint");
+        self.checkpoint_cleanup_targets(operation_id, &[(ordinal, checkpoint)])
+            .await
+    }
+
+    pub(crate) async fn checkpoint_cleanup_targets(
+        &self,
+        operation_id: &str,
+        checkpoints: &[(i64, &str)],
+    ) -> Result<()> {
+        if checkpoints.is_empty() {
+            return Ok(());
+        }
         begin_write!(&self.pool, pool, tx, {
             let parent = lock_parent!(tx, operation_id);
             ensure!(
                 parent.is_some(),
                 "cleanup operation {operation_id} does not exist"
             );
-            let saved = sqlx::query(
+            for &(ordinal, checkpoint) in checkpoints {
+                ensure!(!checkpoint.is_empty(), "empty cleanup checkpoint");
+                let saved = sqlx::query(
                 "UPDATE cleanup_targets SET checkpoint = $3 WHERE operation_id = $1 AND ordinal = $2
                    AND result IS NULL AND EXISTS (
                        SELECT 1 FROM cleanup_operations o JOIN jobs j ON j.id = o.job_id
@@ -627,10 +655,11 @@ impl Store {
             .bind(checkpoint)
             .execute(&mut *tx)
             .await?;
-            ensure!(
-                saved.rows_affected() == 1,
-                "cleanup target {operation_id}/{ordinal} cannot start a checkpoint"
-            );
+                ensure!(
+                    saved.rows_affected() == 1,
+                    "cleanup target {operation_id}/{ordinal} cannot start a checkpoint"
+                );
+            }
             tx.commit().await?;
             Ok(())
         })
@@ -644,21 +673,23 @@ impl Store {
         result: &CleanupResult,
         retain_checkpoint: bool,
     ) -> Result<()> {
-        ensure!(
-            result.operation_id == operation_id,
-            "cleanup result references a different operation"
-        );
-        ensure!(
-            result.freed_bytes.is_none_or(|bytes| bytes >= 0),
-            "negative freed cleanup bytes"
-        );
-        ensure!(
-            !retain_checkpoint
-                || result.outcome == CleanupOutcome::Failed
-                    && result.reason == Some(CleanupReason::Interrupted),
-            "only an unresolved cleanup failure may retain its checkpoint"
-        );
-        let result_json = serde_json::to_string(result)?;
+        self.record_cleanup_results(
+            job_id,
+            operation_id,
+            &[(ordinal, result, retain_checkpoint)],
+        )
+        .await
+    }
+
+    pub(crate) async fn record_cleanup_results(
+        &self,
+        job_id: &str,
+        operation_id: &str,
+        results: &[(i64, &CleanupResult, bool)],
+    ) -> Result<()> {
+        if results.is_empty() {
+            return Ok(());
+        }
         begin_write!(&self.pool, pool, tx, {
             let parent: Option<(String, String, String)> =
                 lock_parent!(tx, operation_id, "id, kind, status");
@@ -671,154 +702,175 @@ impl Store {
             } else {
                 CleanupTrigger::Manual
             };
-            ensure!(
-                result.trigger == trigger,
-                "cleanup result references a different trigger"
-            );
-            let target: Option<(String, Option<String>, String)> = sqlx::query_as(
-                "UPDATE cleanup_targets SET result = $4, checkpoint = CASE WHEN $5 THEN checkpoint ELSE NULL END
-                 WHERE job_id = $1 AND operation_id = $2 AND ordinal = $3 AND result IS NULL
-                   AND $6
-                   AND EXISTS (SELECT 1 FROM cleanup_operations WHERE id = $2 AND status = 'running')
-                 RETURNING candidate_id, member_id, path",
-            )
-            .bind(job_id)
-            .bind(operation_id)
-            .bind(ordinal)
-            .bind(&result_json)
-            .bind(retain_checkpoint)
-            .bind(!library_delete || status == "running")
-            .fetch_optional(&mut *tx)
-            .await?;
-            let Some((candidate, member, path)) = target else {
-                let recorded: bool = sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM cleanup_targets WHERE operation_id = $1 AND ordinal = $2
-                                    AND result IS NOT NULL)",
+            let mut applied_results = false;
+            for &(ordinal, result, retain_checkpoint) in results {
+                ensure!(
+                    result.operation_id == operation_id,
+                    "cleanup result references a different operation"
+                );
+                ensure!(
+                    result.freed_bytes.is_none_or(|bytes| bytes >= 0),
+                    "negative freed cleanup bytes"
+                );
+                ensure!(
+                    !retain_checkpoint
+                        || result.outcome == CleanupOutcome::Failed
+                            && result.reason == Some(CleanupReason::Interrupted),
+                    "only an unresolved cleanup failure may retain its checkpoint"
+                );
+                let result_json = serde_json::to_string(result)?;
+                ensure!(
+                    result.trigger == trigger,
+                    "cleanup result references a different trigger"
+                );
+                let target: Option<(String, Option<String>, String)> = sqlx::query_as(
+                    "UPDATE cleanup_targets SET result = $4, checkpoint = CASE WHEN $5 THEN checkpoint ELSE NULL END
+                     WHERE job_id = $1 AND operation_id = $2 AND ordinal = $3 AND result IS NULL
+                       AND $6
+                       AND EXISTS (SELECT 1 FROM cleanup_operations WHERE id = $2 AND status = 'running')
+                     RETURNING candidate_id, member_id, path",
                 )
+                .bind(job_id)
                 .bind(operation_id)
                 .bind(ordinal)
-                .fetch_one(&mut *tx)
+                .bind(&result_json)
+                .bind(retain_checkpoint)
+                .bind(!library_delete || status == "running")
+                .fetch_optional(&mut *tx)
                 .await?;
-                ensure!(
-                    recorded,
-                    "cleanup target {operation_id}/{ordinal} is not running"
-                );
-                return Ok(());
-            };
+                let Some((candidate, member, path)) = target else {
+                    let recorded: bool = sqlx::query_scalar(
+                        "SELECT EXISTS (SELECT 1 FROM cleanup_targets WHERE operation_id = $1 AND ordinal = $2
+                                        AND result IS NOT NULL)",
+                    )
+                    .bind(operation_id)
+                    .bind(ordinal)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                    ensure!(
+                        recorded,
+                        "cleanup target {operation_id}/{ordinal} is not running"
+                    );
+                    continue;
+                };
+                applied_results = true;
 
-            sqlx::query(
-                "DELETE FROM task_file_work WHERE job_id = $1 AND stage = $2 AND path = $3",
-            )
-            .bind(job_id)
-            .bind(Self::cleanup_target_stage(operation_id))
-            .bind(ordinal.to_string())
-            .execute(&mut *tx)
-            .await?;
-
-            let cleaned = result.outcome == CleanupOutcome::Cleaned;
-            let status = match result.outcome {
-                CleanupOutcome::Cleaned if result.trigger == CleanupTrigger::Automatic => {
-                    CleanupStatus::CleanedAutomatically
-                }
-                CleanupOutcome::Cleaned => CleanupStatus::CleanedManually,
-                CleanupOutcome::Deferred => CleanupStatus::Pending,
-                CleanupOutcome::Invalidated => CleanupStatus::Invalidated,
-                CleanupOutcome::Failed => CleanupStatus::Failed,
-            };
-            let execution_status = status_name(&status);
-            let reason = result.reason.map(reason_name);
-            let directory = if let Some(member) = &member {
-                let payload: String = sqlx::query_scalar(
-                    "SELECT payload FROM cleanup_members WHERE job_id = $1 AND candidate_id = $2 AND id = $3",
-                )
-                .bind(job_id)
-                .bind(&candidate)
-                .bind(member)
-                .fetch_one(&mut *tx)
-                .await?;
-                let mut entry: CleanupEntry = serde_json::from_str(&payload)?;
-                update_entry(&mut entry, result);
                 sqlx::query(
-                    "UPDATE cleanup_members SET payload = $4, execution_status = $5, execution_reason = $6
-                     WHERE job_id = $1 AND candidate_id = $2 AND id = $3",
+                    "DELETE FROM task_file_work WHERE job_id = $1 AND stage = $2 AND path = $3",
                 )
                 .bind(job_id)
-                .bind(&candidate)
-                .bind(member)
-                .bind(serde_json::to_string(&entry)?)
-                .bind(execution_status)
-                .bind(reason)
+                .bind(Self::cleanup_target_stage(operation_id))
+                .bind(ordinal.to_string())
                 .execute(&mut *tx)
                 .await?;
-                entry.kind == CleanupEntryKind::Directory
-            } else {
-                let payload: String = sqlx::query_scalar(
-                    "SELECT payload FROM cleanup_candidates WHERE job_id = $1 AND id = $2",
-                )
-                .bind(job_id)
-                .bind(&candidate)
-                .fetch_one(&mut *tx)
-                .await?;
-                let mut entry: CleanupCandidate = serde_json::from_str(&payload)?;
-                let applied = result.outcome != CleanupOutcome::Deferred;
-                if applied {
-                    entry.status = status;
+
+                let cleaned = result.outcome == CleanupOutcome::Cleaned;
+                let status = match result.outcome {
+                    CleanupOutcome::Cleaned if result.trigger == CleanupTrigger::Automatic => {
+                        CleanupStatus::CleanedAutomatically
+                    }
+                    CleanupOutcome::Cleaned => CleanupStatus::CleanedManually,
+                    CleanupOutcome::Deferred => CleanupStatus::Pending,
+                    CleanupOutcome::Invalidated => CleanupStatus::Invalidated,
+                    CleanupOutcome::Failed => CleanupStatus::Failed,
+                };
+                let execution_status = status_name(&status);
+                let reason = result.reason.map(reason_name);
+                let directory = if let Some(member) = &member {
+                    let payload: String = sqlx::query_scalar(
+                        "SELECT payload FROM cleanup_members WHERE job_id = $1 AND candidate_id = $2 AND id = $3",
+                    )
+                    .bind(job_id)
+                    .bind(&candidate)
+                    .bind(member)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                    let mut entry: CleanupEntry = serde_json::from_str(&payload)?;
+                    update_entry(&mut entry, result);
+                    sqlx::query(
+                        "UPDATE cleanup_members SET payload = $4, execution_status = $5, execution_reason = $6
+                         WHERE job_id = $1 AND candidate_id = $2 AND id = $3",
+                    )
+                    .bind(job_id)
+                    .bind(&candidate)
+                    .bind(member)
+                    .bind(serde_json::to_string(&entry)?)
+                    .bind(execution_status)
+                    .bind(reason)
+                    .execute(&mut *tx)
+                    .await?;
+                    entry.kind == CleanupEntryKind::Directory
+                } else {
+                    let payload: String = sqlx::query_scalar(
+                        "SELECT payload FROM cleanup_candidates WHERE job_id = $1 AND id = $2",
+                    )
+                    .bind(job_id)
+                    .bind(&candidate)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                    let mut entry: CleanupCandidate = serde_json::from_str(&payload)?;
+                    let applied = result.outcome != CleanupOutcome::Deferred;
+                    if applied {
+                        entry.status = status;
+                    }
+                    update_entry(&mut entry.entry, result);
+                    sqlx::query(
+                        "UPDATE cleanup_candidates SET payload = $3, execution_status = $4,
+                            execution_reason = $5, selectable = $6
+                         WHERE job_id = $1 AND id = $2",
+                    )
+                    .bind(job_id)
+                    .bind(&candidate)
+                    .bind(serde_json::to_string(&entry)?)
+                    .bind(applied.then_some(execution_status))
+                    .bind(reason)
+                    .bind(entry.entry.selectable)
+                    .execute(&mut *tx)
+                    .await?;
+                    entry.entry.kind == CleanupEntryKind::Directory
+                };
+                // T07 directory targets report their recursive effects through the
+                // parent. Library deletion records each confirmed member separately.
+                if cleaned && directory && !library_delete {
+                    let mut covered = result.clone();
+                    covered.freed_bytes = None;
+                    let covered = serde_json::to_string(&covered)?;
+                    overlay_members!(
+                        tx,
+                        job_id,
+                        &candidate,
+                        &path,
+                        &covered,
+                        execution_status,
+                        reason,
+                        &self.pool
+                    );
                 }
-                update_entry(&mut entry.entry, result);
+
                 sqlx::query(
-                    "UPDATE cleanup_candidates SET payload = $3, execution_status = $4,
-                        execution_reason = $5, selectable = $6
-                     WHERE job_id = $1 AND id = $2",
+                    "UPDATE cleanup_operations SET processed = processed + 1, cleaned = cleaned + $2, failed = failed + $3,
+                        invalidated = invalidated + $4, deferred = deferred + $5, freed_bytes = freed_bytes + $6,
+                        unknown_freed_bytes = unknown_freed_bytes + $7, error = COALESCE(error, $8)
+                     WHERE id = $1",
                 )
-                .bind(job_id)
-                .bind(&candidate)
-                .bind(serde_json::to_string(&entry)?)
-                .bind(applied.then_some(execution_status))
-                .bind(reason)
-                .bind(entry.entry.selectable)
+                .bind(operation_id)
+                .bind(i64::from(cleaned))
+                .bind(i64::from(result.outcome == CleanupOutcome::Failed))
+                .bind(i64::from(result.outcome == CleanupOutcome::Invalidated))
+                .bind(i64::from(result.outcome == CleanupOutcome::Deferred))
+                .bind(result.freed_bytes.unwrap_or(0))
+                .bind(i64::from(cleaned && result.freed_bytes.is_none()))
+                .bind(retain_checkpoint.then(|| result.detail.as_deref().filter(|detail| !detail.is_empty())
+                                                    .unwrap_or("unresolved cleanup checkpoint")))
                 .execute(&mut *tx)
                 .await?;
-                entry.entry.kind == CleanupEntryKind::Directory
-            };
-            // T07 directory targets report their recursive effects through the
-            // parent. Library deletion records each confirmed member separately.
-            if cleaned && directory && !library_delete {
-                let mut covered = result.clone();
-                covered.freed_bytes = None;
-                let covered = serde_json::to_string(&covered)?;
-                overlay_members!(
-                    tx,
-                    job_id,
-                    &candidate,
-                    &path,
-                    &covered,
-                    execution_status,
-                    reason,
-                    &self.pool
-                );
             }
-
-            sqlx::query(
-                "UPDATE cleanup_operations SET processed = processed + 1, cleaned = cleaned + $2, failed = failed + $3,
-                    invalidated = invalidated + $4, deferred = deferred + $5, freed_bytes = freed_bytes + $6,
-                    unknown_freed_bytes = unknown_freed_bytes + $7, error = COALESCE(error, $8)
-                 WHERE id = $1",
-            )
-            .bind(operation_id)
-            .bind(i64::from(cleaned))
-            .bind(i64::from(result.outcome == CleanupOutcome::Failed))
-            .bind(i64::from(result.outcome == CleanupOutcome::Invalidated))
-            .bind(i64::from(result.outcome == CleanupOutcome::Deferred))
-            .bind(result.freed_bytes.unwrap_or(0))
-            .bind(i64::from(cleaned && result.freed_bytes.is_none()))
-            .bind(retain_checkpoint.then(|| result.detail.as_deref().filter(|detail| !detail.is_empty())
-                                                .unwrap_or("unresolved cleanup checkpoint")))
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query("UPDATE jobs SET revision = revision + 1 WHERE id = $1")
-                .bind(job_id)
-                .execute(&mut *tx)
-                .await?;
+            if applied_results {
+                sqlx::query("UPDATE jobs SET revision = revision + 1 WHERE id = $1")
+                    .bind(job_id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
             tx.commit().await?;
             Ok(())
         })

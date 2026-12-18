@@ -198,6 +198,80 @@ impl Store {
         })
     }
 
+    pub(crate) async fn has_cleanup_links_below(
+        &self,
+        root_key: &str,
+        directories: &[&str],
+    ) -> Result<bool> {
+        if directories.is_empty() {
+            return Ok(false);
+        }
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let mut query = sqlx::QueryBuilder::new(
+                "SELECT EXISTS (SELECT 1 FROM managed_links WHERE root_key = ",
+            );
+            query.push_bind(root_key).push(" AND (");
+            let mut ranges = query.separated(" OR ");
+            for directory in directories {
+                // '/' and '0' are adjacent in byte order. This excludes
+                // similarly named siblings and treats '%' and '_' literally.
+                let path = match &self.pool {
+                    Pool::Postgres(_) => "link_path COLLATE \"C\"",
+                    Pool::Sqlite(_) => "link_path COLLATE BINARY",
+                };
+                ranges
+                    .push("(")
+                    .push_unseparated(path)
+                    .push_unseparated(" = ")
+                    .push_bind_unseparated(*directory)
+                    .push_unseparated(" OR (")
+                    .push_unseparated(path)
+                    .push_unseparated(" >= ")
+                    .push_bind_unseparated(format!("{directory}/"))
+                    .push_unseparated(" AND ")
+                    .push_unseparated(path)
+                    .push_unseparated(" < ")
+                    .push_bind_unseparated(format!("{directory}0"))
+                    .push_unseparated("))");
+            }
+            query.push("))");
+            let found = query.build_query_scalar().fetch_one(&mut *tx).await?;
+            tx.commit().await?;
+            Ok(found)
+        })
+    }
+
+    pub(crate) async fn has_cleanup_link_operands(
+        &self,
+        root_key: &str,
+        paths: &[&str],
+    ) -> Result<bool> {
+        if paths.is_empty() {
+            return Ok(false);
+        }
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let mut query = sqlx::QueryBuilder::new(
+                "SELECT EXISTS (SELECT 1 FROM managed_links WHERE root_key = ",
+            );
+            query.push_bind(root_key).push(" AND (link_path IN (");
+            let mut links = query.separated(", ");
+            for &path in paths {
+                links.push_bind(path);
+            }
+            query.push(") OR target_path IN (");
+            let mut targets = query.separated(", ");
+            for &path in paths {
+                targets.push_bind(path);
+            }
+            query.push(")))");
+            let found = query.build_query_scalar().fetch_one(&mut *tx).await?;
+            tx.commit().await?;
+            Ok(found)
+        })
+    }
+
     /// A companion can have moved before its audio or album journal commits.
     /// An observation in that interval cannot retire the old alias receipt.
     pub(crate) async fn companion_link_pending(

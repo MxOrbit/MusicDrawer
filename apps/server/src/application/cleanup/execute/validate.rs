@@ -312,6 +312,17 @@ impl Plan {
         &self.members[path]
     }
 
+    pub(super) fn plain_root_empty_directory(&self) -> bool {
+        self.trigger == CleanupTrigger::Automatic
+            && self.scope.directory.is_empty()
+            && self.categories == [EmptyDirectory]
+            && self.dependencies.is_empty()
+            && !self.artifact
+            && self.members.len() == 1
+            && matches!(self.paths.as_slice(), [path] if !path.contains('/') && self.group.as_ref() == Some(path)
+                && !is_private_staging_path(path))
+    }
+
     pub fn invalid_direct(&self) -> bool {
         !self.library_delete && self.group.is_none() && self.categories.contains(&InvalidSymlink)
     }

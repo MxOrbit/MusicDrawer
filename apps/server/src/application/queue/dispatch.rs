@@ -477,6 +477,7 @@ impl Application {
         };
         let report = engine.execute(claim, &executor).await;
         let id = report.claim().id();
+        self.telemetry.flush_usage(&id.step).await;
         if report.is_suspended() && !self.shutdown.requested() {
             self.clear_task_runtime(&id.step);
             return;
@@ -487,7 +488,6 @@ impl Application {
             tracing::warn!(job = %id.step, %error, "could not save stage progress");
         }
         if report.is_suspended() {
-            self.telemetry.flush_usage(&id.step).await;
             self.clear_task_runtime(&id.step);
             return;
         }

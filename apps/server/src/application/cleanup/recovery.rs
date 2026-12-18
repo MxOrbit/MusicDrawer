@@ -105,10 +105,33 @@ impl RecoveryEvidence {
         Self::load_except(app, scope, Some(operation)).await
     }
 
-    async fn load_except(app: &Application, scope: &str, operation: Option<&str>) -> Result<Self> {
+    pub(super) async fn for_root_empty_directories(
+        app: &Application,
+        directories: &[&str],
+        operation: &str,
+    ) -> Result<Self> {
         let key = app.inventory_root_key()?;
-        let mut evidence = Self::default();
-        let protection = &mut evidence.protected;
+        let protected = Self::load_protection(app, key, Some(operation)).await?;
+        if (!protected.files.is_empty() || !protected.trees.is_empty())
+            && app.store.has_cleanup_links_below(key, directories).await?
+        {
+            // A protected target can protect an alias, including through
+            // another link outside the selected directories.
+            return Self::load_except(app, "", Some(operation)).await;
+        }
+        Ok(Self {
+            protected,
+            ..Self::default()
+        })
+    }
+
+    async fn load_protection(
+        app: &Application,
+        key: &str,
+        operation: Option<&str>,
+    ) -> Result<ProtectedPaths> {
+        let mut protected = ProtectedPaths::default();
+        let protection = &mut protected;
         for (owner, path, payload) in app.store.cleanup_checkpoints(key, operation).await? {
             match super::execute::recovery_paths(&payload) {
                 Ok(paths) if !paths.is_empty() => {
@@ -186,7 +209,16 @@ impl RecoveryEvidence {
         for payload in work.deletions {
             pending::deletion(protection, &payload).context("Read pending duplicate deletion")?;
         }
+        Ok(protected)
+    }
 
+    async fn load_except(app: &Application, scope: &str, operation: Option<&str>) -> Result<Self> {
+        let key = app.inventory_root_key()?;
+        let mut evidence = Self {
+            protected: Self::load_protection(app, key, operation).await?,
+            ..Self::default()
+        };
+        let protection = &mut evidence.protected;
         let mut after = String::new();
         loop {
             let page = app

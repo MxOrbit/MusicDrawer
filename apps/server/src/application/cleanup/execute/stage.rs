@@ -1,4 +1,4 @@
-use std::{fs::File, path::Path};
+use std::{collections::BTreeMap, fs::File, os::fd::OwnedFd, path::Path};
 
 use anyhow::{Result, ensure};
 use rustix::{
@@ -24,6 +24,45 @@ use crate::{
 };
 
 pub(super) const SLOT: &str = "entry";
+
+#[derive(Default)]
+pub(super) struct DirectorySyncs(BTreeMap<DirectoryId, OwnedFd>);
+
+impl DirectorySyncs {
+    fn add(&mut self, directory: &PinnedDirectory) -> Result<()> {
+        let id = *directory
+            .ancestors
+            .last()
+            .expect("pinned directory identity");
+        if let std::collections::btree_map::Entry::Vacant(entry) = self.0.entry(id) {
+            entry.insert(rustix::io::fcntl_dupfd_cloexec(directory, 0)?);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn flush(self) -> Result<()> {
+        let mut writes = tokio::task::JoinSet::new();
+        for directory in self.0.into_values() {
+            writes.spawn_blocking(move || fs::fsync(directory));
+        }
+        let mut result = Ok(());
+        while let Some(write) = writes.join_next().await {
+            result = result.and(
+                write
+                    .map_err(anyhow::Error::from)
+                    .and_then(|sync| sync.map_err(anyhow::Error::from)),
+            );
+        }
+        result
+    }
+}
+
+fn sync_directory(dir: &PinnedDirectory, batch: Option<&mut DirectorySyncs>) -> Result<()> {
+    match batch {
+        Some(batch) => batch.add(dir),
+        None => Ok(fs::fsync(dir)?),
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct Effect {
@@ -89,6 +128,18 @@ impl Stage {
         stat: &Stat,
         edit: bool,
         expected_parents: &[DirectoryId],
+    ) -> Result<Self> {
+        Self::prepare_with_sync(root, path, kind, stat, edit, expected_parents, None)
+    }
+
+    pub(super) fn prepare_with_sync(
+        root: &Path,
+        path: &str,
+        kind: CleanupEntryKind,
+        stat: &Stat,
+        edit: bool,
+        expected_parents: &[DirectoryId],
+        mut batch: Option<&mut DirectorySyncs>,
     ) -> Result<Self> {
         let (parent, name) = open_parent(root, path)?;
         ensure!(
@@ -168,9 +219,11 @@ impl Stage {
             edited,
             moved: None,
         };
-        if let Err(error) = fs::fsync(&workspace_fd).and_then(|()| fs::fsync(&parent)) {
+        if let Err(error) = sync_directory(&workspace_fd, batch.as_deref_mut())
+            .and_then(|()| sync_directory(&parent, batch))
+        {
             stage.discard_edit(&parent, &workspace_fd)?;
-            return Err(error.into());
+            return Err(error);
         }
         Ok(stage)
     }
@@ -276,6 +329,17 @@ impl Stage {
         verify: impl Fn(&PinnedDirectory, &Stat) -> Result<()>,
         verify_moved: impl Fn(&PinnedDirectory, &PinnedDirectory, &Stat) -> Result<()>,
     ) -> Result<Step> {
+        self.step_with_sync(root, cancel_only, verify, verify_moved, None)
+    }
+
+    pub(super) fn step_with_sync(
+        &self,
+        root: &Path,
+        cancel_only: bool,
+        verify: impl Fn(&PinnedDirectory, &Stat) -> Result<()>,
+        verify_moved: impl Fn(&PinnedDirectory, &PinnedDirectory, &Stat) -> Result<()>,
+        mut batch: Option<&mut DirectorySyncs>,
+    ) -> Result<Step> {
         self.verify_workspace_name()?;
         let (parent, name) =
             open_parent(root, &self.path).map_err(|error| match error.downcast_ref::<Errno>() {
@@ -287,7 +351,11 @@ impl Stage {
         let visible = read_entry(&parent, name)?;
         let stage_name = self.workspace_name();
         let Some(workspace_stat) = read_entry(&parent, &stage_name)? else {
-            return self.after_slot_absent(&parent, name, &visible);
+            let result = self.after_slot_absent(&parent, name, &visible)?;
+            if matches!(result, Step::Finished(_)) {
+                sync_directory(&parent, batch)?;
+            }
+            return Ok(result);
         };
         ensure!(
             EntryIdentity::of(&workspace_stat) == self.workspace_id,
@@ -304,7 +372,10 @@ impl Stage {
         if let Some(moved) = &self.moved {
             if slot.is_none() {
                 let result = self.after_slot_absent(&parent, name, &visible)?;
-                retire(&parent, &stage_name, &self.workspace_id)?;
+                sync_directory(&workspace, batch.as_deref_mut())?;
+                if batch.is_none() {
+                    retire(&parent, &stage_name, &self.workspace_id)?;
+                }
                 return Ok(result);
             }
             let slot = slot.as_ref().expect("present");
@@ -352,13 +423,15 @@ impl Stage {
                 check_cancelled()?;
             }
             fs::unlinkat(&workspace, SLOT, flags)?;
-            fs::fsync(&workspace)?;
+            sync_directory(&workspace, batch.as_deref_mut())?;
             ensure!(
                 read_entry(&workspace, SLOT)?.is_none(),
                 conflict(&self.path)
             );
             self.verify_result(&parent, name, &read_entry(&parent, name)?)?;
-            retire(&parent, &stage_name, &self.workspace_id)?;
+            if batch.is_none() {
+                retire(&parent, &stage_name, &self.workspace_id)?;
+            }
             return Ok(Step::Finished(self.effect(moved)));
         }
 
@@ -456,8 +529,8 @@ impl Stage {
             Err(error) => return Err(error.into()),
             Ok(()) => {}
         }
-        fs::fsync(&workspace)?;
-        fs::fsync(&parent)?;
+        sync_directory(&workspace, batch.as_deref_mut())?;
+        sync_directory(&parent, batch)?;
         let displaced = read_entry(&workspace, SLOT)?.ok_or_else(|| conflict(&self.path))?;
         let installed = read_entry(&parent, name)?;
         if !self.original.matches_after_rename(&displaced) {
@@ -486,6 +559,20 @@ impl Stage {
         Ok(Step::Moved(Box::new(
             self.moved_to(&displaced, installed.as_ref()),
         )))
+    }
+
+    pub(super) fn retire_after_batch_unlink(
+        &self,
+        root: &Path,
+        batch: &mut DirectorySyncs,
+    ) -> Result<()> {
+        let (parent, _) = open_parent(root, &self.path)?;
+        ensure!(parent.ancestors == self.parents, conflict(&self.path));
+        lock_parent(&parent, &self.path)?;
+        if remove_workspace(&parent, &self.workspace_name(), &self.workspace_id)? {
+            batch.add(&parent)?;
+        }
+        Ok(())
     }
 
     fn verify_workspace_name(&self) -> Result<()> {
@@ -689,15 +776,26 @@ fn verify_slot(workspace: &PinnedDirectory, expected: &EntryVersion) -> Result<(
 }
 
 fn retire(parent: &PinnedDirectory, name: &str, expected: &EntryIdentity) -> Result<()> {
+    if remove_workspace(parent, name, expected)? {
+        fs::fsync(parent)?;
+    }
+    Ok(())
+}
+
+fn remove_workspace(
+    parent: &PinnedDirectory,
+    name: &str,
+    expected: &EntryIdentity,
+) -> Result<bool> {
     if let Some(stat) = read_entry(parent, name)? {
         ensure!(EntryIdentity::of(&stat) == *expected, conflict(name));
         match fs::unlinkat(parent, name, AtFlags::REMOVEDIR) {
             Err(Errno::NOTEMPTY | Errno::EXIST) => return Err(conflict(name)),
             other => other?,
         }
-        fs::fsync(parent)?;
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 fn workspace_contents(workspace: &PinnedDirectory, has_slot: bool) -> Result<()> {

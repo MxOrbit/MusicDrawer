@@ -280,13 +280,12 @@ impl DuplicateScan<'_> {
         directory_input: &mut Option<filesystem::FileObservation>,
         track: &Track,
     ) -> Result<CandidateAttempt> {
-        let (before, cached) = self.app.store.inventory_read(self.key, &path).await?;
-        let result = if self
+        let (before, cached, pending) = self
             .app
             .store
-            .inventory_path_pending(self.key, &path)
-            .await?
-        {
+            .inventory_read_with_pending(self.key, &path)
+            .await?;
+        let result = if pending {
             Err(CandidateIssue::Skipped("file_busy", None))
         } else {
             let root = self.app.root.clone();

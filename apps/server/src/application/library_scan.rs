@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use futures_util::FutureExt;
+use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
 use tokio::{sync::mpsc, task::spawn_blocking};
 
 use super::{
@@ -44,6 +44,7 @@ use scheduler::{ReadSchedule, ReadWork};
 const PAGE_SIZE: u32 = 128;
 const READ_STAGE: &str = "library_scan";
 const DIRECT_SCAN_ATTEMPTS: usize = 3;
+const READ_AHEAD: usize = 4;
 
 fn stale_managed_link(root: &Path, row: &ManagedLink) -> Result<bool> {
     let Some(receipt) = row.proven_receipt() else {
@@ -129,6 +130,11 @@ enum FileRead {
 enum ProbedRead {
     Read(FileRead),
     Replacement(AudioStamp),
+}
+
+struct FileProbe {
+    expected: Option<FileVersion>,
+    read: Option<ProbedRead>,
 }
 
 enum FileProgress {
@@ -553,7 +559,15 @@ impl Scan<'_> {
         let mut held = BTreeMap::new();
         let saved = self.app.file_waits(self.job, READ_STAGE).await?;
         let mut schedule = ReadSchedule::new(saved, &self.app.telemetry, &self.job.id, None);
-        while let Some(work) = schedule.next(&mut rx).await? {
+        let mut next_event = None;
+        loop {
+            let work = match next_event.take() {
+                Some(event) => ReadWork::Discovered(event),
+                None => match schedule.next(&mut rx).await? {
+                    Some(work) => work,
+                    None => break,
+                },
+            };
             let event = match work {
                 ReadWork::Discovered(event) => event,
                 ReadWork::Ready { path, restored, .. } => {
@@ -565,18 +579,9 @@ impl Scan<'_> {
             };
             match event {
                 ScanEvent::Audio(path) => {
-                    if coverage.observed.insert(path.clone()) {
-                        schedule.discovered();
-                        let track = self.app.telemetry.track(&self.job.id, &path);
-                        track.start().await?;
-                        if schedule.restore(&path, ()).is_none() {
-                            track.begin_file_wait().await?;
-                        } else {
-                            self.reconcile_file(path, &mut held, true, &mut schedule, false)
-                                .boxed()
-                                .await?;
-                        }
-                    }
+                    next_event = self
+                        .read_discovered(path, &mut rx, &mut coverage, &mut held, &mut schedule)
+                        .await?;
                 }
                 ScanEvent::Covered(path, stamp) => {
                     coverage.directories.insert(path, stamp);
@@ -610,7 +615,7 @@ impl Scan<'_> {
         // Only replacements were held, so unrelated files could stream. Any
         // remaining paths need a fresh read before the absence sweep.
         while let Some((path, deferred)) = held.pop_first() {
-            self.reconcile_file(path, &mut held, false, &mut schedule, deferred)
+            self.reconcile_file(path, &mut held, false, &mut schedule, deferred, None)
                 .boxed()
                 .await?;
         }
@@ -637,6 +642,63 @@ impl Scan<'_> {
             }
         }
         Ok(())
+    }
+
+    async fn read_discovered(
+        &self,
+        first: String,
+        incoming: &mut mpsc::Receiver<ScanEvent>,
+        coverage: &mut Coverage,
+        held: &mut BTreeMap<String, bool>,
+        schedule: &mut ReadSchedule<'_, ()>,
+    ) -> Result<Option<ScanEvent>> {
+        let mut paths = Vec::with_capacity(READ_AHEAD);
+        paths.push(first);
+        let mut following = None;
+        while paths.len() < READ_AHEAD {
+            match incoming.try_recv() {
+                Ok(ScanEvent::Audio(path)) => paths.push(path),
+                event => {
+                    following = event.ok();
+                    break;
+                }
+            }
+        }
+        paths.retain(|path| coverage.observed.insert(path.clone()));
+        let discovered: Vec<_> = paths.iter().map(String::as_str).collect();
+        self.app
+            .store
+            .start_file_statistics_batch(&self.job.id, &discovered, super::telemetry::now_ms())
+            .await?;
+        let mut readers = Vec::with_capacity(paths.len());
+        for path in paths {
+            schedule.discovered();
+            let track = self.app.telemetry.track(&self.job.id, &path);
+            if schedule.restore(&path, ()).is_none() {
+                track.begin_file_wait().await?;
+            } else {
+                readers.push((path, track));
+            }
+        }
+        // Read independent files in parallel, but keep the discovery order at
+        // publication. Move claims and the final absence sweep depend on it.
+        let probes: Vec<_> = stream::iter(readers)
+            .map(|(path, track)| async move {
+                let _slot = self.app.queue.active_slot().await?;
+                let probe = self.probe(&path, true, &track).await?;
+                Ok::<_, anyhow::Error>((path, probe))
+            })
+            .buffered(READ_AHEAD)
+            .try_collect()
+            .await?;
+        // Drain the reads first. A suspended reader can hold SQLite's only
+        // connection or a worker slot needed by the publisher.
+        for (path, probe) in probes {
+            self.reconcile_file(path, held, true, schedule, false, Some(probe))
+                .boxed()
+                .await?;
+        }
+        Ok(following)
     }
 
     async fn resume_file(
@@ -683,7 +745,7 @@ impl Scan<'_> {
             schedule.processed();
             return Ok(());
         }
-        self.reconcile_file(path, held, defer_replacement, schedule, true)
+        self.reconcile_file(path, held, defer_replacement, schedule, true, None)
             .boxed()
             .await
     }
@@ -695,10 +757,15 @@ impl Scan<'_> {
         defer_replacement: bool,
         schedule: &mut ReadSchedule<'_, ()>,
         mut deferred: bool,
+        mut probe: Option<FileProbe>,
     ) -> Result<()> {
         loop {
             let track = self.app.telemetry.track(&self.job.id, &path);
-            match self.file(&path, defer_replacement, &track).boxed().await? {
+            match self
+                .file(&path, defer_replacement, &track, probe.take())
+                .boxed()
+                .await?
+            {
                 FileProgress::Waiting(at) => {
                     track.begin_file_wait().await?;
                     schedule.defer(path, at, ());
@@ -775,22 +842,18 @@ impl Scan<'_> {
         }
     }
 
-    async fn file(
-        &self,
-        path: &str,
-        defer_replacement: bool,
-        track: &Track,
-    ) -> Result<FileProgress> {
-        let _slot = self.app.queue.active_slot().await?;
+    async fn probe(&self, path: &str, defer_replacement: bool, track: &Track) -> Result<FileProbe> {
         check_cancelled()?;
-        let (expected, cached) = self.app.store.inventory_read(self.key, path).await?;
-        if self
+        let (expected, cached, pending) = self
             .app
             .store
-            .inventory_path_pending(self.key, path)
-            .await?
-        {
-            return Ok(FileProgress::Busy);
+            .inventory_read_with_pending(self.key, path)
+            .await?;
+        if pending {
+            return Ok(FileProbe {
+                expected,
+                read: None,
+            });
         }
         let old_identity = expected
             .as_ref()
@@ -805,6 +868,32 @@ impl Scan<'_> {
             }),
         ))
         .await??;
+        Ok(FileProbe {
+            expected,
+            read: Some(probed),
+        })
+    }
+
+    async fn file(
+        &self,
+        path: &str,
+        defer_replacement: bool,
+        track: &Track,
+        probe: Option<FileProbe>,
+    ) -> Result<FileProgress> {
+        let _slot = self.app.queue.active_slot().await?;
+        check_cancelled()?;
+        let probe = match probe {
+            Some(probe) if probe.read.is_some() => probe,
+            _ => self.probe(path, defer_replacement, track).await?,
+        };
+        let FileProbe {
+            expected,
+            read: Some(probed),
+        } = probe
+        else {
+            return Ok(FileProgress::Busy);
+        };
         let read = match probed {
             ProbedRead::Read(read) => read,
             ProbedRead::Replacement(stamp) => {

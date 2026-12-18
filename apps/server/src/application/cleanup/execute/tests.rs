@@ -93,6 +93,118 @@ fn with_proof(mut member: CleanupMember, proof: &ScanProof) -> CleanupMember {
     member
 }
 
+async fn automatic_empty_directories(app: &Application, paths: &[&str]) -> Result<Job> {
+    let key = app.inventory_root_key()?;
+    let mut job = queued(JobKind::CleanupScan, String::new())?;
+    job.status = JobStatus::Running;
+    job.cleanup_scan = Some(CleanupOptions {
+        auto_clean: vec![CleanupCategory::EmptyDirectory],
+        ..Default::default()
+    });
+    let mut records = Vec::new();
+    for &path in paths {
+        disk::create_dir(app.root.join(path))?;
+        let (entry, proof) = snapshot(&app.root, path, CleanupEntryKind::Directory)?;
+        records.push(record(
+            with_proof(entry, &proof),
+            vec![CleanupCategory::EmptyDirectory],
+            Vec::new(),
+        ));
+    }
+    app.store.create_scoped(&job, key).await?;
+    app.store.save_cleanup_records(&job.id, &records).await?;
+    assert!(
+        app.store
+            .begin_cleanup_automatic(&job.id, &[CleanupCategory::EmptyDirectory])
+            .await?
+    );
+    Ok(job)
+}
+
+#[tokio::test]
+async fn root_empty_directory_batch_commits_the_results_together() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = isolated_app(temp.path()).await?;
+    app.cleanup_grace_ms = 0;
+    let key = app.inventory_root_key()?;
+    let job = automatic_empty_directories(&app, &["a", "b", "c"]).await?;
+    let revision = app.store.get(&job.id).await?.unwrap().revision;
+    app.run_automatic_cleanup(&job).await?;
+    assert_eq!(disk::read_dir(app.root.as_path())?.count(), 0);
+    assert_eq!(
+        app.store.get(&job.id).await?.unwrap().revision,
+        revision + 3 // one batch, the operation ending, and the parent job ending
+    );
+    let operation = app
+        .store
+        .cleanup_operation(&job.id, &job.id)
+        .await?
+        .unwrap();
+    assert_eq!((operation.processed, operation.cleaned), (3, 3));
+    assert!(
+        app.store
+            .pending_cleanup_checkpoints(key, None)
+            .await?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelling_a_partially_unlinked_directory_batch_only_counts_the_removed_member()
+-> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let app = isolated_app(temp.path()).await?;
+    let job = automatic_empty_directories(&app, &["a", "b"]).await?;
+    let mut checkpoints = Vec::new();
+    for (ordinal, path) in [(1, "a"), (2, "b")] {
+        let (parent, name) = open_parent(&app.root, path)?;
+        let prepared = Stage::prepare(
+            &app.root,
+            path,
+            CleanupEntryKind::Directory,
+            &read_entry(&parent, name)?.context("empty test directory")?,
+            false,
+            &parent.ancestors,
+        )?;
+        let advance = |stage: &Stage| stage.step(&app.root, false, |_, _| Ok(()), |_, _, _| Ok(()));
+        let Step::Moved(moved) = advance(&prepared)? else {
+            anyhow::bail!("directory was not moved");
+        };
+        let Step::Moved(authorized) = advance(&moved)? else {
+            anyhow::bail!("unlink was not authorized");
+        };
+        let checkpoint = serde_json::to_string(&Journal {
+            planned: 1,
+            active: Some(authorized),
+            ..Journal::default()
+        })?;
+        checkpoints.push((ordinal, checkpoint, moved.workspace_path()));
+    }
+    let saved: Vec<_> = checkpoints
+        .iter()
+        .map(|(ordinal, checkpoint, _)| (*ordinal, checkpoint.as_str()))
+        .collect();
+    app.store
+        .checkpoint_cleanup_targets(&job.id, &saved)
+        .await?;
+    disk::remove_dir(app.root.join(&checkpoints[0].2).join("entry"))?;
+    app.cancel_automatic_cleanup(&job).await?;
+    assert!(!app.root.join("a").exists());
+    assert!(app.root.join("b").is_dir());
+    assert_eq!(disk::read_dir(app.root.as_path())?.count(), 1);
+    let operation = app
+        .store
+        .cleanup_operation(&job.id, &job.id)
+        .await?
+        .unwrap();
+    assert_eq!(
+        (operation.processed, operation.cleaned, operation.deferred),
+        (2, 1, 1)
+    );
+    Ok(())
+}
+
 fn record(
     member: CleanupMember,
     categories: Vec<CleanupCategory>,

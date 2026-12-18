@@ -63,6 +63,83 @@ impl Drop for Fixture {
     }
 }
 
+#[tokio::test]
+async fn repeated_upstream_failures_gate_only_the_failed_provider_and_probe_once() {
+    let fixture = Fixture::start(|attempt| {
+        if attempt < usize::from(OUTAGE_FAILURES) {
+            StatusCode::BAD_GATEWAY.into_response()
+        } else {
+            "recovered".into_response()
+        }
+    })
+    .await;
+    let providers = crate::infrastructure::providers::Providers::new().unwrap();
+    let http = &providers.http;
+    for _ in 0..OUTAGE_FAILURES {
+        let result = http
+            .request(fixture.at("/limited"), 512, Service::CoverArt, None)
+            .await;
+        assert!(result.is_err());
+    }
+    let gated = http
+        .request(fixture.at("/limited"), 512, Service::CoverArt, None)
+        .await;
+    assert!(gated.unwrap_err().to_string().contains("backing off"));
+    let (paused, usage) = providers
+        .tag_lookup_scope(
+            false,
+            http.request(fixture.at("/limited"), 512, Service::CoverArt, None),
+        )
+        .await;
+    assert!(paused.unwrap_err().is::<ProviderCooldown>());
+    assert_eq!(usage.network_requests, 0);
+    assert_eq!(
+        fixture.attempts.load(Ordering::SeqCst),
+        usize::from(OUTAGE_FAILURES)
+    );
+    let other = http
+        .request(fixture.at("/done"), 512, Service::CoverArt, None)
+        .await;
+    assert_eq!(other.unwrap().as_deref(), Some(b"done".as_slice()));
+
+    let gate = &http.gates[Provider::CoverArt as usize];
+    let endpoint = Endpoint::of(&fixture.at("/limited"));
+    gate.state
+        .lock()
+        .unwrap()
+        .health
+        .get_mut(&endpoint)
+        .unwrap()
+        .unavailable = Some(Deadline::from_utc(0));
+    let mut admission = HttpAdmission::start().await;
+    let Admission::Ready(probe) = gate
+        .admit(&endpoint, Duration::ZERO, &mut admission, true)
+        .await
+        .unwrap()
+    else {
+        panic!("the first probe is admitted");
+    };
+    assert!(matches!(
+        gate.admit(&endpoint, Duration::ZERO, &mut admission, true)
+            .await
+            .unwrap(),
+        Admission::Unavailable(_)
+    ));
+    gate.observe(
+        WireAttempt {
+            endpoint: Endpoint::of(&fixture.at("/limited")),
+            started: probe,
+        },
+        None,
+    );
+    assert!(matches!(
+        gate.admit(&endpoint, Duration::ZERO, &mut admission, true)
+            .await
+            .unwrap(),
+        Admission::Ready(_)
+    ));
+}
+
 async fn telemetry() -> Telemetry {
     let store = Store::connect("sqlite::memory:").await.unwrap();
     for id in ["one", "two"] {

@@ -517,10 +517,8 @@ fn apply_move(
     published_only: bool,
 ) -> Result<JobItem> {
     let (source_parent, _) = split_path(&intent.path).context("invalid source path")?;
-    let dest_path = relative_path(parent, &intent.audio.destination);
     let same_dir = directory.id() == target.id();
     validate_move(intent, same_dir)?;
-    let merge = &intent.merge;
     // Order by filesystem identity so even opposite moves through directory aliases agree.
     let (first, second) = if directory.id() <= target.id() {
         ((directory, source_parent), (target, parent))
@@ -531,13 +529,38 @@ fn apply_move(
     if !same_dir {
         lock_move_path(second.0, second.1)?;
     }
-    let sync = || -> Result<()> {
+    let mut needs_sync = false;
+    let outcome = move_locked_entries(
+        root,
+        intent,
+        (directory, source_parent),
+        (target, parent),
+        reasons,
+        published_only,
+        &mut needs_sync,
+    );
+    // The caller can publish even a partial result. Make the observed
+    // renames durable on all exits, including cancellation and recovery.
+    if needs_sync {
         sync_move_directory(target, parent)?;
         if !same_dir {
             sync_move_directory(directory, source_parent)?;
         }
-        Ok(())
-    };
+    }
+    outcome
+}
+
+fn move_locked_entries(
+    root: &Path,
+    intent: &Intent,
+    (directory, source_parent): (&PinnedDirectory, &str),
+    (target, parent): (&PinnedDirectory, &str),
+    reasons: Reasons,
+    published_only: bool,
+    needs_sync: &mut bool,
+) -> Result<JobItem> {
+    let dest_path = relative_path(parent, &intent.audio.destination);
+    let merge = &intent.merge;
     let directory_conflict = || -> Result<Option<JobItem>> {
         let source = reopen_observed(root, source_parent, &directory.ancestors)?;
         let destination = reopen_observed(root, parent, &target.ancestors)?;
@@ -608,6 +631,7 @@ fn apply_move(
             // A later import at the original name remains untouched.
             if observed.destination_matches && !observed.source_matches {
                 observed.position = Position::Moved;
+                *needs_sync = true;
             }
         }
         if audio.position == Position::Ready {
@@ -728,9 +752,6 @@ fn apply_move(
                 ));
             }
             merge.guard_aliases(root, parent, intent, &lyrics, true)?;
-            if !published_only {
-                sync()?;
-            }
             return Ok(result(ItemStatus::Updated, None));
         }
         // A partial publication needs an active retry to move the remaining entries.
@@ -895,6 +916,7 @@ fn apply_move(
             kind,
         );
         if operation_error.is_none() {
+            *needs_sync = true;
             if let Some(before) = latest.as_ref().map(activity::EntryStamp::of)
                 && let Ok(Some(entry)) = stat(target, &plan.destination)
                 && before.same_after_move(&activity::EntryStamp::of(&entry))
@@ -903,7 +925,6 @@ fn apply_move(
                 departure.confirm(Some(before), None);
                 arrival.confirm(None, Some(activity::EntryStamp::of(&entry)));
             }
-            sync()?;
         }
     }
     unreachable!("the last loop iteration reports a terminal outcome")

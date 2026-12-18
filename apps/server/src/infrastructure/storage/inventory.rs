@@ -1179,6 +1179,24 @@ impl Store {
         root: &str,
         path: &str,
     ) -> Result<(Option<FileVersion>, Option<CachedMedia>)> {
+        let (file, cached, _) = self.inventory_read_status(root, path, false).await?;
+        Ok((file, cached))
+    }
+
+    pub(crate) async fn inventory_read_with_pending(
+        &self,
+        root: &str,
+        path: &str,
+    ) -> Result<(Option<FileVersion>, Option<CachedMedia>, bool)> {
+        self.inventory_read_status(root, path, true).await
+    }
+
+    async fn inventory_read_status(
+        &self,
+        root: &str,
+        path: &str,
+        check_pending: bool,
+    ) -> Result<(Option<FileVersion>, Option<CachedMedia>, bool)> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             let row = sqlx::query(ACTIVE_PATH)
@@ -1186,9 +1204,10 @@ impl Store {
                 .bind(path)
                 .fetch_optional(&mut *tx)
                 .await?;
+            let pending = check_pending && inventory_path_pending(&mut tx, root, path).await?;
             tx.commit().await?;
             let Some(row) = row else {
-                return Ok((None, None));
+                return Ok((None, None, pending));
             };
             let file = decode_input(&row)?.file;
             let cached = if row.try_get::<&str, _>("availability")? == "available" {
@@ -1196,7 +1215,7 @@ impl Store {
             } else {
                 None
             };
-            Ok((Some(file), cached))
+            Ok((Some(file), cached, pending))
         })
     }
 

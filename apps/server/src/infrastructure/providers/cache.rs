@@ -203,6 +203,13 @@ pub(super) fn defer_cooldown() -> bool {
         .unwrap_or(false)
 }
 
+pub(super) fn defer_unavailable() -> bool {
+    defer_cooldown()
+        || LOOKUP
+            .try_with(|lookup| lookup.retries == LookupRetries::Tag)
+            .unwrap_or(false)
+}
+
 fn now() -> i64 {
     jiff::Timestamp::now().as_second()
 }
