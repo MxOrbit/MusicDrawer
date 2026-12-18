@@ -4,12 +4,51 @@ use anyhow::{Context, Result, ensure};
 use sqlx::QueryBuilder;
 
 use super::{Pool, Store};
-use crate::domain::{
-    duplicates::{DuplicateEvidence, DuplicateGroup, DuplicateState},
-    inventory::{InventoryInput, InventoryObservation, ObservationChange, Publish},
+use crate::{
+    domain::{
+        duplicates::{DuplicateEvidence, DuplicateGroup, DuplicateState},
+        inventory::{InventoryInput, InventoryObservation, ObservationChange, Publish},
+    },
+    infrastructure::{audio::duplicates::ComparisonCache, discovery::FileObservation},
 };
 
 const BATCH_SIZE: usize = 128;
+const MAX_ANALYSIS_BYTES: usize = 256 * 1024;
+
+impl Store {
+    pub(crate) async fn save_duplicate_audio_analysis(
+        &self,
+        root: &str,
+        file_id: &str,
+        observed: &FileObservation,
+        analysis: &ComparisonCache,
+    ) -> Result<()> {
+        let payload = serde_json::to_string(analysis)?;
+        if payload.len() > MAX_ANALYSIS_BYTES {
+            return Ok(());
+        }
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            sqlx::query(
+                "INSERT INTO duplicate_audio_analysis (file_id, identity, version, payload)
+                 SELECT id, identity, version, $5 FROM inventory_files
+                 WHERE root_key = $1 AND id = $2 AND identity = $3 AND version = $4
+                   AND availability = 'available'
+                 ON CONFLICT (file_id) DO UPDATE SET identity = excluded.identity,
+                    version = excluded.version, payload = excluded.payload",
+            )
+            .bind(root)
+            .bind(file_id)
+            .bind(&observed.identity)
+            .bind(&observed.version)
+            .bind(&payload)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(())
+        })
+    }
+}
 
 pub(crate) struct DuplicateRequest {
     pub(crate) root: String,
@@ -550,5 +589,93 @@ impl Store {
             tx.commit().await?;
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    use crate::domain::media::Media;
+
+    #[tokio::test]
+    async fn an_initialized_database_adds_the_cache_and_fences_stale_writes() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let url = format!("sqlite://{}", temp.path().join("library.db").display());
+        let old = Store::connect(&url).await?;
+        with_pool!(&old.pool, pool, {
+            let mut tx = pool.begin().await?;
+            sqlx::query("DROP TABLE duplicate_audio_analysis")
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+        });
+        drop(old);
+        let store = Store::connect(&url).await?;
+        let observe = |version: &str, expected| InventoryObservation {
+            path: "song.wav".into(),
+            expected,
+            change: ObservationChange::Read {
+                identity: "physical-file".into(),
+                version: version.into(),
+                media: Media::default(),
+            },
+        };
+        let root = "cache-test";
+        store.observe_file(root, &observe("old", None)).await?;
+        let old = store
+            .inventory_path(root, "song.wav")
+            .await?
+            .context("initial file")?;
+        let proof = serde_json::from_value::<ComparisonCache>(serde_json::json!({
+            "algorithm": 1, "extension": "wav", "bytes": "test-digest"
+        }))?;
+        let old_observed = FileObservation {
+            identity: old.identity.clone(),
+            version: old.version.clone(),
+            changed: (0, 0),
+            lyrics: None,
+        };
+        store
+            .save_duplicate_audio_analysis(root, &old.id, &old_observed, &proof)
+            .await?;
+        assert!(
+            store
+                .inventory_read_for_comparison(root, "song.wav")
+                .await?
+                .analysis
+                .is_some()
+        );
+        store
+            .observe_file(root, &observe("new", Some(old.clone())))
+            .await?;
+        let current = store
+            .inventory_path(root, "song.wav")
+            .await?
+            .context("changed file")?;
+        let current_observed = FileObservation {
+            version: current.version.clone(),
+            ..old_observed.clone()
+        };
+        assert!(
+            store
+                .inventory_read_for_comparison(root, "song.wav")
+                .await?
+                .analysis
+                .is_none()
+        );
+        store
+            .save_duplicate_audio_analysis(root, &current.id, &current_observed, &proof)
+            .await?;
+        store
+            .save_duplicate_audio_analysis(root, &old.id, &old_observed, &proof)
+            .await?;
+        assert!(
+            store
+                .inventory_read_for_comparison(root, "song.wav")
+                .await?
+                .analysis
+                .is_some()
+        );
+        Ok(())
     }
 }

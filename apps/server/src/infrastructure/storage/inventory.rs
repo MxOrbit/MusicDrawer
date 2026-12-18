@@ -19,11 +19,25 @@ use crate::domain::{
     media::{Media, MediaCache},
     organization::AlbumTags,
 };
+use crate::infrastructure::audio::duplicates::ComparisonCache;
 
 pub(super) const ACTIVE: &str = "availability IN ('available', 'unreadable')";
 const ACTIVE_PATH: &str =
     "SELECT id, path, revision, identity, version, availability, media FROM inventory_files
      WHERE root_key = $1 AND path = $2 AND availability IN ('available', 'unreadable')";
+const ACTIVE_COMPARISON_PATH: &str =
+    "SELECT f.id, f.path, f.revision, f.identity, f.version, f.availability, f.media, a.payload
+     FROM inventory_files f LEFT JOIN duplicate_audio_analysis a
+       ON a.file_id = f.id AND a.identity = f.identity AND a.version = f.version
+     WHERE f.root_key = $1 AND f.path = $2 AND f.availability IN ('available', 'unreadable')";
+
+#[derive(Default)]
+pub(crate) struct InventoryRead {
+    pub(crate) file: Option<FileVersion>,
+    pub(crate) media: Option<CachedMedia>,
+    pub(crate) pending: bool,
+    pub(crate) analysis: Option<ComparisonCache>,
+}
 
 // Keep additional tag evidence in the same inventory row. Serializing Media
 // elsewhere (including API responses and job checkpoints) omits this field.
@@ -1179,8 +1193,8 @@ impl Store {
         root: &str,
         path: &str,
     ) -> Result<(Option<FileVersion>, Option<CachedMedia>)> {
-        let (file, cached, _) = self.inventory_read_status(root, path, false).await?;
-        Ok((file, cached))
+        let read = self.inventory_read_status(root, path, false, false).await?;
+        Ok((read.file, read.media))
     }
 
     pub(crate) async fn inventory_read_with_pending(
@@ -1188,7 +1202,16 @@ impl Store {
         root: &str,
         path: &str,
     ) -> Result<(Option<FileVersion>, Option<CachedMedia>, bool)> {
-        self.inventory_read_status(root, path, true).await
+        let read = self.inventory_read_status(root, path, true, false).await?;
+        Ok((read.file, read.media, read.pending))
+    }
+
+    pub(crate) async fn inventory_read_for_comparison(
+        &self,
+        root: &str,
+        path: &str,
+    ) -> Result<InventoryRead> {
+        self.inventory_read_status(root, path, true, true).await
     }
 
     async fn inventory_read_status(
@@ -1196,18 +1219,26 @@ impl Store {
         root: &str,
         path: &str,
         check_pending: bool,
-    ) -> Result<(Option<FileVersion>, Option<CachedMedia>, bool)> {
+        comparison: bool,
+    ) -> Result<InventoryRead> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
-            let row = sqlx::query(ACTIVE_PATH)
-                .bind(root)
-                .bind(path)
-                .fetch_optional(&mut *tx)
-                .await?;
+            let row = sqlx::query(if comparison {
+                ACTIVE_COMPARISON_PATH
+            } else {
+                ACTIVE_PATH
+            })
+            .bind(root)
+            .bind(path)
+            .fetch_optional(&mut *tx)
+            .await?;
             let pending = check_pending && inventory_path_pending(&mut tx, root, path).await?;
             tx.commit().await?;
             let Some(row) = row else {
-                return Ok((None, None, pending));
+                return Ok(InventoryRead {
+                    pending,
+                    ..InventoryRead::default()
+                });
             };
             let file = decode_input(&row)?.file;
             let cached = if row.try_get::<&str, _>("availability")? == "available" {
@@ -1215,7 +1246,18 @@ impl Store {
             } else {
                 None
             };
-            Ok((Some(file), cached, pending))
+            let analysis = if comparison {
+                let payload: Option<&str> = row.try_get("payload")?;
+                payload.and_then(|payload| serde_json::from_str(payload).ok())
+            } else {
+                None
+            };
+            Ok(InventoryRead {
+                file: Some(file),
+                media: cached,
+                pending,
+                analysis,
+            })
         })
     }
 

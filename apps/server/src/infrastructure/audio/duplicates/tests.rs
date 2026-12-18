@@ -72,6 +72,60 @@ fn complete_digest_survives_invalid_audio_and_uses_precise_mtime() -> Result<()>
 }
 
 #[test]
+fn analysis_cache_requires_current_bytes_and_the_fingerprint_tool_version() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let path = "song.wav";
+    let mut samples = vec![0; 16_000];
+    write_wave(&root.join(path), 8_000, 1, 16, 1, &samples)?;
+    let original = inspect_with_analysis(
+        &root,
+        path,
+        false,
+        None,
+        Some(AnalysisHint {
+            cached: None,
+            weak_tool: None,
+        }),
+    )?;
+    let mut cached = original.cached_analysis.context("fresh analysis")?;
+    let fingerprint = vec![10, 20, 30];
+    cached.weak = Some(("fpcalc fixture".into(), fingerprint.clone()));
+    let reused = inspect_with_analysis(
+        &root,
+        path,
+        true,
+        None,
+        Some(AnalysisHint {
+            cached: Some(&cached),
+            weak_tool: Some("fpcalc fixture"),
+        }),
+    )?;
+    assert_eq!(reused.file, original.file);
+    assert_eq!(reused.pcm, original.pcm);
+    assert_eq!(reused.fingerprint, Some(fingerprint));
+    assert!(reused.cached_analysis.is_none());
+
+    samples[14] = 1;
+    write_wave(&root.join(path), 8_000, 1, 16, 1, &samples)?;
+    let changed = inspect_with_analysis(
+        &root,
+        path,
+        false,
+        None,
+        Some(AnalysisHint {
+            cached: Some(&cached),
+            weak_tool: None,
+        }),
+    )?;
+    assert_ne!(changed.bytes, original.bytes);
+    assert_ne!(changed.pcm, original.pcm);
+    assert!(changed.fingerprint.is_none());
+    assert!(changed.cached_analysis.is_some());
+    Ok(())
+}
+
+#[test]
 fn canonical_integer_pcm_hash_keeps_low_bits_and_ignores_tags() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;

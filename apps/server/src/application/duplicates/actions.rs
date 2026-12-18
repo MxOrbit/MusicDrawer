@@ -640,7 +640,7 @@ impl Application {
                     if !proofs.is_empty() && intent.unpublished(&root)? {
                         aliases::preflight(&root, &proofs)?;
                     }
-                    disk::advance(&root, &intent, check_content)
+                    disk::advance_group(&root, &intent, check_content)
                 })();
                 (intent, step)
             }))

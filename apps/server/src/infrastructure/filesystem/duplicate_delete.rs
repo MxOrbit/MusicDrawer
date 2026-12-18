@@ -1067,6 +1067,12 @@ pub fn advance(root: &Path, intent: &Intent, verify_content: bool) -> Result<Ste
     advance_with(root, intent, verify_content, stage_entry)
 }
 
+/// A live group deletion can attest the moved entry and authorize its later
+/// unlink in one checkpoint. The unlink itself still requires that checkpoint.
+pub(crate) fn advance_group(root: &Path, intent: &Intent, verify_content: bool) -> Result<Step> {
+    advance_with_authorization(root, intent, verify_content, stage_entry, true)
+}
+
 pub(crate) fn advance_archive(root: &Path, intent: &Intent) -> Result<Step> {
     advance(root, intent, true)
 }
@@ -1084,6 +1090,16 @@ fn advance_with(
     intent: &Intent,
     verify_content: bool,
     stage_file: impl FnOnce(&PinnedDirectory, &str, &PinnedDirectory) -> rustix::io::Result<()>,
+) -> Result<Step> {
+    advance_with_authorization(root, intent, verify_content, stage_file, false)
+}
+
+fn advance_with_authorization(
+    root: &Path,
+    intent: &Intent,
+    verify_content: bool,
+    stage_file: impl FnOnce(&PinnedDirectory, &str, &PinnedDirectory) -> rustix::io::Result<()>,
+    authorize_live_stage: bool,
 ) -> Result<Step> {
     ensure!(
         (1..=intent.entries.len()).contains(&intent.audio_count),
@@ -1451,10 +1467,21 @@ fn advance_with(
             }
             fs::fsync(&stage).context("sync the workspace after staging")?;
             fs::fsync(&dir).context("sync the original parent after staging")?;
+            let authorize = || -> Result<bool> {
+                crate::application::queue::check_cancelled()?;
+                Ok(reopen(root, parent, &entry.ancestors)?.is_some()
+                    && workspace(&dir, stage_name, Some(id))?.is_some()
+                    && Stamp::at(&stage, SLOT)?.as_ref() == Some(&staged)
+                    && stat(&dir, name)?.is_none()
+                    && invalid(true, false)?.is_none())
+            };
+            // Keep the ordinary staged checkpoint when live proof cannot be
+            // refreshed. Recovery will recheck it before deciding what to do.
+            let unlink = authorize_live_stage && guards.is_some() && authorize().unwrap_or(false);
             return Ok(intent.checkpoint(Phase::Staged {
                 workspace: id,
                 stamp: staged,
-                action: None,
+                action: unlink.then_some(StagedAction::Unlink),
             }));
         }
     }

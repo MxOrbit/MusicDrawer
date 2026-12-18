@@ -520,7 +520,7 @@ impl Application {
                     }
                     let mut recovery = job.clone();
                     recovery.status = JobStatus::Interrupted;
-                    self.apply_tag(&recovery, path.clone(), *intent)
+                    self.apply_tag(&recovery, path.clone(), *intent, _guard)
                         .boxed()
                         .await?;
                     if !job.status.is_terminal()
@@ -530,7 +530,7 @@ impl Application {
                     }
                     return Ok(());
                 }
-                self.apply_tag(job, path, *intent).boxed().await
+                self.apply_tag(job, path, *intent, _guard).boxed().await
             }
             Operation::Links { album_links } => {
                 track

@@ -363,6 +363,57 @@ fn change_tags(path: &Path, update: impl FnOnce(&mut Tag)) -> Result<()> {
 }
 
 #[tokio::test]
+async fn bulk_refinement_can_publish_in_an_independent_directory_while_one_is_locked() -> Result<()>
+{
+    use rustix::fs::{FlockOperation, flock};
+    let fixture = Fixture::new(Providers::new()?).await?;
+    let root = fixture.root.path();
+    let free = "Inbox/Other/Free.wav";
+    fs::create_dir(root.join("Inbox/Other"))?;
+    write_wav(&root.join(FIRST), "Locked", None)?;
+    write_wav(&root.join(free), "Free", None)?;
+    fixture.scan().await?;
+    let first = fixture.file_id(FIRST).await?;
+    let second = fixture.file_id(free).await?;
+    let preview = fixture
+        .preview(json!({
+            "kind":"bulk_patch", "file_ids":[first, second],
+            "patch":{"set":{"album":"Reviewed album"}}
+        }))
+        .await?;
+    let directory = fs::File::open(root.join("Inbox"))?;
+    flock(&directory, FlockOperation::NonBlockingLockExclusive)?;
+
+    let job = fixture.accept(&preview).await?;
+    let endpoint = format!("/api/jobs/{}/items", job.id);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let (status, body) = fixture.json("GET", &endpoint, Value::Null).await?;
+            ensure!(status == StatusCode::OK, "job items: {status} {body}");
+            let items: Vec<JobFile> = serde_json::from_value(body)?;
+            if items
+                .iter()
+                .any(|item| item.result.path == free && item.result.status == ItemStatus::Updated)
+            {
+                assert!(items.iter().all(|item| item.result.path != FIRST));
+                return Ok::<_, anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
+
+    flock(&directory, FlockOperation::Unlock)?;
+    let (_, rows) = fixture.job_results(&job.id, JobStatus::Completed).await?;
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .all(|row| row.result.status == ItemStatus::Updated)
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn uniform_patch_checks_only_its_fields_and_accepts_once() -> Result<()> {
     use rustix::fs::{FlockOperation, flock};
     let fixture = Fixture::new(Providers::new()?).await?;

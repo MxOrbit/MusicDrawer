@@ -16,7 +16,7 @@ use lofty::{
     probe::Probe,
 };
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use symphonia::{
     core::{
         audio::{AudioSpec, Channels, GenericAudioBufferRef, Position},
@@ -58,6 +58,31 @@ pub struct Inspected {
     pub pcm: Option<String>,
     pub fingerprint: Option<Vec<u32>>,
     pub diagnostics: Vec<(FileErrorStage, anyhow::Error)>,
+    pub(crate) cached_analysis: Option<ComparisonCache>,
+}
+
+// Bump this when the decoder, PCM normalization or saved quality fields change.
+const ANALYSIS_VERSION: u32 = 1;
+const MAX_CACHED_FINGERPRINT_WORDS: usize = 16_384;
+
+#[derive(Debug, Deserialize, Serialize)]
+pub(crate) struct ComparisonCache {
+    algorithm: u32,
+    extension: String,
+    bytes: String,
+    pcm: Option<String>,
+    duration_ms: Option<u64>,
+    sample_rate: Option<u32>,
+    bit_depth: Option<u16>,
+    channels: Option<u16>,
+    codec: Option<String>,
+    lossless: Option<bool>,
+    weak: Option<(String, Vec<u32>)>,
+}
+
+pub(crate) struct AnalysisHint<'a> {
+    pub cached: Option<&'a ComparisonCache>,
+    pub weak_tool: Option<&'a str>,
 }
 
 pub fn inspect(root: &Path, path: &str, include_weak: bool) -> Result<Inspected> {
@@ -70,6 +95,16 @@ pub(crate) fn inspect_cached(
     path: &str,
     include_weak: bool,
     cache: Option<(&FileObservation, &CachedMedia)>,
+) -> Result<Inspected> {
+    inspect_with_analysis(root, path, include_weak, cache, None)
+}
+
+pub(crate) fn inspect_with_analysis(
+    root: &Path,
+    path: &str,
+    include_weak: bool,
+    cache: Option<(&FileObservation, &CachedMedia)>,
+    analysis: Option<AnalysisHint<'_>>,
 ) -> Result<Inspected> {
     let supported = supported_types(Path::new(path));
     ensure!(
@@ -92,6 +127,14 @@ pub(crate) fn inspect_cached(
         return Err(ReadChanged).context("file changed while hashing duplicate candidate");
     }
     let bytes = hash.finalize().to_hex().to_string();
+    let extension = super::music_extension(Path::new(path)).context("music extension")?;
+    let weak_tool = analysis.as_ref().and_then(|hint| hint.weak_tool);
+    let previous = analysis
+        .as_ref()
+        .and_then(|hint| hint.cached)
+        .filter(|row| {
+            row.algorithm == ANALYSIS_VERSION && row.extension == extension && row.bytes == bytes
+        });
 
     let mut diagnostics = Vec::new();
     let mut sidecars = Vec::new();
@@ -161,11 +204,21 @@ pub(crate) fn inspect_cached(
     };
     let mut display = display_file(path, media, tagged.as_ref(), size, modified_ms);
 
-    let pcm = match decode_pcm(&mut file, &mut display) {
-        Ok(pcm) => pcm,
-        Err(error) => {
-            diagnostics.push((FileErrorStage::Verify, error));
-            None
+    let (pcm, decoded) = if let Some(previous) = previous {
+        display.duration_ms = previous.duration_ms;
+        display.sample_rate = previous.sample_rate;
+        display.bit_depth = previous.bit_depth;
+        display.channels = previous.channels;
+        display.codec.clone_from(&previous.codec);
+        display.lossless = previous.lossless;
+        (previous.pcm.clone(), true)
+    } else {
+        match decode_pcm(&mut file, &mut display) {
+            Ok(pcm) => (pcm, true),
+            Err(error) => {
+                diagnostics.push((FileErrorStage::Verify, error));
+                (None, false)
+            }
         }
     };
 
@@ -183,7 +236,14 @@ pub(crate) fn inspect_cached(
     });
     display.scan_lyrics_bytes = embedded + external;
 
-    let fingerprint = if include_weak {
+    let weak_cached = previous
+        .and_then(|row| row.weak.as_ref())
+        .filter(|(tool, _)| Some(tool.as_str()) == weak_tool);
+    let fingerprint = if !include_weak {
+        None
+    } else if let Some((_, words)) = weak_cached {
+        Some(words.clone())
+    } else {
         match file
             .rewind()
             .context("seek to fingerprint audio")
@@ -198,8 +258,6 @@ pub(crate) fn inspect_cached(
                 None
             }
         }
-    } else {
-        None
     };
 
     let after = file.metadata()?;
@@ -210,6 +268,28 @@ pub(crate) fn inspect_cached(
         return Err(ReadChanged).context("file changed while inspecting duplicate candidate");
     }
 
+    let cacheable_fingerprint = fingerprint
+        .as_ref()
+        .filter(|words| words.len() <= MAX_CACHED_FINGERPRINT_WORDS);
+    let weak_updated =
+        weak_tool.is_some() && weak_cached.is_none() && cacheable_fingerprint.is_some();
+    let cached_analysis =
+        (analysis.is_some() && decoded && tagged.is_some() && (previous.is_none() || weak_updated))
+            .then(|| ComparisonCache {
+                algorithm: ANALYSIS_VERSION,
+                extension: extension.to_owned(),
+                bytes: bytes.clone(),
+                pcm: pcm.clone(),
+                duration_ms: display.duration_ms,
+                sample_rate: display.sample_rate,
+                bit_depth: display.bit_depth,
+                channels: display.channels,
+                codec: display.codec.clone(),
+                lossless: display.lossless,
+                weak: weak_tool
+                    .zip(cacheable_fingerprint)
+                    .map(|(tool, words)| (tool.to_owned(), words.clone())),
+            });
     Ok(Inspected {
         metadata_read: tagged.is_some(),
         file: display,
@@ -219,6 +299,7 @@ pub(crate) fn inspect_cached(
         pcm,
         fingerprint,
         diagnostics,
+        cached_analysis,
     })
 }
 
@@ -494,7 +575,7 @@ const MAX_FPCALC_DIAGNOSTIC: usize = 1_024;
 const LOOKUP_WINDOW_SECS: u64 = 120;
 
 /// Checks that fpcalc is executable and its libraries are available on this host.
-pub(crate) fn check_weak_availability() -> Result<()> {
+pub(crate) fn check_weak_availability() -> Result<String> {
     let output = fpcalc(
         Command::new("fpcalc").arg("-version"),
         Duration::from_secs(2),
@@ -503,7 +584,7 @@ pub(crate) fn check_weak_availability() -> Result<()> {
         output.starts_with(b"fpcalc version "),
         "unexpected fpcalc version response"
     );
-    Ok(())
+    Ok(String::from_utf8(output)?.trim().to_owned())
 }
 
 #[derive(Deserialize)]

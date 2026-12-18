@@ -81,6 +81,33 @@ fn checkpoint(step: Step) -> Result<Intent> {
 }
 
 #[test]
+fn live_group_stage_records_unlink_authorization_without_unlinking() -> Result<()> {
+    let library = Library::new()?;
+    let intent = library.standard_intent()?;
+    let reserved = checkpoint(advance_group(&library.root, &intent, true)?)?;
+    let authorized = checkpoint(advance_group(&library.root, &reserved, false)?)?;
+    assert!(matches!(
+        authorized.phase,
+        Phase::Staged {
+            action: Some(StagedAction::Unlink),
+            ..
+        }
+    ));
+    assert!(authorized.deleted_audio().is_empty());
+    let slot = library
+        .root
+        .join(authorized.staging_path().context("stage")?)
+        .join(SLOT);
+    assert_eq!(stdfs::read(&slot)?, b"1234");
+    let (step, finished) = library.finish(authorized)?;
+    assert!(matches!(step, Step::Done));
+    assert_eq!(finished.deleted_audio(), ["Copies/Song.flac"]);
+    assert!(!slot.exists());
+    assert_eq!(stdfs::read(library.root.join("Keep.wav"))?, b"1234");
+    Ok(())
+}
+
+#[test]
 fn strict_unit_evidence_includes_the_whole_file_and_every_language_but_ignores_location()
 -> Result<()> {
     use crate::domain::music_unit::UnitComparison::*;

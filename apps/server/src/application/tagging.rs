@@ -40,11 +40,12 @@ pub(super) use super::albums::RetargetState;
 pub(super) use tagging::TagBusy;
 
 impl Application {
-    pub(super) async fn apply_tag(
-        &self,
+    pub(super) async fn apply_tag<'a>(
+        &'a self,
         job: &Job,
         path: String,
         mut intent: tagging::TagIntent,
+        writer: tokio::sync::MutexGuard<'a, ()>,
     ) -> Result<()> {
         check_shutdown()?;
         let track = self.telemetry.track(&job.id, &path);
@@ -54,6 +55,8 @@ impl Application {
         let physical_path = source.clone();
         let key = root_key(&root)?;
         let published_only = job.status.is_terminal();
+        let concurrent_staging = job.kind == JobKind::Refine && !published_only;
+        let mut writer = Some(writer);
         if published_only && intent.output_identity().is_none() {
             return self.store.clear_file_inventory_scope(&job.id, &path).await;
         }
@@ -129,12 +132,23 @@ impl Application {
             check_shutdown()?;
             let ready = intent.output_identity().is_some();
             if ready {
+                if concurrent_staging {
+                    check_cancelled()?;
+                    self.check_pending_retargets(&[physical_path.as_str()])
+                        .await?;
+                }
                 self.store
                     .mark_file_inventory_scope(&job.id, &path, &physical_path, &physical_path)
                     .await?;
             }
             let root = self.root.clone();
             let activity = self.activity.clone();
+            // The saved reservation owns this private stage. Keep the path
+            // lease and file guards while copying, then serialize publication.
+            if concurrent_staging && intent.is_writing_private_stage() {
+                check_cancelled()?;
+                drop(writer.take());
+            }
             let outcome = track
                 .stage(Stage::Write, async {
                     spawn_publication(self.activity.recording(move || {
@@ -177,6 +191,11 @@ impl Application {
                     .and_then(|r| r)
                 })
                 .await;
+            if writer.is_none() {
+                // Even on shutdown, record the outcome of the staging write
+                // before allowing any attempt to publish it.
+                writer = Some(self.mutation.lock().await);
+            }
             match outcome {
                 Ok((tagging::Step::Checkpoint(next), _, before, _)) => {
                     self.store

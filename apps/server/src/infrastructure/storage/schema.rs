@@ -23,3 +23,26 @@ where
     }
     Ok(())
 }
+
+pub(super) async fn ensure_duplicate_analysis_cache<DB: Database>(
+    tx: &mut Transaction<'_, DB>,
+) -> Result<()>
+where
+    for<'c> &'c mut DB::Connection: Executor<'c, Database = DB>,
+    DB::Arguments: IntoArguments<DB>,
+{
+    // The cache has no required historical data. Install it under the same
+    // startup lock on both new and initialized databases.
+    sqlx::raw_sql(
+        "CREATE TABLE IF NOT EXISTS duplicate_audio_analysis (
+            file_id TEXT PRIMARY KEY REFERENCES inventory_files(id) ON DELETE CASCADE,
+            identity TEXT NOT NULL,
+            version TEXT NOT NULL,
+            payload TEXT NOT NULL
+        )",
+    )
+    .execute(&mut **tx)
+    .await
+    .context("initialize the duplicate audio analysis cache")?;
+    Ok(())
+}

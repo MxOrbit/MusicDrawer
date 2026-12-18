@@ -945,7 +945,7 @@ impl Application {
         const RETRY_PAGE: u32 = 128;
         let parallel = matches!(
             job.kind,
-            JobKind::Tag | JobKind::Scan | JobKind::ArchiveMusic
+            JobKind::Tag | JobKind::Scan | JobKind::ArchiveMusic | JobKind::Refine
         );
         let can_wait_for_provider = matches!(job.kind, JobKind::Tag | JobKind::ArchiveMusic);
         let lanes = &self.queue.active_files;

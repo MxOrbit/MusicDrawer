@@ -1,9 +1,10 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     path::Path,
 };
 
 use anyhow::{Context, Result};
+use futures_util::{StreamExt, TryStreamExt, stream};
 use tokio::{sync::mpsc, task::spawn_blocking};
 
 use crate::{
@@ -38,6 +39,8 @@ use crate::{
 };
 
 const READ_STAGE: &str = "duplicates_scan";
+const READ_AHEAD: usize = 4;
+type Discovery = Result<String, discovery::WalkError>;
 
 struct Scanned {
     identity: FileIdentity,
@@ -45,15 +48,22 @@ struct Scanned {
     candidate: Candidate,
     evidence: Evidence,
     diagnostics: Vec<(FileErrorStage, anyhow::Error)>,
+    analysis: Option<audio::ComparisonCache>,
 }
 
 fn inspect(
     root: &Path,
     path: &str,
-    weak: bool,
     cached: Option<(&discovery::FileObservation, &CachedMedia)>,
+    analysis: audio::AnalysisHint<'_>,
 ) -> Result<Scanned> {
-    let read = audio::inspect_cached(root, path, weak, cached)?;
+    let read = audio::inspect_with_analysis(
+        root,
+        path,
+        analysis.weak_tool.is_some(),
+        cached,
+        Some(analysis),
+    )?;
     let evidence = duplicate_delete::capture(root, path, &read.identity, &read.bytes)
         .context("collect duplicate deletion evidence")?
         .ok_or(discovery::ReadChanged)
@@ -70,6 +80,7 @@ fn inspect(
         },
         evidence,
         diagnostics: read.diagnostics,
+        analysis: read.cached_analysis,
     })
 }
 
@@ -83,25 +94,32 @@ type CandidateRead = Result<(Scanned, discovery::FileObservation), CandidateIssu
 struct CandidateAttempt {
     path: String,
     before: Option<FileVersion>,
-    result: Result<(Scanned, Option<String>), CandidateIssue>,
+    result: CandidateRead,
+}
+
+struct PreparedRead {
+    original: String,
+    track: Track,
+    directory_input: Option<filesystem::FileObservation>,
+    attempt: CandidateAttempt,
 }
 
 struct DuplicateScan<'a> {
     app: &'a Application,
     job: &'a Job,
     key: &'a str,
-    weak: bool,
+    weak_tool: Option<&'a str>,
 }
 
 fn read_candidate(
     root: &Path,
     path: &str,
-    weak: bool,
     expected: Option<FileIdentity>,
     cached: Option<&CachedMedia>,
+    analysis: audio::AnalysisHint<'_>,
     directory_input: &mut Option<filesystem::FileObservation>,
 ) -> CandidateRead {
-    let mut read = || -> Result<CandidateRead> {
+    let read = || -> Result<CandidateRead> {
         let actual = filesystem::observe_identity(root, path)
             .map_err(|error| {
                 if expected.is_some() && filesystem::denied_path(&error) {
@@ -131,7 +149,7 @@ fn read_candidate(
             GuardResult::Changed => return Err(discovery::ReadChanged.into()),
         };
         let result = verified_read(root, path, &actual.identity, |before| {
-            let scanned = inspect(root, path, weak, cached.map(|cached| (before, cached)))?;
+            let scanned = inspect(root, path, cached.map(|cached| (before, cached)), analysis)?;
             if actual.identity != scanned.identity {
                 return Err(discovery::ReadChanged.into());
             }
@@ -223,13 +241,7 @@ impl DuplicateScan<'_> {
             let issue = match self.app.resolve_job_path(self.job, original).await {
                 Ok(Ok(input)) if contains_path(&self.job.directory, &input.path) => {
                     return self
-                        .read_resolved(
-                            original,
-                            input.path,
-                            Some(input.identity),
-                            directory_input,
-                            track,
-                        )
+                        .read_resolved(input.path, Some(input.identity), directory_input, track)
                         .await;
                 }
                 Ok(Ok(_)) => CandidateIssue::Skipped(
@@ -268,49 +280,109 @@ impl DuplicateScan<'_> {
         } else {
             original.to_owned()
         };
-        self.read_resolved(original, resolved, None, directory_input, track)
+        self.read_resolved(resolved, None, directory_input, track)
             .await
     }
 
     async fn read_resolved(
         &self,
-        original: &str,
         path: String,
         expected: Option<FileIdentity>,
         directory_input: &mut Option<filesystem::FileObservation>,
         track: &Track,
     ) -> Result<CandidateAttempt> {
-        let (before, cached, pending) = self
+        let input = self
             .app
             .store
-            .inventory_read_with_pending(self.key, &path)
+            .inventory_read_for_comparison(self.key, &path)
             .await?;
-        let result = if pending {
+        let result = if input.pending {
             Err(CandidateIssue::Skipped("file_busy", None))
         } else {
             let root = self.app.root.clone();
             let name = path.clone();
-            let weak = self.weak;
+            let weak_tool = self.weak_tool.map(str::to_owned);
+            let cached = input.media;
+            let analysis = input.analysis;
             let mut pin = directory_input.take();
             let worker = spawn_blocking(move || {
-                let read = read_candidate(&root, &name, weak, expected, cached.as_ref(), &mut pin);
+                let read = read_candidate(
+                    &root,
+                    &name,
+                    expected,
+                    cached.as_ref(),
+                    audio::AnalysisHint {
+                        cached: analysis.as_ref(),
+                        weak_tool: weak_tool.as_deref(),
+                    },
+                    &mut pin,
+                );
                 (read, pin)
             });
             let (read, pin) = queue::interruptible(track.stage(Stage::Read, worker)).await??;
             *directory_input = pin;
-            match read {
-                Ok((scanned, observed)) => {
-                    self.verify_and_publish(original, &path, before.clone(), scanned, observed)
-                        .await?
-                }
-                Err(issue) => Err(issue),
-            }
+            read
         };
         Ok(CandidateAttempt {
             path,
-            before,
+            before: input.file,
             result,
         })
+    }
+
+    async fn read_discovered(
+        &self,
+        first: String,
+        incoming: &mut mpsc::Receiver<Discovery>,
+        schedule: &mut ReadSchedule<'_, Option<filesystem::FileObservation>>,
+    ) -> Result<(VecDeque<PreparedRead>, Option<Discovery>)> {
+        let mut paths = Vec::with_capacity(READ_AHEAD);
+        paths.push(first);
+        let mut following = None;
+        while paths.len() < READ_AHEAD {
+            match incoming.try_recv() {
+                Ok(Ok(path)) => paths.push(path),
+                event => {
+                    following = event.ok();
+                    break;
+                }
+            }
+        }
+        let mut readers = Vec::with_capacity(paths.len());
+        let discovered: Vec<_> = paths.iter().map(String::as_str).collect();
+        self.app
+            .store
+            .start_file_statistics_batch(
+                &self.job.id,
+                &discovered,
+                crate::application::telemetry::now_ms(),
+            )
+            .await?;
+        for path in paths {
+            schedule.discovered();
+            let track = self.app.telemetry.track(&self.job.id, &path);
+            if let Some(input) = schedule.restore(&path, None) {
+                readers.push((path, track, input));
+            } else {
+                track.begin_file_wait().await?;
+            }
+        }
+        // Drain every reader before publishing. SQLite can have only one
+        // connection, and keeper evidence retains the discovery order.
+        let reads = stream::iter(readers)
+            .map(|(original, track, mut directory_input)| async move {
+                let attempt = self.read(&original, &mut directory_input, &track).await?;
+                Ok::<_, anyhow::Error>(PreparedRead {
+                    original,
+                    track,
+                    directory_input,
+                    attempt,
+                })
+            })
+            .buffered(READ_AHEAD)
+            .try_collect()
+            .await?;
+        Ok((reads, following))
     }
 
     async fn verify_and_publish(
@@ -323,7 +395,8 @@ impl DuplicateScan<'_> {
     ) -> Result<Result<(Scanned, Option<String>), CandidateIssue>> {
         // Keep inventory publication atomic with respect to app writes.
         // The inventory CAS also detects concurrent read observations.
-        let _writer = queue::interruptible(self.app.mutation.lock()).await?;
+        let _slot = self.app.queue.active_slot().await?;
+        let writer = queue::interruptible(self.app.mutation.lock()).await?;
         if self
             .app
             .store
@@ -362,15 +435,26 @@ impl DuplicateScan<'_> {
                     path: path.to_owned(),
                     expected: before,
                     change: ObservationChange::Read {
-                        identity: observed.identity,
-                        version: observed.version,
+                        identity: observed.identity.clone(),
+                        version: observed.version.clone(),
                         media: scanned.candidate.file.media.clone(),
                     },
                 },
             )
             .await?;
+        drop(writer);
         match publish {
             Publish::Applied { file_id, .. } => {
+                if let Some(id) = &file_id
+                    && let Some(analysis) = scanned.analysis.take()
+                    && let Err(error) = self
+                        .app
+                        .store
+                        .save_duplicate_audio_analysis(self.key, id, &observed, &analysis)
+                        .await
+                {
+                    tracing::warn!(%error, "could not save duplicate audio analysis");
+                }
                 scanned.candidate.file.file_id = file_id.clone();
                 Ok(Ok((scanned, file_id)))
             }
@@ -399,16 +483,18 @@ impl Application {
         self.telemetry
             .set_progress(&job.id, JobPhase::Enumerating, Some(0), None);
         let requested = job.duplicates.as_ref().is_some_and(|o| o.include_weak);
-        let unavailable = if requested {
-            spawn_blocking(audio::check_weak_availability).await?.err().map(|error| {
-                let detail = error_message(&error);
-                tracing::warn!(job=%job.id, %detail, "fingerprinting unavailable, comparing exact audio only");
-                detail
-            })
+        let (weak_tool, unavailable) = if requested {
+            match spawn_blocking(audio::check_weak_availability).await? {
+                Ok(tool) => (Some(tool), None),
+                Err(error) => {
+                    let detail = error_message(&error);
+                    tracing::warn!(job=%job.id, %detail, "fingerprinting unavailable, comparing exact audio only");
+                    (None, Some(detail))
+                }
+            }
         } else {
-            None
+            (None, None)
         };
-        let weak = requested && unavailable.is_none();
         // A restarted comparison rebuilds its groups from fresh reads.
         // The file scheduler separately restores persisted waits.
         self.store.reset_duplicate_scan(&job.id).await?;
@@ -454,68 +540,98 @@ impl Application {
             app: self,
             job,
             key: &key,
-            weak,
+            weak_tool: weak_tool.as_deref(),
         };
         let saved = self.file_waits(job, READ_STAGE).await?;
         let mut schedule = ReadSchedule::new(saved, &self.telemetry, &job.id, total);
-        while let Some(work) = schedule.next(&mut rx).await? {
-            let (original, mut directory_input, track, deferred) = match work {
-                ReadWork::Discovered(Ok(path)) => {
-                    schedule.discovered();
-                    let track = self.telemetry.track(&job.id, &path);
-                    track.start().await?;
-                    let Some(input) = schedule.restore(&path, None) else {
-                        track.begin_file_wait().await?;
-                        continue;
-                    };
-                    (path, input, track, false)
-                }
-                ReadWork::Discovered(Err(error)) => {
-                    let track = self.telemetry.track(&job.id, &error.path);
-                    track.start().await?;
-                    if schedule.restore(&error.path, None).is_none() {
-                        // The original audio already had a scheduled read. Probe it
-                        // again when due even if this walk could not open it.
-                        schedule.discovered();
-                        track.begin_file_wait().await?;
+        let mut prefetched = VecDeque::new();
+        let mut following = None;
+        loop {
+            let (read, deferred) = if let Some(read) = prefetched.pop_front() {
+                (read, false)
+            } else {
+                let work = match following.take() {
+                    Some(entry) => ReadWork::Discovered(entry),
+                    None => match schedule.next(&mut rx).await? {
+                        Some(work) => work,
+                        None => break,
+                    },
+                };
+                match work {
+                    ReadWork::Discovered(Ok(path)) => {
+                        (prefetched, following) =
+                            scan.read_discovered(path, &mut rx, &mut schedule).await?;
                         continue;
                     }
-                    let item = if self.store.inventory_path_pending(&key, &error.path).await? {
-                        skipped_candidate(error.path.clone(), "file_busy", None)
-                    } else {
-                        tracing::warn!(job = %job.id, path = %error.path, detail = %error.detail, "could not discover duplicate candidate");
-                        JobItem::failed(error.path.clone(), "discovery_failed")
-                            .with_file_error(FileErrorStage::Discover, error.detail)
-                    };
-                    queue::check_cancelled()?;
-                    self.put_observed_item(&job.id, &error.path, None, item)
-                        .await?;
-                    track.finish().await?;
-                    continue;
-                }
-                ReadWork::Ready {
-                    path,
-                    mut input,
-                    restored,
-                } => {
-                    let track = self.telemetry.track(&job.id, &path);
-                    if restored
-                        && let Some(item) = scan.restore_candidate(&path, &mut input).await?
-                    {
+                    ReadWork::Discovered(Err(error)) => {
+                        let track = self.telemetry.track(&job.id, &error.path);
+                        track.start().await?;
+                        if schedule.restore(&error.path, None).is_none() {
+                            // The original audio already had a scheduled read. Probe it
+                            // again when due even if this walk could not open it.
+                            schedule.discovered();
+                            track.begin_file_wait().await?;
+                            continue;
+                        }
+                        let item = if self.store.inventory_path_pending(&key, &error.path).await? {
+                            skipped_candidate(error.path.clone(), "file_busy", None)
+                        } else {
+                            tracing::warn!(job = %job.id, path = %error.path, detail = %error.detail, "could not discover duplicate candidate");
+                            JobItem::failed(error.path.clone(), "discovery_failed")
+                                .with_file_error(FileErrorStage::Discover, error.detail)
+                        };
                         queue::check_cancelled()?;
-                        self.put_observed_item(&job.id, &path, None, item).await?;
+                        self.put_observed_item(&job.id, &error.path, None, item)
+                            .await?;
                         track.finish().await?;
-                        schedule.processed();
                         continue;
                     }
-                    (path, input, track, true)
+                    ReadWork::Ready {
+                        path,
+                        mut input,
+                        restored,
+                    } => {
+                        let track = self.telemetry.track(&job.id, &path);
+                        if restored
+                            && let Some(item) = scan.restore_candidate(&path, &mut input).await?
+                        {
+                            queue::check_cancelled()?;
+                            self.put_observed_item(&job.id, &path, None, item).await?;
+                            track.finish().await?;
+                            schedule.processed();
+                            continue;
+                        }
+                        let attempt = scan.read(&path, &mut input, &track).await?;
+                        (
+                            PreparedRead {
+                                original: path,
+                                track,
+                                directory_input: input,
+                                attempt,
+                            },
+                            true,
+                        )
+                    }
                 }
             };
+            let PreparedRead {
+                original,
+                track,
+                mut directory_input,
+                attempt,
+            } = read;
             let CandidateAttempt {
                 path,
                 before,
                 result,
-            } = scan.read(&original, &mut directory_input, &track).await?;
+            } = attempt;
+            let result = match result {
+                Ok((scanned, observed)) => {
+                    scan.verify_and_publish(&original, &path, before.clone(), scanned, observed)
+                        .await?
+                }
+                Err(issue) => Err(issue),
+            };
             let (item, file_id, unreadable) = match result {
                 Ok((scanned, file_id)) if !inodes.insert(scanned.identity.inode_key()) => (
                     skipped_candidate(path, "duplicate_link_skipped", None),

@@ -230,6 +230,10 @@ impl TagIntent {
         }
     }
 
+    pub(crate) fn is_writing_private_stage(&self) -> bool {
+        matches!(self.phase, Phase::Reserved(_))
+    }
+
     fn report(&self, mut item: JobItem) -> JobItem {
         item.details.clone_from(&self.details);
         if let Some(report) = &self.report {
