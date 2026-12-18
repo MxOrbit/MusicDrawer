@@ -198,47 +198,21 @@ impl Store {
         })
     }
 
-    pub(crate) async fn has_cleanup_links_below(
+    pub(crate) async fn cleanup_link_protection_edges(
         &self,
         root_key: &str,
-        directories: &[&str],
-    ) -> Result<bool> {
-        if directories.is_empty() {
-            return Ok(false);
-        }
+    ) -> Result<Vec<(String, String)>> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
-            let mut query = sqlx::QueryBuilder::new(
-                "SELECT EXISTS (SELECT 1 FROM managed_links WHERE root_key = ",
-            );
-            query.push_bind(root_key).push(" AND (");
-            let mut ranges = query.separated(" OR ");
-            for directory in directories {
-                // '/' and '0' are adjacent in byte order. This excludes
-                // similarly named siblings and treats '%' and '_' literally.
-                let path = match &self.pool {
-                    Pool::Postgres(_) => "link_path COLLATE \"C\"",
-                    Pool::Sqlite(_) => "link_path COLLATE BINARY",
-                };
-                ranges
-                    .push("(")
-                    .push_unseparated(path)
-                    .push_unseparated(" = ")
-                    .push_bind_unseparated(*directory)
-                    .push_unseparated(" OR (")
-                    .push_unseparated(path)
-                    .push_unseparated(" >= ")
-                    .push_bind_unseparated(format!("{directory}/"))
-                    .push_unseparated(" AND ")
-                    .push_unseparated(path)
-                    .push_unseparated(" < ")
-                    .push_bind_unseparated(format!("{directory}0"))
-                    .push_unseparated("))");
-            }
-            query.push("))");
-            let found = query.build_query_scalar().fetch_one(&mut *tx).await?;
+            let edges = sqlx::query_as(
+                "SELECT link_path, target_path FROM managed_links
+                 WHERE root_key = $1 ORDER BY link_path",
+            )
+            .bind(root_key)
+            .fetch_all(&mut *tx)
+            .await?;
             tx.commit().await?;
-            Ok(found)
+            Ok(edges)
         })
     }
 

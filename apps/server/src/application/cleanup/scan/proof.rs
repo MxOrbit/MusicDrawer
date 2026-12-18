@@ -22,7 +22,11 @@ pub(in crate::application::cleanup) struct EntryIdentity {
 
 impl EntryIdentity {
     pub(in crate::application::cleanup) fn same_inode(&self, other: &Self) -> bool {
-        self.device == other.device && self.inode == other.inode
+        self.inode_key() == other.inode_key()
+    }
+
+    pub(in crate::application::cleanup) fn inode_key(&self) -> (u64, u64) {
+        (self.device, self.inode)
     }
 
     #[allow(clippy::unnecessary_cast)] // Stat widths vary by platform.

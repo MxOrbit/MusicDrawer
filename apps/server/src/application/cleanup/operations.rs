@@ -1,5 +1,5 @@
 use std::{
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -29,18 +29,26 @@ use crate::domain::{
 };
 
 const PENDING_TARGETS: usize = 24;
+const LIBRARY_DELETE_PARALLELISM: usize = 4;
 const EMPTY_DIRECTORY_BATCH: usize = 16;
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static PAUSE_TARGET: (i64, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+}
 
 #[derive(Clone)]
 struct TargetScope {
     path: PathBuf,
     group: String,
     operands: Scope,
+    shared_inodes: BTreeSet<(u64, u64)>,
 }
 
 impl TargetScope {
-    fn new(target: &CleanupWork, root: &Path) -> Self {
+    fn new(target: &CleanupWork, root: &Path, library_delete: bool) -> Self {
         let mut operands = Scope::cleanup_targets();
+        let mut shared_inodes = BTreeSet::new();
         let group = target.target.member_id.as_ref().map(|_| &target.candidate);
         add_cleanup_target_scope(
             &mut operands,
@@ -55,12 +63,20 @@ impl TargetScope {
             {
                 operands.add_cleanup_path(&path.to_string_lossy(), false);
             }
+            if library_delete {
+                add_library_delete_operands(
+                    &mut operands,
+                    &mut shared_inodes,
+                    member.stamp.as_deref(),
+                );
+            }
         }
         operands.compact();
         Self {
             path: normalized_path(&target.entry.entry.path),
             group: target.target.candidate_id.clone(),
             operands,
+            shared_inodes,
         }
     }
 
@@ -69,7 +85,29 @@ impl TargetScope {
     }
 
     fn waiting_conflicts(&self, other: &Self) -> bool {
-        self.group == other.group || self.operands.conflict(&other.operands).is_some()
+        self.group == other.group
+            || !self.shared_inodes.is_disjoint(&other.shared_inodes)
+            || self.operands.conflict(&other.operands).is_some()
+    }
+}
+
+fn add_library_delete_operands(
+    scope: &mut Scope,
+    shared_inodes: &mut BTreeSet<(u64, u64)>,
+    stamp: Option<&str>,
+) {
+    if let Some(proof) = stamp.and_then(ScanProof::decode) {
+        // A rename or unlink also changes ctime and nlink through a hard
+        // link in an otherwise independent directory.
+        shared_inodes.insert(proof.version.identity.inode_key());
+        // The frozen receipt names the target even when the alias can no
+        // longer be resolved from its original location after a restart.
+        if let Some(alias) = proof.library_alias {
+            scope.add_cleanup_path(&alias.target_path, false);
+        }
+        for dependency in proof.dependencies {
+            scope.add_cleanup_path(&dependency.path, false);
+        }
     }
 }
 
@@ -326,19 +364,31 @@ impl Application {
         };
         self.telemetry
             .set_progress(operation, phase, processed, total);
+        let library_delete = job.kind == JobKind::LibraryDelete;
         let mut conflict = state.error;
         let mut retained = self
             .store
             .retained_cleanup_targets(operation)
             .await?
             .into_iter()
-            .map(|(path, group)| {
+            .map(|target| {
                 let mut operands = Scope::cleanup_targets();
-                operands.add_cleanup_path(&path, true);
+                operands.add_cleanup_path(&target.path, true);
+                let mut shared_inodes = BTreeSet::new();
+                if library_delete {
+                    add_cleanup_recovery_scope(&mut operands, &target.path, &target.checkpoint);
+                    add_library_delete_operands(
+                        &mut operands,
+                        &mut shared_inodes,
+                        target.stamp.as_deref(),
+                    );
+                    operands.compact();
+                }
                 TargetScope {
-                    path: normalized_path(&path),
-                    group,
+                    path: normalized_path(&target.path),
+                    group: target.candidate_id,
                     operands,
+                    shared_inodes,
                 }
             })
             .collect::<Vec<_>>();
@@ -359,7 +409,6 @@ impl Application {
         let mut after = None;
         let mut exhausted = false;
         let mut retry_individually_through = 0;
-        let library_delete = job.kind == JobKind::LibraryDelete;
         let blocked_by_wait = |target: &TargetScope, earlier: &TargetScope| {
             if library_delete {
                 // A confirmed lyric can only become unowned after its
@@ -369,9 +418,15 @@ impl Application {
                 target.waiting_conflicts(earlier)
             }
         };
-        let buffer_limit = if library_delete { 1 } else { PENDING_TARGETS };
+        // Album members share a sealed directory manifest. Read a short
+        // page there because each target carries the full manifest.
+        let buffer_limit = if library_delete && !job.directory.is_empty() {
+            LIBRARY_DELETE_PARALLELISM
+        } else {
+            PENDING_TARGETS
+        };
         let active_limit = if library_delete {
-            1
+            LIBRARY_DELETE_PARALLELISM
         } else {
             queue::ACTIVE_FILES
         };
@@ -413,7 +468,7 @@ impl Application {
                         Ok(targets) => {
                             for target in targets {
                                 after = Some(target.ordinal);
-                                let scope = TargetScope::new(&target, &self.root);
+                                let scope = TargetScope::new(&target, &self.root, library_delete);
                                 let wake = waits
                                     .get(&target.ordinal)
                                     .copied()
@@ -482,7 +537,7 @@ impl Application {
                                         .await?
                                         .filter(|item| item.ordinal == ordinal)
                                         .context("automatic cleanup target no longer pending")?;
-                                    *scope = TargetScope::new(&fresh, &self.root);
+                                    *scope = TargetScope::new(&fresh, &self.root, false);
                                     *target = fresh;
                                 }
                             }
@@ -520,8 +575,17 @@ impl Application {
                     let cancel = cancel.clone();
                     let abort = abort.clone();
                     let shutdown = shutdown.clone();
+                    #[cfg(test)]
+                    let pause = PAUSE_TARGET.try_with(Clone::clone).ok();
                     workers.spawn(async move {
                         let run = async move {
+                            #[cfg(test)]
+                            if let Some((target, entered, release)) = pause
+                                && target == ordinal
+                            {
+                                entered.notify_one();
+                                release.notified().await;
+                            }
                             queue::check_cancelled()?;
                             // Other confirmed members of this directory can
                             // have been removed since the target was queued.
@@ -683,6 +747,47 @@ impl Application {
             .finish_cleanup_operation(operation, status, conflict.as_deref())
             .await?;
         self.activity.forget_job(operation);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infrastructure::storage::ManagedLink;
+
+    #[test]
+    fn library_delete_conflicts_follow_shared_inodes_and_frozen_alias_targets() -> Result<()> {
+        let shared = tempfile::tempfile()?;
+        let independent = tempfile::tempfile()?;
+        let shared = ScanProof::capture(&rustix::fs::fstat(&shared)?, &[]);
+        let independent = ScanProof::capture(&rustix::fs::fstat(&independent)?, &[]);
+        let scope = |path: &str, proof: &ScanProof| {
+            let mut operands = Scope::cleanup_targets();
+            let mut shared_inodes = BTreeSet::new();
+            operands.add_cleanup_path(path, false);
+            add_library_delete_operands(&mut operands, &mut shared_inodes, Some(&proof.encode()));
+            operands.compact();
+            TargetScope {
+                path: normalized_path(path),
+                group: path.into(),
+                operands,
+                shared_inodes,
+            }
+        };
+        let audio = scope("Music/Track.wav", &shared);
+        let hard_link = scope("Other/Copy.wav", &shared);
+        let unrelated = scope("Elsewhere/Other.wav", &independent);
+        assert!(audio.conflicts(&hard_link));
+        assert!(!audio.conflicts(&unrelated));
+
+        let mut alias = independent;
+        alias.library_alias = Some(ManagedLink {
+            link_path: "Playlist/Track.wav".into(),
+            target_path: "Music/Track.wav".into(),
+            receipt: "frozen receipt".into(),
+        });
+        assert!(audio.conflicts(&scope("Playlist/Track.wav", &alias)));
         Ok(())
     }
 }

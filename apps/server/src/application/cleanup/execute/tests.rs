@@ -274,6 +274,201 @@ fn authorized_unlink(root: &Path, path: &str) -> Result<Box<Stage>> {
     Ok(authorized)
 }
 
+async fn library_audio_snapshot(
+    app: &Application,
+    path: &str,
+) -> Result<(CleanupMember, ScanProof)> {
+    let (entry, mut proof) = snapshot(&app.root, path, CleanupEntryKind::File)?;
+    proof.inventory = Some(register_audio(app, path).await?);
+    Ok((entry, proof))
+}
+
+#[tokio::test]
+async fn library_delete_publishes_an_independent_target_before_the_other_workers_receipt()
+-> Result<()> {
+    use crate::application::cleanup::operations::PAUSE_TARGET;
+    use tokio::{
+        sync::Notify,
+        time::{Duration, sleep, timeout},
+    };
+
+    let temp = tempfile::tempdir()?;
+    let app = isolated_app(temp.path()).await?;
+    let first = "A/Track.wav";
+    let independent = "B/Track.wav";
+    let lyric = "A/Track.lrc";
+    let cue = "C/Track.cue";
+    for path in ["A", "B", "C"] {
+        disk::create_dir(app.root.join(path))?;
+    }
+    for path in [first, independent, lyric, cue] {
+        disk::write(app.root.join(path), b"synthetic contents")?;
+    }
+    let (track, proof) = library_audio_snapshot(&app, first).await?;
+    let (other, other_proof) = library_audio_snapshot(&app, independent).await?;
+    let dependency = CleanupDependency {
+        path: first.into(),
+        stamp: proof.version.exact.clone(),
+    };
+    let (lyrics, mut lyrics_proof) = snapshot(&app.root, lyric, CleanupEntryKind::File)?;
+    let (sheet, mut sheet_proof) = snapshot(&app.root, cue, CleanupEntryKind::File)?;
+    lyrics_proof.dependencies.push(dependency.clone());
+    sheet_proof.dependencies.push(dependency);
+    let records = [
+        record(with_proof(track, &proof), vec![], vec![]),
+        record(with_proof(other, &other_proof), vec![], vec![]),
+        record(
+            with_proof(lyrics, &lyrics_proof),
+            vec![CleanupCategory::OrphanLyrics],
+            vec![],
+        ),
+        record(with_proof(sheet, &sheet_proof), vec![], vec![]),
+    ];
+    let targets = [first, independent, lyric, cue].map(|path| target(path, None));
+    let job = enqueue(&app, "", &records, &targets).await?;
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let running = {
+        let (app, job) = (app.clone(), job.clone());
+        let pause = (1, entered.clone(), release.clone());
+        tokio::spawn(async move {
+            PAUSE_TARGET
+                .scope(pause, app.run_library_delete(&job))
+                .await
+        })
+    };
+    let progress = timeout(Duration::from_secs(5), async {
+        entered.notified().await;
+        loop {
+            let results = app
+                .store
+                .cleanup_operation_items(&job.id, &job.id, 0, 4)
+                .await?;
+            if results.items[1]
+                .result
+                .as_ref()
+                .is_some_and(|result| result.outcome == CleanupOutcome::Cleaned)
+            {
+                ensure!(
+                    results
+                        .items
+                        .iter()
+                        .enumerate()
+                        .all(|(index, item)| index == 1 || item.result.is_none()),
+                    "a dependent target started before the first audio receipt",
+                );
+                ensure!(
+                    app.root.join(first).is_file()
+                        && app.root.join(lyric).is_file()
+                        && app.root.join(cue).is_file(),
+                    "the paused target and its dependencies must remain present"
+                );
+                return Ok::<_, anyhow::Error>(());
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    release.notify_one();
+    running.await??;
+    progress??;
+    let operation = app
+        .store
+        .cleanup_operation(&job.id, &job.id)
+        .await?
+        .unwrap();
+    assert_eq!((operation.processed, operation.cleaned), (4, 4));
+    assert!(
+        [first, independent, lyric, cue]
+            .iter()
+            .all(|path| !app.root.join(path).exists())
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn library_delete_settles_multiple_saved_checkpoints_after_an_interruption() -> Result<()> {
+    for cancel in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let app = isolated_app(temp.path()).await?;
+        let first = "A/Track.wav";
+        let second = "B/Track.wav";
+        let third = "C/Track.wav";
+        let paths = [first, second, third];
+        let mut records = Vec::new();
+        let mut versions = Vec::new();
+        for path in paths {
+            disk::create_dir_all(app.root.join(path).parent().unwrap())?;
+            disk::write(app.root.join(path), b"synthetic audio")?;
+            let (entry, proof) = library_audio_snapshot(&app, path).await?;
+            versions.push(proof.inventory.clone().unwrap());
+            records.push(record(with_proof(entry, &proof), vec![], vec![]));
+        }
+        let targets = paths.map(|path| target(path, None));
+        let job = enqueue(&app, "", &records, &targets).await?;
+        for (index, path) in [first, second].into_iter().enumerate() {
+            let stage = authorized_unlink(&app.root, path)?;
+            let workspace = app.root.join(stage.workspace_path());
+            app.save_cleanup_checkpoint(
+                &job.id,
+                (index + 1) as i64,
+                &Journal {
+                    planned: 1,
+                    active: Some(stage),
+                    library_inventory: Some(versions[index].clone()),
+                    ..Journal::default()
+                },
+            )
+            .await?;
+            if index == 0 {
+                // The process stopped after the unlink but before the result
+                // or workspace retirement was recorded.
+                disk::remove_file(workspace.join(stage::SLOT))?;
+            }
+        }
+        if cancel {
+            app.finish_cancelled(&job, false).await?;
+        } else {
+            app.run_library_delete(&job).await?;
+        }
+        let key = app.inventory_root_key()?;
+        for (index, path) in paths.into_iter().enumerate() {
+            let untouched = cancel && index > 0;
+            assert_eq!(app.root.join(path).is_file(), untouched);
+            assert_eq!(
+                app.store.inventory_path(key, path).await?.is_some(),
+                untouched
+            );
+            assert_eq!(
+                disk::read_dir(app.root.join(path).parent().unwrap())?.count(),
+                usize::from(untouched)
+            );
+        }
+        let operation = app
+            .store
+            .cleanup_operation(&job.id, &job.id)
+            .await?
+            .unwrap();
+        if cancel {
+            assert_eq!(operation.status, JobStatus::Cancelled);
+            assert_eq!(
+                (operation.processed, operation.cleaned, operation.deferred),
+                (2, 1, 1)
+            );
+        } else {
+            assert_eq!(operation.status, JobStatus::Completed);
+            assert_eq!((operation.processed, operation.cleaned), (3, 3));
+        }
+        assert!(
+            app.store
+                .pending_cleanup_checkpoints(key, None)
+                .await?
+                .is_empty()
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn resumed_confirmed_member_requires_the_same_outer_album() -> Result<()> {
     let temp = tempfile::tempdir()?;

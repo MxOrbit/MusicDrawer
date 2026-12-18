@@ -435,11 +435,10 @@ impl Application {
             let active = journal.active.clone();
             let evidence = if settling {
                 RecoveryEvidence::default()
-            } else if current_plan
-                .as_ref()
-                .is_some_and(|plan| plan.plain_root_empty_directory())
-            {
-                RecoveryEvidence::for_root_empty_directories(self, &[&next_path], operation).await?
+            } else if current_plan.as_ref().is_some_and(|plan| {
+                plan.plain_root_empty_directory() || plan.standalone_library_file()
+            }) {
+                RecoveryEvidence::for_direct_targets(self, operation).await?
             } else {
                 RecoveryEvidence::load_for_execution(self, scope, operation).await?
             };

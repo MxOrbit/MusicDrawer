@@ -24,6 +24,7 @@ use crate::{
             links as disk_links,
         },
         monitor::is_staging_path,
+        storage::Store,
     },
 };
 
@@ -105,20 +106,12 @@ impl RecoveryEvidence {
         Self::load_except(app, scope, Some(operation)).await
     }
 
-    pub(super) async fn for_root_empty_directories(
-        app: &Application,
-        directories: &[&str],
-        operation: &str,
-    ) -> Result<Self> {
+    // Direct targets need recovery fences, without archive artifact or
+    // album-wide link recognition during execution revalidation.
+    pub(super) async fn for_direct_targets(app: &Application, operation: &str) -> Result<Self> {
         let key = app.inventory_root_key()?;
-        let protected = Self::load_protection(app, key, Some(operation)).await?;
-        if (!protected.files.is_empty() || !protected.trees.is_empty())
-            && app.store.has_cleanup_links_below(key, directories).await?
-        {
-            // A protected target can protect an alias, including through
-            // another link outside the selected directories.
-            return Self::load_except(app, "", Some(operation)).await;
-        }
+        let mut protected = Self::load_protection(app, key, Some(operation)).await?;
+        protected.follow_managed_aliases(&app.store, key).await?;
         Ok(Self {
             protected,
             ..Self::default()
@@ -316,6 +309,20 @@ struct ProtectedPaths {
 }
 
 impl ProtectedPaths {
+    async fn follow_managed_aliases(&mut self, store: &Store, key: &str) -> Result<()> {
+        if (self.files.is_empty() && self.trees.is_empty()) || self.trees.contains(Path::new("")) {
+            return Ok(());
+        }
+        // Use the same normalized path comparisons as normal revalidation.
+        // Only the link endpoints are needed to propagate protection.
+        for (link, target) in store.cleanup_link_protection_edges(key).await? {
+            if self.contains(&target) {
+                self.file(&link);
+            }
+        }
+        Ok(())
+    }
+
     fn file(&mut self, path: &str) {
         if relative(path) {
             self.files.insert(normalized_path(path));

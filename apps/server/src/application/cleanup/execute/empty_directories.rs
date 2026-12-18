@@ -237,7 +237,7 @@ impl Application {
             root: self.root.clone(),
             key: key.to_owned(),
             protected,
-            evidence: RecoveryEvidence::for_root_empty_directories(self, &paths, &job.id).await?,
+            evidence: RecoveryEvidence::for_direct_targets(self, &job.id).await?,
             ignores: super::super::cleanup_ignore(job, self.root.clone()),
         }))
     }

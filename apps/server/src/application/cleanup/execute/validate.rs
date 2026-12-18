@@ -323,6 +323,12 @@ impl Plan {
                 && !is_private_staging_path(path))
     }
 
+    pub(super) fn standalone_library_file(&self) -> bool {
+        self.library_delete
+            && self.group.is_none()
+            && matches!(self.paths.as_slice(), [path] if self.get(path).snapshot.entry.kind == CleanupEntryKind::File)
+    }
+
     pub fn invalid_direct(&self) -> bool {
         !self.library_delete && self.group.is_none() && self.categories.contains(&InvalidSymlink)
     }

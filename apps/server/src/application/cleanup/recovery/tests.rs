@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde_json::json;
 
-use super::{RecoveryEvidence, inspect_link};
+use super::{ProtectedPaths, RecoveryEvidence, inspect_link};
 use crate::{
     application::{
         Application,
@@ -29,6 +29,38 @@ use crate::{
         storage::{ArchiveOutputRecord, ManagedLink, Store},
     },
 };
+
+#[tokio::test]
+async fn direct_cleanup_protection_follows_normalized_managed_link_paths() -> Result<()> {
+    let store = Store::connect("sqlite::memory:").await?;
+    let root = "direct-cleanup-protection";
+    for (link, target) in [
+        ("Aliases/Track.lrc", "music/Ａlbum/Track.lrc"),
+        ("Z/Forward.lrc", "aliases/TRACK.lrc"),
+        ("Z/Unrelated.lrc", "Music/Albums/Track.lrc"),
+    ] {
+        assert!(
+            store
+                .save_managed_link(
+                    root,
+                    &ManagedLink {
+                        link_path: link.into(),
+                        target_path: target.into(),
+                        receipt: "protection fixture".into(),
+                    },
+                    None
+                )
+                .await?
+        );
+    }
+    let mut protected = ProtectedPaths::default();
+    protected.tree("MUSIC/Album");
+    protected.follow_managed_aliases(&store, root).await?;
+    assert!(protected.contains("aliases/track.lrc"));
+    assert!(protected.contains("z/forward.lrc"));
+    assert!(!protected.contains("z/unrelated.lrc"));
+    Ok(())
+}
 
 #[test]
 fn link_diagnosis_resolves_paths_and_reports_inaccessible_targets() -> Result<()> {

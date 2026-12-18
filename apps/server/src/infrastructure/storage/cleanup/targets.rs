@@ -65,6 +65,13 @@ type WorkRow = (
     Option<String>,
 );
 
+pub(crate) struct RetainedTarget {
+    pub(crate) path: String,
+    pub(crate) candidate_id: String,
+    pub(crate) checkpoint: String,
+    pub(crate) stamp: Option<String>,
+}
+
 pub(super) fn overlaps_pending_selection(selected: &[Selected], pending: &[String]) -> bool {
     let pending: BTreeSet<&Path> = pending.iter().map(Path::new).collect();
     selected.iter().any(|item| {
@@ -319,18 +326,31 @@ impl Store {
     pub(crate) async fn retained_cleanup_targets(
         &self,
         operation: &str,
-    ) -> Result<Vec<(String, String)>> {
+    ) -> Result<Vec<RetainedTarget>> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
-            let rows = sqlx::query_as(
-                "SELECT path, candidate_id FROM cleanup_targets
-                 WHERE operation_id = $1 AND checkpoint IS NOT NULL AND result IS NOT NULL",
+            let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+                "SELECT t.path, t.candidate_id, t.checkpoint,
+                        CASE WHEN t.member_id IS NULL THEN c.stamp ELSE m.stamp END
+                 FROM cleanup_targets t
+                 LEFT JOIN cleanup_candidates c ON c.job_id = t.job_id AND c.id = t.candidate_id
+                 LEFT JOIN cleanup_members m ON m.job_id = t.job_id AND m.candidate_id = t.candidate_id
+                                            AND m.id = t.member_id
+                 WHERE t.operation_id = $1 AND t.checkpoint IS NOT NULL AND t.result IS NOT NULL",
             )
             .bind(operation)
             .fetch_all(&mut *tx)
             .await?;
             tx.commit().await?;
-            Ok(rows)
+            Ok(rows
+                .into_iter()
+                .map(|(path, candidate_id, checkpoint, stamp)| RetainedTarget {
+                    path,
+                    candidate_id,
+                    checkpoint,
+                    stamp,
+                })
+                .collect())
         })
     }
 
