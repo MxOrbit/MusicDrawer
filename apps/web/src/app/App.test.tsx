@@ -1412,6 +1412,35 @@ describe('queue, resume and history', () => {
     expect(main.queryByRole('button', { name: 'Settle cleanup checkpoint' })).not.toBeInTheDocument();
   });
 
+  it('opens the recorded paths behind a running cleanup scan’s review reminder', async () => {
+    const user = userEvent.setup();
+    const scan = makeJob({
+      id: 'cleanup-scan', kind: 'cleanup_scan', state: 'running',
+      reminders: { needs_review: 1, related_incomplete: 0 },
+    });
+    const blocked = makeJobFile(1, { current: null, file_id: null }, {
+      path: 'Album/CD1', actual_path: 'Album/CD1', status: 'failed', reason: 'recovery_unavailable',
+    });
+    const message = 'Unresolved file changes at "Album/CD1" from task old-cleanup';
+    renderApp('/jobs/cleanup-scan', {
+      jobs: [scan],
+      queue: [makeQueueNode(scan)],
+      items: { [scan.id]: [blocked, makeJobFile(2)] },
+      fileDetails: { [`${scan.id}/${blocked.id}`]: { file_errors: [{ stage: 'verify', message }], sources: [] } },
+    });
+
+    const main = within(screen.getByRole('main'));
+    const reminder = await main.findByRole('button', { name: appI18n.t('jobReminders.needsReview', { count: 1 }) });
+    reminder.focus();
+    await user.keyboard('{Enter}');
+    const dialog = within(await screen.findByRole('dialog', { name: appI18n.t('outcome.needsReview') }));
+    expect(await dialog.findByText('/Album/CD1')).toBeVisible();
+    expect(dialog.getByText(message)).toBeVisible();
+    expect(dialog.queryByText(/track-0002/)).not.toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(reminder).toHaveFocus());
+  });
+
   it('renders scheduled runs as separate history rows at their server positions', async () => {
     const common = { kind: 'scan' as const, directory: 'Inbox', trigger: 'automatic' as const, state: 'queued' as const };
     const first = makeJob({ ...common, id: 'first', created_at: 3000 });

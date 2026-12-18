@@ -56,6 +56,14 @@
   white-space: inherit;
 }
 
+.reviewBadge {
+  cursor: pointer;
+}
+
+.reviewBadge:hover {
+  background: var(--mantine-color-yellow-light-hover);
+}
+
 .progressTrack {
   --progress-color: var(--mantine-primary-color-filled);
   overflow: hidden;

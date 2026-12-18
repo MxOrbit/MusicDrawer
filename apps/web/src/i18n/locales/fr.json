@@ -293,6 +293,7 @@
     "manualOperations": "Opérations de nettoyage manuel",
     "manualOperation": "Nettoyage manuel",
     "reviewRequired": "À vérifier",
+    "reviewPathsUnavailable": "Aucun chemin d’élément n’est disponible pour cette vérification.",
     "reviewOperation": "Régler le point de contrôle",
     "reviewRefresh": "Actualiser les preuves",
     "reviewState": {

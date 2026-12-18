@@ -144,6 +144,7 @@ export const en = {
     manualOperations: 'Manual cleanup operations',
     manualOperation: 'Manual cleanup',
     reviewRequired: 'Needs review',
+    reviewPathsUnavailable: 'No item paths are available for this review.',
     reviewOperation: 'Settle cleanup checkpoint',
     reviewRefresh: 'Refresh file evidence',
     reviewState: {

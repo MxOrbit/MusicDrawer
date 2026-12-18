@@ -292,6 +292,7 @@
     "manualOperations": "Operasi pembersihan manual",
     "manualOperation": "Pembersihan manual",
     "reviewRequired": "Perlu verifikasi",
+    "reviewPathsUnavailable": "Tidak ada jalur item yang tersedia untuk peninjauan ini.",
     "reviewOperation": "Selesaikan titik pemeriksaan",
     "reviewRefresh": "Muat ulang bukti berkas",
     "reviewState": {

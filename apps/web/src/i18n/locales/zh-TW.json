@@ -292,6 +292,7 @@
     "manualOperations": "手動清理操作",
     "manualOperation": "手動清理",
     "reviewRequired": "待驗證",
+    "reviewPathsUnavailable": "此處暫無可顯示的待核驗路徑。",
     "reviewOperation": "結算清理檢查點",
     "reviewRefresh": "重新整理檔案證據",
     "reviewState": {

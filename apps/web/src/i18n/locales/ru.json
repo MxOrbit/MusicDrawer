@@ -294,6 +294,7 @@
     "manualOperations": "Операции ручной очистки",
     "manualOperation": "Ручная очистка",
     "reviewRequired": "Требуется проверка",
+    "reviewPathsUnavailable": "Для этой проверки нет доступных путей к элементам.",
     "reviewOperation": "Закрыть контрольную точку",
     "reviewRefresh": "Обновить данные о файлах",
     "reviewState": {

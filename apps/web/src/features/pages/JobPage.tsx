@@ -8,6 +8,7 @@ import { ApiError } from '../../api/errors';
 import { isJobActive, processedCount, type Job, type JobOutcome } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
 import { CleanupResults } from '../cleanup/CleanupResults';
+import { CleanupReviewDialog } from '../cleanup/CleanupReviewDialog';
 import { jobView, useViewState } from '../console/viewStore';
 import { DuplicatesPanel } from '../duplicates/DuplicatesPanel';
 import { FileBrowser } from '../files/FileBrowser';
@@ -102,11 +103,18 @@ function JobFrame({ job, children }: { job: Job; children: ReactNode }) {
   const { t } = useTranslation();
   const format = useFormatters();
   const { open } = useShell();
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const titleRef = useRef<HTMLHeadingElement>(null);
   const active = isJobActive(job);
   const cleanup = job.kind === 'cleanup_scan';
   const folder = job.directory === '' ? t('directoryPicker.root') : `/${job.directory}`;
   const listener = isListenerJob(job);
   const repeat = !listener && !active && job.selected_count == null && (cleanup || (job.kind === 'scan' && !job.can_resume));
+
+  function closeReview() {
+    setReviewOpen(false);
+    if (job.reminders.needs_review === 0) titleRef.current?.focus({ preventScroll: true });
+  }
 
   return (
     <div className={classes.page}>
@@ -114,8 +122,8 @@ function JobFrame({ job, children }: { job: Job; children: ReactNode }) {
       <div className={classes.header}>
         <div className={classes.jobTitle}>
           <RunBackLink job={job} />
-          <h2 className={classes.title}>{listener ? `${t('listenerDetail.batch')} · ${job.origin?.plan_name} · ` : ''}{t(`jobKind.${job.kind}`)}</h2>
-          <RunStatusBadges run={job} />
+          <h2 className={classes.title} ref={titleRef} tabIndex={cleanup ? -1 : undefined}>{listener ? `${t('listenerDetail.batch')} · ${job.origin?.plan_name} · ` : ''}{t(`jobKind.${job.kind}`)}</h2>
+          <RunStatusBadges run={job} onReview={cleanup ? () => setReviewOpen(true) : undefined} />
           <TriggerChip job={job} />
           <span className={classes.meta}>
             {job.selected_count != null ? jobScopeLabel(t, job) : <QueuePath path={job.directory} directory />} · {format.dateTime(job.created_at)}
@@ -148,6 +156,7 @@ function JobFrame({ job, children }: { job: Job; children: ReactNode }) {
       <JobFailureAlert job={job} />
       <JobQueueDetails jobId={job.id} />
       {children}
+      {reviewOpen ? <CleanupReviewDialog job={job} onClose={closeReview} /> : null}
     </div>
   );
 }

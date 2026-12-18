@@ -292,6 +292,7 @@
     "manualOperations": "수동 정리 작업",
     "manualOperation": "수동 정리",
     "reviewRequired": "검증 필요",
+    "reviewPathsUnavailable": "이 검토에 사용할 수 있는 항목 경로가 없습니다.",
     "reviewOperation": "정리 체크포인트 확정",
     "reviewRefresh": "파일 증거 새로 고침",
     "reviewState": {

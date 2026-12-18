@@ -292,6 +292,7 @@
     "manualOperations": "手動クリーンアップの操作",
     "manualOperation": "手動クリーンアップ",
     "reviewRequired": "要確認",
+    "reviewPathsUnavailable": "この確認に使用できる項目のパスはありません。",
     "reviewOperation": "クリーンアップを確定",
     "reviewRefresh": "ファイルの証拠を更新",
     "reviewState": {

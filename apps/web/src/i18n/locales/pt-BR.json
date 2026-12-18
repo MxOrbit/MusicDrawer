@@ -293,6 +293,7 @@
     "manualOperations": "Operações de limpeza manual",
     "manualOperation": "Limpeza manual",
     "reviewRequired": "Requer verificação",
+    "reviewPathsUnavailable": "Não há caminhos de itens disponíveis para esta revisão.",
     "reviewOperation": "Concluir ponto de verificação",
     "reviewRefresh": "Atualizar evidências dos arquivos",
     "reviewState": {

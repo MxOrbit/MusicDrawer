@@ -1,4 +1,5 @@
 import { Badge, Group } from '@mantine/core';
+import { IconChevronRight } from '@tabler/icons-react';
 import { motion } from 'motion/react';
 import { useTranslation } from 'react-i18next';
 import type { CleanupOperation } from '../../api/cleanup';
@@ -45,11 +46,16 @@ const RUN_RESULT_COLORS: Record<JobResult, string> = {
   partially_completed: 'gray',
 };
 
-export function RunStatusBadges({ run, compact = false }: { run: Pick<JobRun, 'state' | 'result' | 'reminders'>; compact?: boolean }) {
+export function RunStatusBadges({ run, compact = false, onReview }: {
+  run: Pick<JobRun, 'state' | 'result' | 'reminders'>;
+  compact?: boolean;
+  onReview?: () => void;
+}) {
   const { t } = useTranslation();
   const reduced = useReducedUiMotion();
   const size = compact ? 'xs' : 'sm';
   const { state, result, reminders } = run;
+  const reviewLabel = t('jobReminders.needsReview', { count: reminders.needs_review });
   const badge = (text: string, color: string, status?: string) => (
     <Badge key={status} component={motion.span} className={classes.runBadge} variant="light" size={size} color={color}
       initial={reduced ? false : { opacity: 0.55 }} animate={{ opacity: 1 }}>{text}</Badge>
@@ -58,7 +64,13 @@ export function RunStatusBadges({ run, compact = false }: { run: Pick<JobRun, 's
     <Group gap={4} className={classes.runBadges}>
       {badge(t(`jobStatus.${state}`), RUN_STATE_COLORS[state], state)}
       {result === null ? null : badge(runResultLabel(t, result), RUN_RESULT_COLORS[result], result)}
-      {reminders.needs_review > 0 ? badge(t('jobReminders.needsReview', { count: reminders.needs_review }), 'yellow') : null}
+      {reminders.needs_review > 0 && (onReview ? (
+        <Badge component="button" type="button" className={`${classes.runBadge} ${classes.reviewBadge} mantine-focus-auto`}
+          color="yellow" variant="light" size={size} aria-haspopup="dialog"
+          rightSection={<IconChevronRight size={12} aria-hidden />} onClick={onReview}>
+          {reviewLabel}
+        </Badge>
+      ) : badge(reviewLabel, 'yellow'))}
       {reminders.related_incomplete > 0 ? badge(t('jobReminders.relatedIncomplete', { count: reminders.related_incomplete }), 'orange') : null}
     </Group>
   );

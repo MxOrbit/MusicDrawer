@@ -292,6 +292,7 @@
     "manualOperations": "मैन्युअल सफ़ाई के काम",
     "manualOperation": "मैन्युअल सफ़ाई",
     "reviewRequired": "सत्यापन आवश्यक",
+    "reviewPathsUnavailable": "इस समीक्षा के लिए आइटम पथ उपलब्ध नहीं हैं।",
     "reviewOperation": "सफ़ाई चेकपॉइंट निपटाएँ",
     "reviewRefresh": "फ़ाइल साक्ष्य ताज़ा करें",
     "reviewState": {

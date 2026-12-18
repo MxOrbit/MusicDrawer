@@ -292,6 +292,7 @@
     "manualOperations": "Manuelle Bereinigungen",
     "manualOperation": "Manuelle Bereinigung",
     "reviewRequired": "Prüfung erforderlich",
+    "reviewPathsUnavailable": "Für diese Prüfung sind keine Elementpfade verfügbar.",
     "reviewOperation": "Bereinigungsstand abschließen",
     "reviewRefresh": "Dateinachweise aktualisieren",
     "reviewState": {

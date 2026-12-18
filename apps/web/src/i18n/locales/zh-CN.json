@@ -292,6 +292,7 @@
     "manualOperations": "手动清理操作",
     "manualOperation": "手动清理",
     "reviewRequired": "待核验",
+    "reviewPathsUnavailable": "此处暂无可显示的待核验路径。",
     "reviewOperation": "结算清理检查点",
     "reviewRefresh": "刷新文件证据",
     "reviewState": {

@@ -293,6 +293,7 @@
     "manualOperations": "Operaciones de limpieza manual",
     "manualOperation": "Limpieza manual",
     "reviewRequired": "Requiere verificación",
+    "reviewPathsUnavailable": "No hay rutas de elementos disponibles para esta revisión.",
     "reviewOperation": "Cerrar el punto de control",
     "reviewRefresh": "Actualizar evidencias",
     "reviewState": {

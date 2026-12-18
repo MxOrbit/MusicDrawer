@@ -293,6 +293,7 @@
     "manualOperations": "Operazioni di pulizia manuale",
     "manualOperation": "Pulizia manuale",
     "reviewRequired": "Da verificare",
+    "reviewPathsUnavailable": "Non sono disponibili percorsi degli elementi per questa verifica.",
     "reviewOperation": "Concludi il punto di ripristino",
     "reviewRefresh": "Aggiorna le prove sui file",
     "reviewState": {
