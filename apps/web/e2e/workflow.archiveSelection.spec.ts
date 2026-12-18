@@ -389,6 +389,8 @@ for (const locale of ['de', 'ru']) {
       const albums = archiveRule(panel, 'albums');
       await albums.getByRole('radio', { name: selectionLabel('strategy.merge'), exact: true }).check();
       await albums.getByRole('checkbox', { name: selectionLabel('unify'), exact: true }).check();
+      await openArchiveSection(albums, 'online');
+      await albums.getByRole('checkbox', { name: text('archiveAlbums.lookupReleaseDate'), exact: true }).check();
       const preference = albums.getByRole('radiogroup', { name: selectionLabel('preferenceLabel'), exact: true });
       const target = preference.getByRole('radio', { name: selectionLabel('preference.target'), exact: true });
       const online = preference.getByRole('radio', { name: selectionLabel('preference.online'), exact: true });
