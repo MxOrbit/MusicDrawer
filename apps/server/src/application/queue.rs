@@ -36,7 +36,7 @@ use std::{
     fmt,
     future::Future,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     task::{Context, Poll},
     time::Duration,
 };
@@ -46,6 +46,7 @@ use tokio::{
 };
 
 type DeleteReplies = HashMap<String, oneshot::Sender<Result<DuplicateGroup>>>;
+type RefinementDirectories = HashMap<PathBuf, Weak<tokio::sync::Mutex<()>>>;
 
 pub(super) const ACTIVE_FILES: usize = 12;
 
@@ -87,6 +88,7 @@ pub(super) struct Queue {
     pub(super) cancellations: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
     scopes: Arc<Mutex<Reservations>>,
     scope_changed: Arc<tokio::sync::Notify>,
+    refinement_directories: Arc<Mutex<RefinementDirectories>>,
     pub(super) active_files: Arc<Semaphore>,
     pub(super) file_busy_timeout: Duration,
     pub(super) delete_replies: Arc<Mutex<DeleteReplies>>,
@@ -100,6 +102,7 @@ impl Queue {
             cancellations: Default::default(),
             scopes: Default::default(),
             scope_changed: Default::default(),
+            refinement_directories: Default::default(),
             active_files: Arc::new(Semaphore::new(ACTIVE_FILES)),
             file_busy_timeout,
             delete_replies: Default::default(),
@@ -140,6 +143,25 @@ impl Drop for Lease {
 }
 
 impl Queue {
+    pub(super) async fn lock_refinement_directory(
+        &self,
+        path: &str,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+        let mut parent = normalized_path(path);
+        parent.pop();
+        let lane = {
+            let mut directories = self.refinement_directories.lock().unwrap();
+            directories.retain(|_, lane| lane.strong_count() != 0);
+            let entry = directories.entry(parent).or_default();
+            entry.upgrade().unwrap_or_else(|| {
+                let lane = Arc::new(tokio::sync::Mutex::new(()));
+                *entry = Arc::downgrade(&lane);
+                lane
+            })
+        };
+        interruptible(lane.lock_owned()).await
+    }
+
     /// Single-item executors bypass the streaming dispatcher. They still
     /// share its per-application budget, acquiring before any writer lock.
     pub(super) async fn active_slot(&self) -> Result<OwnedSemaphorePermit> {
@@ -794,6 +816,14 @@ impl Application {
                 }
                 let op = Operation::restore(job.kind, &payload)?;
                 if !self.replan_music_input(job, path, &op).await? {
+                    let _directory = match &op {
+                        Operation::Tag(intent) if job.kind == JobKind::Refine => Some(
+                            self.queue
+                                .lock_refinement_directory(intent.source_path())
+                                .await?,
+                        ),
+                        _ => None,
+                    };
                     return self.apply(job, path.to_owned(), op).await;
                 }
             }

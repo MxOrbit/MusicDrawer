@@ -528,6 +528,9 @@ impl Application {
                 .await;
         };
         let _lease = self.queue.reserve(&job.id, &path, &[&input.path])?;
+        // Tag staging and publication take an exclusive flock on the parent.
+        // Let sibling edits queue here before their read or write can hit it.
+        let _directory = self.queue.lock_refinement_directory(&input.path).await?;
         let SavedEdit {
             patch,
             expected,

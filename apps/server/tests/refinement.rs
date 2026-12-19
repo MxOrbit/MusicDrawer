@@ -363,6 +363,40 @@ fn change_tags(path: &Path, update: impl FnOnce(&mut Tag)) -> Result<()> {
 }
 
 #[tokio::test]
+async fn bulk_refinement_of_siblings_never_waits_for_its_own_file_locks() -> Result<()> {
+    let fixture = Fixture::new(Providers::new()?).await?;
+    let paths: Vec<_> = (0..16)
+        .map(|index| format!("Inbox/Track {index:02}.wav"))
+        .collect();
+    for path in &paths {
+        write_wav(&fixture.root.path().join(path), path, None)?;
+    }
+    fixture.scan().await?;
+    let mut ids = Vec::with_capacity(paths.len());
+    for path in &paths {
+        ids.push(fixture.file_id(path).await?);
+    }
+
+    let (job, rows) = fixture
+        .submit(json!({
+            "kind":"bulk_patch", "file_ids":ids,
+            "patch":{"set":{"album":"Reviewed album"}}
+        }))
+        .await?;
+    assert_eq!(rows.len(), paths.len());
+    assert!(
+        rows.iter()
+            .all(|row| row.result.status == ItemStatus::Updated)
+    );
+    let (status, stats) = fixture
+        .json("GET", &format!("/api/jobs/{}/stats", job.id), Value::Null)
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stats["stages"]["file_wait_ms"], 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn bulk_refinement_can_publish_in_an_independent_directory_while_one_is_locked() -> Result<()>
 {
     use rustix::fs::{FlockOperation, flock};

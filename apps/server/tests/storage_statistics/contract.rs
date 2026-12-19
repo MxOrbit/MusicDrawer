@@ -189,7 +189,7 @@ pub(super) async fn contract(url: &str, store: &Store) -> Result<()> {
     track.end_file_wait().await?;
     track.end_file_wait().await?;
     track
-        .stage(Stage::Write, sleep(Duration::from_millis(3)))
+        .scope(track.stage(Stage::Write, sleep(Duration::from_millis(3))))
         .await;
     let mut item = super::item("live/现场/a.flac");
     item.updated_fields = vec![TagField::Title];
