@@ -228,31 +228,48 @@ impl Stage {
         Ok(stage)
     }
 
-    pub(super) fn retire_restored_directory(&self, root: &Path) -> Result<bool> {
+    // After a container restart only the ancestors above the music root may
+    // differ. This exception permits retiring an empty workspace, never
+    // resuming a move or deleting the original directory.
+    fn lock_restored_directory(
+        &self,
+        root: &Path,
+        parent: &PinnedDirectory,
+        name: &str,
+    ) -> Result<Option<PinnedDirectory>> {
         if self.kind != CleanupEntryKind::Directory
             || self.moved.is_some()
             || self.edited.is_some()
             || self.replacement.is_some()
         {
-            return Ok(false);
+            return Ok(None);
         }
-        self.verify_workspace_name()?;
-        let (parent, name) = open_parent(root, &self.path)?;
-        // A new container can have different ancestors above the same library mount.
         let root_index = root.components().count() - 1;
         if self.parents.get(root_index..) != Some(&parent.ancestors[root_index..]) {
-            return Ok(false);
+            return Ok(None);
         }
-        lock_parent(&parent, &self.path)?;
-        let Some(visible) = read_entry(&parent, name)? else {
-            return Ok(false);
+        lock_parent(parent, &self.path)?;
+        let Some(visible) = read_entry(parent, name)? else {
+            return Ok(None);
         };
         if !self.original.matches(&visible, self.original.links)
-            || self.is_replacement(&parent, name, &visible)
+            || self.is_replacement(parent, name, &visible)
         {
-            return Ok(false);
+            return Ok(None);
         }
-        let _directory = lock_empty_dir(&parent, name, &self.path)?;
+        let directory = lock_empty_dir(parent, name, &self.path)?;
+        if EntryIdentity::of(&fs::fstat(&directory)?) != self.original.identity {
+            return Ok(None);
+        }
+        Ok(Some(directory))
+    }
+
+    pub(super) fn retire_restored_directory(&self, root: &Path) -> Result<bool> {
+        self.verify_workspace_name()?;
+        let (parent, name) = open_parent(root, &self.path)?;
+        let Some(_directory) = self.lock_restored_directory(root, &parent, name)? else {
+            return Ok(false);
+        };
         let workspace = self.workspace_name();
         if read_entry(&parent, &workspace)?.is_some() {
             retire(&parent, &workspace, &self.workspace_id)?;
@@ -267,7 +284,14 @@ impl Stage {
         use crate::domain::cleanup::CleanupReviewState::{DestinationOccupied, Ready, Unverified};
         self.verify_workspace_name()?;
         let (parent, name) = open_parent(root, &self.path)?;
-        ensure!(parent.ancestors == self.parents, conflict(&self.path));
+        let restored = if parent.ancestors != self.parents {
+            let Some(directory) = self.lock_restored_directory(root, &parent, name)? else {
+                return Ok(Unverified);
+            };
+            Some(directory)
+        } else {
+            None
+        };
         let visible = read_entry(&parent, name)?;
         let stage_name = self.workspace_name();
         let Some(stat) = read_entry(&parent, &stage_name)? else {
@@ -284,6 +308,9 @@ impl Stage {
             conflict(&self.path)
         );
         let slot = read_entry(&workspace, SLOT)?;
+        if restored.is_some() && slot.is_some() {
+            return Ok(Unverified);
+        }
         workspace_contents(&workspace, slot.is_some())?;
         for directory in [&parent, &workspace] {
             fs::accessat(
@@ -346,7 +373,13 @@ impl Stage {
                 Some(&Errno::NOENT | &Errno::NOTDIR | &Errno::LOOP) => conflict(&self.path),
                 _ => error,
             })?;
-        ensure!(parent.ancestors == self.parents, conflict(&self.path));
+        if parent.ancestors != self.parents {
+            ensure!(
+                cancel_only && self.retire_restored_directory(root)?,
+                conflict(&self.path)
+            );
+            return Ok(Step::Restored);
+        }
         lock_parent(&parent, &self.path)?;
         let visible = read_entry(&parent, name)?;
         let stage_name = self.workspace_name();

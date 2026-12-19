@@ -774,6 +774,120 @@ async fn ambiguous_cleanup_target_retains_its_checkpoint_and_allows_disjoint_wor
 }
 
 #[tokio::test]
+async fn manual_review_releases_a_restored_directory_after_container_replacement() -> Result<()> {
+    use crate::domain::cleanup::CleanupReviewState;
+
+    let temp = tempfile::tempdir()?;
+    let app = isolated_app(temp.path()).await?;
+    let key = app.inventory_root_key()?;
+    let path = "Album/CD1";
+    disk::create_dir_all(app.root.join(path))?;
+    disk::create_dir(app.root.join("Album/CD2"))?;
+    disk::create_dir(app.root.join("Album/CD3"))?;
+    let mut job = queued(JobKind::CleanupScan, String::new())?;
+    job.status = JobStatus::Running;
+    job.cleanup_scan = Some(CleanupOptions::default());
+    app.store.create_scoped(&job, key).await?;
+    app.run_cleanup_scan(&job).await?;
+    let operation = app
+        .store
+        .enqueue_cleanup(
+            &job.id,
+            key,
+            &CleanupRequest {
+                request_id: uuid::Uuid::new_v4().to_string(),
+                items: vec![target("Album", None)],
+            },
+        )
+        .await?
+        .context("directory cleanup")?;
+    let position = app.store.admission_queue().await?[0].position;
+    let claim = || {
+        app.store.claim_task(
+            &operation.id,
+            position,
+            key,
+            SystemClock.now(),
+            NonZeroUsize::MIN,
+        )
+    };
+    assert!(matches!(claim().await?, Dispatch::Claimed(_)));
+    let (parent, name) = open_parent(&app.root, path)?;
+    let original = read_entry(&parent, name)?.context("original")?;
+    let stage = Stage::prepare(
+        &app.root,
+        path,
+        CleanupEntryKind::Directory,
+        &original,
+        false,
+        &parent.ancestors,
+    )?;
+    let workspace = app.root.join(stage.workspace_path());
+    let slot = workspace.join(stage::SLOT);
+    disk::rename(app.root.join(path), &slot)?;
+    disk::rename(&slot, app.root.join(path))?;
+    let mut saved = serde_json::to_value(stage)?;
+    saved["parents"][0]["inode"] = serde_json::json!(0);
+    let journal = Journal {
+        planned: 4,
+        active: Some(Box::new(serde_json::from_value(saved.clone())?)),
+        ..Journal::default()
+    };
+    app.save_cleanup_checkpoint(&operation.id, 1, &journal)
+        .await?;
+    app.run_manual_cleanup(&job.id, &operation.id).await?;
+    app.store.recover_queue(key, SystemClock.now()).await?;
+
+    // A different library root or a newly occupied workspace must stay protected.
+    saved["parents"][app.root.components().count() - 1]["inode"] = serde_json::json!(0);
+    let wrong_root: Stage = serde_json::from_value(saved)?;
+    assert!(wrong_root.review(&app.root)? == CleanupReviewState::Unverified);
+    disk::write(&slot, b"unrelated")?;
+    assert!(!app.review_cleanup_operation(&job.id, &operation.id).await?);
+    assert_eq!(disk::read(&slot)?, b"unrelated");
+    disk::remove_file(&slot)?;
+    let checks = app
+        .inspect_cleanup_operation(&job.id, &operation.id)
+        .await?;
+    assert_eq!(checks.len(), 1);
+    assert!(checks[0].state == CleanupReviewState::Ready);
+    assert!(workspace.exists());
+    assert!(app.review_cleanup_operation(&job.id, &operation.id).await?);
+    app.store.recover_queue(key, SystemClock.now()).await?;
+    assert!(matches!(claim().await?, Dispatch::Claimed(_)));
+    app.run_manual_cleanup(&job.id, &operation.id).await?;
+    assert!(!workspace.exists());
+    assert_eq!(read_entry(&parent, name)?.unwrap().st_ino, original.st_ino);
+    assert!(
+        app.store
+            .pending_cleanup_checkpoints(key, None)
+            .await?
+            .is_empty()
+    );
+    let mut next = queued(JobKind::CleanupScan, String::new())?;
+    next.cleanup_scan = Some(CleanupOptions::default());
+    let next = app.submit_manual(next, None, None, false).await?;
+    let queue = app.queue_snapshot().await?;
+    let scan = queue.iter().find(|node| node.id == next.id).unwrap();
+    assert!(scan.recovery_conflicts.is_empty());
+    assert!(app.store.claim_dispatch(&next.id, scan.position).await?);
+    app.run(&next).await?;
+    assert!(
+        app.store
+            .items(&next.id, 0, 1, Some("recovery_unavailable"))
+            .await?
+            .is_empty()
+    );
+    let album = app
+        .store
+        .cleanup_entry(&next.id, &entry_id("Album"), None)
+        .await?
+        .context("restored album is discoverable again")?;
+    assert!(album.entry.selectable);
+    Ok(())
+}
+
+#[tokio::test]
 async fn startup_retires_only_the_already_restored_automatic_cleanup_directory() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let app = isolated_app(temp.path()).await?;
