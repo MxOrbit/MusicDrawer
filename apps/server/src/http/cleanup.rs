@@ -17,8 +17,8 @@ use crate::{
     domain::{
         cleanup::{
             CleanupFilter, CleanupMemberPage, CleanupOperation, CleanupOperationItemPage,
-            CleanupOperationPage, CleanupPage, CleanupPreview, CleanupReason, CleanupRequest,
-            CleanupReviewItem,
+            CleanupOperationPage, CleanupPage, CleanupPreview, CleanupReason,
+            CleanupRecoverySource, CleanupRequest, CleanupReviewItem,
         },
         jobs::{Job, JobKind},
     },
@@ -76,6 +76,7 @@ pub(super) fn routes() -> Router<Application> {
     Router::new()
         .route("/jobs/{id}/cleanup/candidates", get(candidates))
         .route("/jobs/{id}/cleanup/selection", get(selection))
+        .route("/jobs/{id}/cleanup/recovery/{source}", get(recovery_source))
         .route(
             "/jobs/{id}/cleanup/operations",
             get(operations).post(start_operation),
@@ -221,6 +222,32 @@ pub(super) async fn cancel_operation(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(super) struct RecoveryQuery {
+    path: String,
+}
+
+#[utoipa::path(get, path="/api/jobs/{id}/cleanup/recovery/{source}", operation_id="get_cleanup_recovery_source",
+    params(("id"=String, Path), ("source"=String, Path), RecoveryQuery),
+    responses((status=200, body=CleanupRecoverySource), (status=400, body=ErrorBody), (status=404, body=ErrorBody)))]
+pub(super) async fn recovery_source(
+    State(app): State<Application>,
+    Path((id, source)): Path<(String, String)>,
+    query: Result<Query<RecoveryQuery>, QueryRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    let Query(query) = query.map_err(|_| invalid_query())?;
+    if query.path.len() > 4096 || query.path.contains('\0') {
+        return Err(invalid_query());
+    }
+    cleanup_job(&app, &id).await?;
+    let source = app
+        .cleanup_recovery_source(&id, &source, &query.path)
+        .await
+        .map_err(internal)?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(source)))
+}
+
 #[utoipa::path(get, path="/api/jobs/{id}/cleanup/operations/{operation}/review", operation_id="inspect_cleanup_operation",
     params(("id"=String, Path), ("operation"=String, Path)), responses(
     (status=200, body=Vec<CleanupReviewItem>), (status=404, body=ErrorBody)))]
@@ -228,7 +255,10 @@ pub(super) async fn inspect_operation(
     State(app): State<Application>,
     Path((id, operation)): Path<(String, String)>,
 ) -> Result<Json<Vec<CleanupReviewItem>>, ApiError> {
-    cleanup_job(&app, &id).await?;
+    let job = lookup(&app, &id).await?;
+    if !matches!(job.kind, JobKind::CleanupScan | JobKind::LibraryDelete) {
+        return Err(ApiError(StatusCode::NOT_FOUND, "job_not_found"));
+    }
     app.inspect_cleanup_operation(&id, &operation)
         .await
         .map(Json)

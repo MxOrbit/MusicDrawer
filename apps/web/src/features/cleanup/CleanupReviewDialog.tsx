@@ -1,5 +1,6 @@
 import { Button, Group, Loader, Stack, Text } from '@mantine/core';
 import { keepPreviousData, useInfiniteQuery } from '@tanstack/react-query';
+import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../../api/ApiProvider';
 import type { Job } from '../../api/types';
@@ -8,12 +9,22 @@ import { FileErrorList } from '../jobs/FileDiagnostics';
 import { reasonLabel } from '../jobs/labels';
 import { jobKeys } from '../jobs/queries';
 import { CleanupItemResult } from './CleanupItemResult';
+import { CleanupProtection } from './CleanupProtection';
 import { QueryError } from './CleanupPaging';
 import classes from './Cleanup.module.css';
 
 const PAGE_SIZE = 50;
 
-export function CleanupReviewDialog({ job, onClose }: { job: Job; onClose: () => void }) {
+function TechnicalDetails({ children }: { children: ReactNode }) {
+  const { t } = useTranslation();
+  return <details><summary>{t('cleanup.recoveryGuide.technical')}</summary>{children}</details>;
+}
+
+export function CleanupReviewDialog({ job, onClose, onRescan }: {
+  job: Job;
+  onClose: () => void;
+  onRescan?: () => void;
+}) {
   const { t } = useTranslation();
   const api = useApi();
   const count = job.reminders.needs_review;
@@ -68,9 +79,12 @@ export function CleanupReviewDialog({ job, onClose }: { job: Job; onClose: () =>
             {[...reviewsById.values()].map(({ file: { id, result }, details }) => (
               <li key={id}>
                 <Text size="sm" ff="monospace" fw={600}><bdi>{result.path ? `/${result.path}` : t('directoryPicker.root')}</bdi></Text>
-                {result.reason ? <Text size="sm">{result.reason === 'recovery_unavailable'
-                  ? t('cleanup.resultReason.protected') : reasonLabel(t, result.reason)}</Text> : null}
-                {details.file_errors.length > 0 ? <FileErrorList errors={details.file_errors} /> : null}
+                {result.reason === 'recovery_unavailable' ? (
+                  <CleanupProtection scanId={job.id} sources={details.recovery_sources ?? []}
+                    path={result.path} onClose={onClose} onRescan={onRescan} />
+                ) : result.reason ? <Text size="sm">{reasonLabel(t, result.reason)}</Text> : null}
+                {details.file_errors.length > 0
+                  ? <TechnicalDetails><FileErrorList errors={details.file_errors} /></TechnicalDetails> : null}
               </li>
             ))}
           </ul>
@@ -88,13 +102,17 @@ export function CleanupReviewDialog({ job, onClose }: { job: Job; onClose: () =>
         {count > 0 && showOperation ? (
           <Stack gap="xs" component="section" aria-label={t('cleanup.automaticStage')}>
             <Text component="h3" size="sm" fw={600}>{t('cleanup.automaticStage')}</Text>
-            {showOperationError ? <Text size="sm" className={classes.detailPath}><bdi>{operationError}</bdi></Text> : null}
+            <CleanupProtection scanId={job.id} sources={[job.id]} path={job.directory}
+              onClose={onClose} onRescan={onRescan} />
+            {showOperationError ? (
+              <TechnicalDetails><Text size="sm" className={classes.detailPath}><bdi>{operationError}</bdi></Text></TechnicalDetails>
+            ) : null}
             {automaticResults.size > 0 ? (
               <ul className={classes.operationItems}>
                 {[...automaticResults.values()].map(({ id, path, result }) => (
                   <li key={id}>
                     <Text size="sm" ff="monospace" fw={600}><bdi>{path ? `/${path}` : t('directoryPicker.root')}</bdi></Text>
-                    {result ? <CleanupItemResult result={result} path={path} /> : null}
+                    {result ? <TechnicalDetails><CleanupItemResult result={result} path={path} /></TechnicalDetails> : null}
                   </li>
                 ))}
               </ul>
@@ -109,7 +127,7 @@ export function CleanupReviewDialog({ job, onClose }: { job: Job; onClose: () =>
           </Stack>
         ) : null}
         {count > 0 && job.failure && job.failure.message !== operation?.error
-          && (job.reason === 'cleanup_conflict' || pathsMissing) ? <FileErrorList errors={[job.failure]} /> : null}
+          && (job.reason === 'cleanup_conflict' || pathsMissing) ? <TechnicalDetails><FileErrorList errors={[job.failure]} /></TechnicalDetails> : null}
         {pathsMissing ? <Text size="sm" c="dimmed">{t('cleanup.reviewPathsUnavailable')}</Text> : null}
       </Stack>
     </MotionModal>

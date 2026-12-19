@@ -732,6 +732,9 @@ export function createFakeApi(state: FakeApiState) {
     async cancelCleanupOperation() {
       throw new ApiError(404, 'cleanup_operation_not_found', 'Operation unavailable');
     },
+    async getCleanupRecoverySource() {
+      return { kind: 'unknown' };
+    },
     async inspectCleanupOperation() {
       return [];
     },

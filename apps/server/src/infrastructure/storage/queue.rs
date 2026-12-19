@@ -1030,6 +1030,34 @@ mod tests {
         );
         assert_eq!(store.prune_job_history(i64::MAX, 10).await?, 0);
         assert!(store.snapshot(&scan.id).await?.is_some());
+        let recovery =
+            serde_json::to_value(store.cleanup_recovery_duplicate(root, "review").await?)?;
+        assert_eq!(recovery["kind"], "duplicate_deletion");
+        assert_eq!(recovery["job_id"], scan.id);
+        assert_eq!(recovery["operation_id"], "review");
+        assert_eq!(recovery["group_id"], "group");
+        assert_eq!(recovery["paths"], serde_json::json!(paths));
+        assert_eq!(recovery["state"], "needs_review");
+
+        // A completed group remains addressable after its queue row is retired.
+        sqlx::query("UPDATE duplicate_groups SET state = 'resolved', action = NULL, completed_operation = 'review' WHERE job_id = $1")
+            .bind(&scan.id)
+            .execute(pool)
+            .await?;
+        sqlx::query("DELETE FROM duplicate_queue WHERE id = 'review'")
+            .execute(pool)
+            .await?;
+        let receipt =
+            serde_json::to_value(store.cleanup_recovery_duplicate(root, "review").await?)?;
+        assert_eq!(receipt["state"], "resolved");
+        assert_eq!(receipt["job_id"], scan.id);
+        assert_eq!(receipt["group_id"], "group");
+        assert!(
+            store
+                .cleanup_recovery_duplicate("other-root", "review")
+                .await?
+                .is_none()
+        );
         Ok(())
     }
 

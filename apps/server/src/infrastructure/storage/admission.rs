@@ -12,7 +12,7 @@ use crate::{
     application::cleanup::{add_cleanup_recovery_scope, add_cleanup_target_scope},
     domain::{
         admission::{Scope, normalized_path},
-        cleanup::CleanupCandidate,
+        cleanup::{CleanupCandidate, CleanupRecoveryStatus},
         jobs::{Job, JobKind, JobStatus, TagSelection},
         music_unit::{is_lyric, language_base, stem},
         organization::{ArchiveOutput, album_root_for},
@@ -389,6 +389,193 @@ macro_rules! admission_claims {
 }
 
 impl Store {
+    pub(crate) async fn cleanup_recovery_duplicate(
+        &self,
+        root: &str,
+        id: &str,
+    ) -> Result<Option<crate::domain::cleanup::CleanupRecoverySource>> {
+        use crate::domain::cleanup::CleanupRecoverySource;
+
+        with_pool!(&self.pool, pool, {
+            let operation: Option<(String, String, Option<String>, String)> = sqlx::query_as(
+                "SELECT g.job_id, g.group_id, d.paths, g.state FROM duplicate_groups g
+                 JOIN jobs j ON j.id = g.job_id
+                 LEFT JOIN duplicate_queue d ON d.job_id = g.job_id AND d.group_id = g.group_id AND d.id = $2
+                 WHERE j.root_key = $1 AND (d.id IS NOT NULL OR g.completed_operation = $2)",
+            )
+            .bind(root)
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+            operation
+                .map(|(job_id, group_id, paths, state)| {
+                    let paths: Vec<String> = paths
+                        .as_deref()
+                        .map(serde_json::from_str)
+                        .transpose()?
+                        .unwrap_or_default();
+                    let state = match state.as_str() {
+                        "resolved" => CleanupRecoveryStatus::Resolved,
+                        "deleting" => CleanupRecoveryStatus::NeedsReview,
+                        _ => CleanupRecoveryStatus::Unavailable,
+                    };
+                    Ok(CleanupRecoverySource::DuplicateDeletion {
+                        job_id,
+                        operation_id: id.to_owned(),
+                        group_id,
+                        paths,
+                        state,
+                    })
+                })
+                .transpose()
+        })
+    }
+
+    pub(crate) async fn cleanup_recovery_task_status(
+        &self,
+        root: &str,
+        id: &str,
+    ) -> Result<Option<CleanupRecoveryStatus>> {
+        with_pool!(&self.pool, pool, {
+            let completed: Option<bool> = sqlx::query_scalar(concat!(
+                admission_claims!(),
+                " SELECT j.status IN ('completed', 'partially_completed')
+                        AND NOT EXISTS (SELECT 1 FROM interrupted_publications p
+                                        WHERE p.job_id = j.id OR p.run_id = j.id)
+                  FROM jobs j WHERE j.root_key = $1 AND j.id = $2",
+            ))
+            .bind(root)
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+            Ok(completed.map(|completed| {
+                if completed {
+                    CleanupRecoveryStatus::Resolved
+                } else {
+                    CleanupRecoveryStatus::Unavailable
+                }
+            }))
+        })
+    }
+
+    pub(crate) async fn cleanup_recovery_workflow_step(
+        &self,
+        id: &str,
+    ) -> Result<Option<crate::domain::cleanup::CleanupRecoveryWorkflowStep>> {
+        with_pool!(&self.pool, pool, {
+            let step: Option<(String, i64)> =
+                sqlx::query_as("SELECT run_id, ordinal FROM workflow_steps WHERE step_id = $1")
+                    .bind(id)
+                    .fetch_optional(pool)
+                    .await?;
+            Ok(step.map(
+                |(run_id, ordinal)| crate::domain::cleanup::CleanupRecoveryWorkflowStep {
+                    run_id,
+                    ordinal,
+                },
+            ))
+        })
+    }
+
+    pub(crate) async fn cleanup_recovery_operation(
+        &self,
+        root: &str,
+        source: &str,
+        path: &str,
+    ) -> Result<Option<(String, bool, bool, CleanupRecoveryStatus)>> {
+        use CleanupRecoveryStatus as Status;
+
+        let begin = match &self.pool {
+            Pool::Postgres(_) => "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+            Pool::Sqlite(_) => "BEGIN",
+        };
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin_with(begin).await?;
+            let operation: Option<(String, bool, bool, String)> = sqlx::query_as(
+                "SELECT o.job_id, o.position IS NOT NULL, j.kind = 'library_delete', o.status
+                 FROM cleanup_operations o JOIN jobs j ON j.id = o.job_id
+                 WHERE j.root_key = $1 AND o.id = $2",
+            )
+            .bind(root)
+            .bind(source)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some((job, manual, library_delete, status)) = operation else {
+                tx.commit().await?;
+                return Ok(None);
+            };
+            if matches!(status.as_str(), "queued" | "running") {
+                tx.commit().await?;
+                return Ok(Some((job, manual, library_delete, Status::Pending)));
+            }
+
+            let checkpoints: Vec<(String, String)> = sqlx::query_as(
+                "SELECT path, checkpoint FROM cleanup_targets
+                 WHERE operation_id = $1 AND checkpoint IS NOT NULL",
+            )
+            .bind(source)
+            .fetch_all(&mut *tx)
+            .await?;
+            let mut observed = Scope::cleanup_targets();
+            observed.add_cleanup_path(path, true);
+            let mut retained = Scope::cleanup_targets();
+            for (target, checkpoint) in &checkpoints {
+                add_cleanup_recovery_scope(&mut retained, target, checkpoint);
+            }
+            retained.compact();
+            let mut protected = observed.recovery_conflict(&retained).is_some();
+            if !protected && !checkpoints.is_empty() {
+                // Admission protects both endpoints of a managed link. Only
+                // look for an alias when the retained operands do not match.
+                let mut links = sqlx::query_as::<_, (String, String)>(
+                    "SELECT target_path, link_path FROM managed_links WHERE root_key = $1",
+                )
+                .bind(root)
+                .fetch(&mut *tx);
+                while let Some((target, link)) = links.try_next().await? {
+                    let alias = match (retained.covers(&target), retained.covers(&link)) {
+                        (true, false) => link,
+                        (false, true) => target,
+                        _ => continue,
+                    };
+                    let mut operand = Scope::cleanup_targets();
+                    operand.add_cleanup_path(&alias, false);
+                    if observed.recovery_conflict(&operand).is_some() {
+                        protected = true;
+                        break;
+                    }
+                }
+            }
+            let state = match (status.as_str(), protected) {
+                ("interrupted", true) => Status::NeedsReview,
+                ("completed" | "partially_completed" | "cancelled", false) => Status::Resolved,
+                ("interrupted", false) => {
+                    // Startup can retire an individual restored checkpoint
+                    // while preserving the interrupted operation and results.
+                    let mut results = sqlx::query_scalar::<_, String>(
+                        "SELECT path FROM cleanup_targets
+                         WHERE operation_id = $1 AND result IS NOT NULL AND checkpoint IS NULL",
+                    )
+                    .bind(source)
+                    .fetch(&mut *tx);
+                    let mut state = Status::Unavailable;
+                    while let Some(target) = results.try_next().await? {
+                        let mut completed = Scope::cleanup_targets();
+                        completed.add_cleanup_path(&target, true);
+                        if observed.recovery_conflict(&completed).is_some() {
+                            state = Status::Resolved;
+                            break;
+                        }
+                    }
+                    state
+                }
+                _ => Status::Unavailable,
+            };
+            tx.commit().await?;
+            Ok(Some((job, manual, library_delete, state)))
+        })
+    }
+
     pub async fn admission_queue(&self) -> Result<Vec<AdmissionEntry>> {
         self.read_admission_queue(true).await
     }

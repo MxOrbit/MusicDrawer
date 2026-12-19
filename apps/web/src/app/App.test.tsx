@@ -1435,10 +1435,44 @@ describe('queue, resume and history', () => {
     await user.keyboard('{Enter}');
     const dialog = within(await screen.findByRole('dialog', { name: appI18n.t('outcome.needsReview') }));
     expect(await dialog.findByText('/Album/CD1')).toBeVisible();
+    expect(dialog.getByText(message).closest('details')).not.toHaveAttribute('open');
+    await user.click(dialog.getByText(appI18n.t('cleanup.recoveryGuide.technical')));
     expect(dialog.getByText(message)).toBeVisible();
     expect(dialog.queryByText(/track-0002/)).not.toBeInTheDocument();
     await user.keyboard('{Escape}');
     await waitFor(() => expect(reminder).toHaveFocus());
+  });
+
+  it('opens the exact workflow step from a cleanup protection report', async () => {
+    const user = userEvent.setup();
+    const scan = makeJob({
+      id: 'cleanup-scan', kind: 'cleanup_scan', state: 'finished',
+      reminders: { needs_review: 1, related_incomplete: 0 },
+    });
+    const run = makeJob({ id: 'source-run', kind: 'workflow', state: 'finished' });
+    const archive = makeJob({ id: 'archive-step', kind: 'archive_music', state: 'finished' });
+    const tag = makeJob({ id: 'tag-step', kind: 'tag', state: 'finished' });
+    const file = makeJobFile(1, {}, { path: 'Album/CD1', reason: 'recovery_unavailable', status: 'failed' });
+    const { api } = renderApp('/jobs/cleanup-scan', {
+      jobs: [scan, run],
+      items: { [scan.id]: [file] },
+      fileDetails: { [`${scan.id}/${file.id}`]: { file_errors: [], sources: [], recovery_sources: [archive.id] } },
+      workflows: { [run.id]: { involved_files: 0, steps: [
+        { ordinal: 1, key: 'archive', job: archive, attempts: [], cancelled_with_run: false },
+        { ordinal: 2, key: 'tag', job: tag, attempts: [], cancelled_with_run: false },
+      ] } },
+    });
+    vi.spyOn(api, 'getCleanupRecoverySource').mockResolvedValue({
+      kind: 'task', job_id: archive.id, state: 'unavailable', workflow_step: { run_id: run.id, ordinal: 1 },
+    });
+
+    await user.click(await screen.findByRole('button', { name: appI18n.t('jobReminders.needsReview', { count: 1 }) }));
+    const dialog = within(await screen.findByRole('dialog'));
+    const link = await dialog.findByRole('link', { name: appI18n.t('cleanup.recoveryGuide.relatedTask') });
+    expect(link).toHaveAttribute('href', '/jobs/source-run?step=1');
+    await user.click(link);
+    const navigation = await screen.findByRole('navigation', { name: appI18n.t('workflow.steps') });
+    expect(navigation.querySelector('[aria-current="step"]')).toHaveAttribute('href', '/jobs/source-run?step=1');
   });
 
   it('renders scheduled runs as separate history rows at their server positions', async () => {

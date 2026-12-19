@@ -311,7 +311,7 @@ where
         .map(|_| decode_record(row))
         .transpose()?;
     let reason: Option<String> = row.try_get("reason")?;
-    let details = row
+    let mut details = row
         .try_get::<Option<&str>, _>("saved_details")?
         .map(serde_json::from_str::<JobFileDetails>)
         .transpose()?
@@ -360,6 +360,23 @@ where
                 .transpose()?,
         },
     };
+    if row.try_get::<&str, _>("job_kind")? == "cleanup_scan"
+        && file.result.reason.as_deref() == Some("recovery_unavailable")
+        && details.recovery_sources.is_empty()
+    {
+        let prefix = format!(
+            "Unresolved file changes at {:?} from task ",
+            file.result.path
+        );
+        details
+            .recovery_sources
+            .extend(details.file_errors.iter().filter_map(|error| {
+                let id = error.message.strip_prefix(&prefix)?;
+                (error.stage == crate::domain::diagnostics::FileErrorStage::Verify
+                    && uuid::Uuid::parse_str(id).is_ok())
+                .then(|| id.to_owned())
+            }));
+    }
     Ok(JobDiagnostic { file, details })
 }
 
@@ -831,7 +848,9 @@ macro_rules! job_outcome_scope {
         $query
             .push(
                 " FROM (
-                    SELECT i.*, j.root_key, j.kind,
+                    SELECT i.*, j.root_key,
+                        CASE WHEN j.kind = 'scan' AND j.cleanup_scan IS NOT NULL
+                             THEN 'cleanup_scan' ELSE j.kind END AS kind,
                         CASE WHEN j.kind = 'archive_music' AND i.missing <> '[]' THEN 'missing_tags' END AS archive_missing,
                         CASE
                             WHEN i.reason = 'archive_dependency_failed' THEN 'blocked'

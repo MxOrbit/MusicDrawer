@@ -25,3 +25,22 @@ it('inspects the conflict without scheduling recovery and enables settlement whe
   fireEvent.click(submit);
   await waitFor(() => expect(settle).toHaveBeenCalledExactlyOnceWith('scan', 'cleanup'));
 });
+
+it('offers no confirmation after a failed recheck or an empty inspection', async () => {
+  const { api } = createFakeApi({ jobs: [], items: {} });
+  const inspect = vi.spyOn(api, 'inspectCleanupOperation')
+    .mockResolvedValueOnce([{ path: 'Original.lrc', workspace: null, state: 'ready' }])
+    .mockRejectedValueOnce(new Error('Inspection failed'))
+    .mockResolvedValue([]);
+
+  render(<Providers api={api}><CleanupReview jobId="scan" operation="cleanup" /></Providers>);
+  expect(await screen.findByRole('button', { name: en.cleanup.reviewOperation })).toBeVisible();
+  const refresh = screen.getByRole('button', { name: en.cleanup.reviewRefresh });
+  fireEvent.click(refresh);
+  expect(await screen.findByRole('alert')).toHaveTextContent(en.cleanup.reviewFailed);
+  expect(screen.queryByRole('button', { name: en.cleanup.reviewOperation })).toBeNull();
+  fireEvent.click(refresh);
+  expect(await screen.findByText(en.cleanup.recoveryGuide.noEvidence)).toBeVisible();
+  expect(screen.queryByRole('button', { name: en.cleanup.reviewOperation })).toBeNull();
+  expect(inspect).toHaveBeenCalledTimes(3);
+});

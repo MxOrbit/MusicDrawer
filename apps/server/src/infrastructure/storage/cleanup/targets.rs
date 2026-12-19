@@ -510,7 +510,7 @@ impl Store {
             let mut tx = pool.begin().await?;
             let rows = sqlx::query_as(
                 "SELECT t.path, t.checkpoint FROM cleanup_targets t JOIN cleanup_operations o ON o.id = t.operation_id
-                 WHERE o.job_id = $1 AND o.id = $2 AND o.position IS NOT NULL AND o.status = 'interrupted'
+                 WHERE o.job_id = $1 AND o.id = $2 AND o.status = 'interrupted'
                    AND t.checkpoint IS NOT NULL ORDER BY t.ordinal",
             )
             .bind(job_id)

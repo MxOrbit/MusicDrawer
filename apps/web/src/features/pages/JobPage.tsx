@@ -116,6 +116,15 @@ function JobFrame({ job, children }: { job: Job; children: ReactNode }) {
     if (job.reminders.needs_review === 0) titleRef.current?.focus({ preventScroll: true });
   }
 
+  function scanAgain() {
+    closeReview();
+    open({
+      mode: 'action',
+      kind: cleanup ? 'cleanup_scan' : 'scan',
+      target: { kind: 'folder', directory: job.directory },
+    });
+  }
+
   return (
     <div className={classes.page}>
       {active ? <JobStream jobId={job.id} /> : null}
@@ -136,11 +145,7 @@ function JobFrame({ job, children }: { job: Job; children: ReactNode }) {
             <Button
               variant="default"
               size="compact-sm"
-              onClick={() => open({
-                mode: 'action',
-                kind: cleanup ? 'cleanup_scan' : 'scan',
-                target: { kind: 'folder', directory: job.directory },
-              })}
+              onClick={scanAgain}
             >
               {cleanup ? t('cleanup.scanAgain') : t('jobState.scanAgain', { folder })}
             </Button>
@@ -156,7 +161,7 @@ function JobFrame({ job, children }: { job: Job; children: ReactNode }) {
       <JobFailureAlert job={job} />
       <JobQueueDetails jobId={job.id} />
       {children}
-      {reviewOpen ? <CleanupReviewDialog job={job} onClose={closeReview} /> : null}
+      {reviewOpen ? <CleanupReviewDialog job={job} onClose={closeReview} onRescan={repeat ? scanAgain : undefined} /> : null}
     </div>
   );
 }

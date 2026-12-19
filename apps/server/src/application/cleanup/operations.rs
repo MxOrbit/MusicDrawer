@@ -173,6 +173,72 @@ impl Application {
         Ok(accepted)
     }
 
+    pub(crate) async fn cleanup_recovery_source(
+        &self,
+        scan: &str,
+        source: &str,
+        path: &str,
+    ) -> Result<crate::domain::cleanup::CleanupRecoverySource> {
+        use crate::domain::cleanup::CleanupRecoverySource as Source;
+        let root = self.verified_inventory_root().await?;
+        if self.store.root_key(scan).await?.as_deref() != Some(root) {
+            return Ok(Source::Unknown);
+        }
+        let legacy_step = if self.store.root_key(source).await?.as_deref() == Some(root)
+            && self
+                .store
+                .get(source)
+                .await?
+                .is_some_and(|job| job.kind == JobKind::Workflow)
+        {
+            self.legacy_workflow_recovery_step(root, source, path)
+                .await?
+        } else {
+            None
+        };
+        let source = legacy_step.as_deref().unwrap_or(source);
+        if let Some((job_id, manual, library_delete, state)) = self
+            .store
+            .cleanup_recovery_operation(root, source, path)
+            .await?
+        {
+            let operation_id = source.to_owned();
+            return Ok(if manual {
+                Source::ManualCleanup {
+                    job_id,
+                    operation_id,
+                    state,
+                }
+            } else {
+                Source::AutomaticCleanup {
+                    library_delete,
+                    workflow_step: self.store.cleanup_recovery_workflow_step(&job_id).await?,
+                    job_id,
+                    operation_id,
+                    state,
+                }
+            });
+        }
+        if let Some(operation) = self.store.cleanup_recovery_duplicate(root, source).await? {
+            return Ok(operation);
+        }
+        Ok(
+            if let Some(state) = self
+                .store
+                .cleanup_recovery_task_status(root, source)
+                .await?
+            {
+                Source::Task {
+                    job_id: source.to_owned(),
+                    workflow_step: self.store.cleanup_recovery_workflow_step(source).await?,
+                    state,
+                }
+            } else {
+                Source::Unknown
+            },
+        )
+    }
+
     pub(crate) async fn inspect_cleanup_operation(
         &self,
         job_id: &str,

@@ -230,6 +230,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/{id}/cleanup/recovery/{source}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_cleanup_recovery_source"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/{id}/cleanup/selection": {
         parameters: {
             query?: never;
@@ -1283,6 +1299,45 @@ export interface components {
         CleanupPreviewKind: "lyrics" | "cover" | "symlink" | "embedded_lyrics";
         /** @enum {string} */
         CleanupReason: "grace_period" | "missing" | "changed" | "associated" | "link_restored" | "link_unverifiable" | "link_parent_missing" | "new_contents" | "protected" | "dependency_blocked" | "busy" | "io" | "interrupted";
+        CleanupRecoverySource: {
+            /** @enum {string} */
+            kind: "unknown";
+        } | {
+            job_id: string;
+            /** @enum {string} */
+            kind: "manual_cleanup";
+            operation_id: string;
+            state: components["schemas"]["CleanupRecoveryStatus"];
+        } | {
+            job_id: string;
+            /** @enum {string} */
+            kind: "automatic_cleanup";
+            library_delete: boolean;
+            operation_id: string;
+            state: components["schemas"]["CleanupRecoveryStatus"];
+            workflow_step?: null | components["schemas"]["CleanupRecoveryWorkflowStep"];
+        } | {
+            group_id: string;
+            job_id: string;
+            /** @enum {string} */
+            kind: "duplicate_deletion";
+            operation_id: string;
+            paths: string[];
+            state: components["schemas"]["CleanupRecoveryStatus"];
+        } | {
+            job_id: string;
+            /** @enum {string} */
+            kind: "task";
+            state: components["schemas"]["CleanupRecoveryStatus"];
+            workflow_step?: null | components["schemas"]["CleanupRecoveryWorkflowStep"];
+        };
+        /** @enum {string} */
+        CleanupRecoveryStatus: "needs_review" | "pending" | "resolved" | "unavailable";
+        CleanupRecoveryWorkflowStep: {
+            /** Format: int64 */
+            ordinal: number;
+            run_id: string;
+        };
         CleanupRequest: {
             items: components["schemas"]["CleanupTarget"][];
             request_id: string;
@@ -1614,6 +1669,8 @@ export interface components {
             merged?: boolean;
             other_album_plans?: components["schemas"]["AlbumPlan"][];
             partial_album?: boolean;
+            /** @description Operations that protected this path when the scan ran. */
+            recovery_sources?: string[];
             sources: components["schemas"]["SourceLookup"][];
             units_combined?: boolean;
         };
@@ -3166,6 +3223,46 @@ export interface operations {
                 };
             };
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_cleanup_recovery_source: {
+        parameters: {
+            query: {
+                path: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+                source: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CleanupRecoverySource"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

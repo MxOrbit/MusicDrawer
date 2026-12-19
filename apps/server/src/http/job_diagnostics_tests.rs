@@ -14,7 +14,7 @@ use crate::{
     domain::{
         diagnostics::FileErrorStage,
         inventory::{JobOutcome, JobOutcomeCount},
-        jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus},
+        jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, WorkflowStep},
     },
     infrastructure::{providers::Providers, storage::Store},
 };
@@ -83,6 +83,87 @@ async fn setup(base: &Path) -> Result<(Application, Router)> {
     let app = Application::start(root, Store::connect(&url).await?, Providers::new()?);
     let router = crate::http::router(app.clone(), base.join("assets"));
     Ok((app, router))
+}
+
+#[tokio::test]
+async fn cleanup_diagnostics_resolve_a_legacy_recovery_record_from_the_database() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let (app, http) = setup(&temp.path().canonicalize()?).await?;
+    let root = app.inventory_root_key()?;
+    let prior = source(
+        &app.store,
+        root,
+        JobKind::ArchiveMusic,
+        JobStatus::Interrupted,
+    )
+    .await?;
+    let mut scan = queued(JobKind::CleanupScan, String::new())?;
+    scan.status = JobStatus::Completed;
+    scan.cleanup_scan = Some(Default::default());
+    app.store.create_scoped(&scan, root).await?;
+
+    let path = "Album \"Deluxe\"/CD1";
+    let diagnostic = format!("Unresolved file changes at {path:?} from task {}", prior.id);
+    let legacy = JobItem::failed(path.into(), "recovery_unavailable")
+        .with_file_error(FileErrorStage::Verify, diagnostic.clone());
+    assert!(
+        serde_json::to_value(&legacy.details)?
+            .get("recovery_sources")
+            .is_none()
+    );
+    app.store.put_item(&scan.id, &legacy).await?;
+
+    let (rows, _) = request(
+        &http,
+        &format!("/api/jobs/{}/diagnostics?outcomes=needs_review", scan.id),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(rows[0]["details"]["recovery_sources"], json!([prior.id]));
+    assert_eq!(rows[0]["details"]["file_errors"][0]["message"], diagnostic);
+    let (operation, _) = request(
+        &http,
+        &format!(
+            "/api/jobs/{}/cleanup/recovery/{}?path=Album%20%22Deluxe%22%2FCD1",
+            scan.id, prior.id
+        ),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(operation["kind"], "task");
+    assert_eq!(operation["job_id"], prior.id);
+    let run = queued(JobKind::Workflow, String::new())?;
+    let step = queued(JobKind::Scan, String::new())?;
+    app.store
+        .create_workflow(
+            &run,
+            root,
+            &[WorkflowStep {
+                key: "scan".into(),
+                job: step.clone(),
+                files: None,
+            }],
+        )
+        .await?;
+    let (operation, _) = request(
+        &http,
+        &format!(
+            "/api/jobs/{}/cleanup/recovery/{}?path=Album",
+            scan.id, step.id
+        ),
+        None,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(operation["job_id"], step.id);
+    assert_eq!(
+        operation["workflow_step"],
+        json!({ "run_id": run.id, "ordinal": 1 })
+    );
+    app.shutdown().await;
+    Ok(())
 }
 
 #[tokio::test]

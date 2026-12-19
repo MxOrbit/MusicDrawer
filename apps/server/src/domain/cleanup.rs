@@ -240,6 +240,51 @@ pub(crate) struct CleanupReviewItem {
 }
 
 #[derive(Debug, Serialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum CleanupRecoverySource {
+    Unknown,
+    ManualCleanup {
+        job_id: String,
+        operation_id: String,
+        state: CleanupRecoveryStatus,
+    },
+    AutomaticCleanup {
+        job_id: String,
+        operation_id: String,
+        library_delete: bool,
+        workflow_step: Option<CleanupRecoveryWorkflowStep>,
+        state: CleanupRecoveryStatus,
+    },
+    DuplicateDeletion {
+        job_id: String,
+        operation_id: String,
+        group_id: String,
+        paths: Vec<String>,
+        state: CleanupRecoveryStatus,
+    },
+    Task {
+        job_id: String,
+        workflow_step: Option<CleanupRecoveryWorkflowStep>,
+        state: CleanupRecoveryStatus,
+    },
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct CleanupRecoveryWorkflowStep {
+    pub(crate) run_id: String,
+    pub(crate) ordinal: i64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CleanupRecoveryStatus {
+    NeedsReview,
+    Pending,
+    Resolved,
+    Unavailable,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct CleanupOperationItem {
     pub(crate) target: CleanupTarget,
     pub(crate) path: String,

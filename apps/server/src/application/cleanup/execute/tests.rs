@@ -687,6 +687,28 @@ async fn ambiguous_cleanup_target_retains_its_checkpoint_and_allows_disjoint_wor
         let body = axum::body::to_bytes(response.into_body(), 16_384).await?;
         Ok::<_, anyhow::Error>(serde_json::from_slice::<serde_json::Value>(&body)?)
     };
+    let source_state = || async {
+        use tower::ServiceExt;
+        let response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::get(format!(
+                    "/api/jobs/{}/cleanup/recovery/{}?path=Inbox%2FA%2Fone.lrc",
+                    job.id, operation.id,
+                ))
+                .body(axum::body::Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 16_384).await?;
+        Ok::<_, anyhow::Error>(serde_json::from_slice::<serde_json::Value>(&body)?)
+    };
+    let source = source_state().await?;
+    assert_eq!(source["kind"], "manual_cleanup");
+    assert_eq!(source["job_id"], job.id);
+    assert_eq!(source["operation_id"], operation.id);
+    assert_eq!(source["state"], "needs_review");
+
     let inspection = get_check().await?;
     assert_eq!(inspection[0]["state"], "destination_occupied");
     assert_eq!(inspection[0]["path"], ambiguous);
@@ -714,6 +736,7 @@ async fn ambiguous_cleanup_target_retains_its_checkpoint_and_allows_disjoint_wor
         request(axum::http::Method::POST).await?.status(),
         axum::http::StatusCode::CONFLICT
     );
+    assert_eq!(source_state().await?["state"], "pending");
     app.store.recover_queue(key, SystemClock.now()).await?;
     assert!(matches!(
         app.store
@@ -734,6 +757,7 @@ async fn ambiguous_cleanup_target_retains_its_checkpoint_and_allows_disjoint_wor
         .await?
         .unwrap();
     assert_eq!(result.status, JobStatus::Cancelled);
+    assert_eq!(source_state().await?["state"], "resolved");
     assert_eq!((result.cleaned, result.processed, result.failed), (1, 2, 0));
     assert_eq!(disk::read(app.root.join(ambiguous))?, b"original");
     assert_eq!(
@@ -868,6 +892,16 @@ async fn startup_retires_only_the_already_restored_automatic_cleanup_directory()
         .await?
         .unwrap();
     assert_eq!(operation.status, JobStatus::Interrupted);
+    let recovery = |path| app.cleanup_recovery_source(&job.id, &job.id, path);
+    let restored = serde_json::to_value(recovery(restored).await?)?;
+    let staged = serde_json::to_value(recovery(staged).await?)?;
+    assert_eq!(restored["kind"], "automatic_cleanup");
+    assert_eq!(restored["state"], "resolved");
+    assert_eq!(staged["state"], "needs_review");
+    assert_eq!(
+        serde_json::to_value(recovery("").await?)?["state"],
+        "needs_review"
+    );
     assert_eq!(
         (operation.failed, operation.cleaned, operation.processed),
         (2, 0, 2)

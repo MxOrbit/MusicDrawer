@@ -9,6 +9,7 @@ use std::collections::HashMap;
 #[derive(Debug)]
 pub(in crate::application) struct RecoveryConflict {
     pub(in crate::application) owner: String,
+    source: String,
     pub(in crate::application) path: String,
 }
 
@@ -108,11 +109,31 @@ impl Application {
                 let (_, path) = visible_recovery_conflict(&scope, &claim.scope)?;
                 let conflict = RecoveryConflict {
                     owner: claim.owner.to_owned(),
+                    source: claim.task.to_owned(),
                     path,
                 };
                 Some((conflict, claim.scope))
             })
             .collect())
+    }
+
+    pub(in crate::application) async fn legacy_workflow_recovery_step(
+        &self,
+        root: &str,
+        run: &str,
+        path: &str,
+    ) -> Result<Option<String>> {
+        let entries = self.store.admission_queue().await?;
+        let mut scope = Scope::cleanup_targets();
+        scope.add_cleanup_path(path, true);
+        let mut steps = recovery_claims(&entries).into_iter().filter(|claim| {
+            claim.root == root
+                && claim.owner == run
+                && claim.task != run
+                && scope.recovery_conflict(&claim.scope).is_some()
+        });
+        let step = steps.next().filter(|_| steps.next().is_none());
+        Ok(step.map(|claim| claim.task.to_owned()))
     }
 
     pub(in crate::application) async fn report_protected_paths(
@@ -123,25 +144,35 @@ impl Application {
     ) -> Result<()> {
         use crate::{domain::diagnostics::FileErrorStage, domain::jobs::JobItem};
         let directory = crate::domain::admission::normalized_path(directory);
+        let mut items = std::collections::BTreeMap::<_, JobItem>::new();
         for (conflict, scope) in recovery {
             for path in scope.file_paths() {
                 let normalized = crate::domain::admission::normalized_path(path);
                 if !is_staging_path(path)
                     && (normalized.starts_with(&directory) || directory.starts_with(&normalized))
                 {
+                    use crate::domain::diagnostics::FileError;
                     let issue = RecoveryConflict {
                         owner: conflict.owner.clone(),
+                        source: conflict.source.clone(),
                         path: path.to_owned(),
                     };
-                    self.store
-                        .put_item(
-                            job_id,
-                            &JobItem::failed(path.to_owned(), "recovery_unavailable")
-                                .with_file_error(FileErrorStage::Verify, issue.to_string()),
-                        )
-                        .await?;
+                    let item = items.entry(path).or_insert_with(|| {
+                        JobItem::failed(path.to_owned(), "recovery_unavailable")
+                    });
+                    let details = item.details.get_or_insert_with(Box::default);
+                    if !details.recovery_sources.contains(&issue.source) {
+                        details.file_errors.push(FileError {
+                            stage: FileErrorStage::Verify,
+                            message: issue.to_string(),
+                        });
+                        details.recovery_sources.push(issue.source);
+                    }
                 }
             }
+        }
+        for item in items.values() {
+            self.store.put_item(job_id, item).await?;
         }
         Ok(())
     }

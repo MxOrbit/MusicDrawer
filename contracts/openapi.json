@@ -1074,6 +1074,72 @@
         }
       }
     },
+    "/api/jobs/{id}/cleanup/recovery/{source}": {
+      "get": {
+        "tags": [
+          "cleanup"
+        ],
+        "operationId": "get_cleanup_recovery_source",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CleanupRecoverySource"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/{id}/cleanup/selection": {
       "get": {
         "tags": [
@@ -5714,6 +5780,184 @@
           "interrupted"
         ]
       },
+      "CleanupRecoverySource": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "unknown"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "job_id",
+              "operation_id",
+              "state",
+              "kind"
+            ],
+            "properties": {
+              "job_id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "manual_cleanup"
+                ]
+              },
+              "operation_id": {
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/components/schemas/CleanupRecoveryStatus"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "job_id",
+              "operation_id",
+              "library_delete",
+              "state",
+              "kind"
+            ],
+            "properties": {
+              "job_id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "automatic_cleanup"
+                ]
+              },
+              "library_delete": {
+                "type": "boolean"
+              },
+              "operation_id": {
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/components/schemas/CleanupRecoveryStatus"
+              },
+              "workflow_step": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CleanupRecoveryWorkflowStep"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "job_id",
+              "operation_id",
+              "group_id",
+              "paths",
+              "state",
+              "kind"
+            ],
+            "properties": {
+              "group_id": {
+                "type": "string"
+              },
+              "job_id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "duplicate_deletion"
+                ]
+              },
+              "operation_id": {
+                "type": "string"
+              },
+              "paths": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "state": {
+                "$ref": "#/components/schemas/CleanupRecoveryStatus"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "job_id",
+              "state",
+              "kind"
+            ],
+            "properties": {
+              "job_id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "task"
+                ]
+              },
+              "state": {
+                "$ref": "#/components/schemas/CleanupRecoveryStatus"
+              },
+              "workflow_step": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CleanupRecoveryWorkflowStep"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "CleanupRecoveryStatus": {
+        "type": "string",
+        "enum": [
+          "needs_review",
+          "pending",
+          "resolved",
+          "unavailable"
+        ]
+      },
+      "CleanupRecoveryWorkflowStep": {
+        "type": "object",
+        "required": [
+          "run_id",
+          "ordinal"
+        ],
+        "properties": {
+          "ordinal": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "run_id": {
+            "type": "string"
+          }
+        }
+      },
       "CleanupRequest": {
         "type": "object",
         "required": [
@@ -7102,6 +7346,13 @@
           },
           "partial_album": {
             "type": "boolean"
+          },
+          "recovery_sources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Operations that protected this path when the scan ran."
           },
           "sources": {
             "type": "array",

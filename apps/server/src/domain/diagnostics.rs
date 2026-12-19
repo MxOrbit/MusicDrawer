@@ -17,6 +17,9 @@ pub struct JobDiagnostic {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct JobFileDetails {
     pub file_errors: Vec<FileError>,
+    /// Operations that protected this path when the scan ran.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovery_sources: Vec<String>,
     pub sources: Vec<SourceLookup>,
     /// Verified independent audio files placed in other release directories.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
