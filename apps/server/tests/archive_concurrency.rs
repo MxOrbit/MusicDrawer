@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::{Context, Result, ensure};
 use axum::{http::StatusCode, response::IntoResponse};
@@ -31,8 +34,8 @@ fn row<'a>(rows: &'a [JobFile], path: &str) -> Result<&'a JobFile> {
 }
 
 #[tokio::test]
-async fn archive_still_queries_the_source_after_repeated_http_failures() -> Result<()> {
-    const FAILURES: usize = 5;
+async fn archive_waits_for_the_failed_endpoint_and_resumes_when_it_recovers() -> Result<()> {
+    const FAILURES: usize = 3;
     const LAST: usize = FAILURES + 1;
     fn release(index: usize) -> String {
         format!("00000000-0000-4000-8000-{index:012x}")
@@ -65,15 +68,15 @@ async fn archive_still_queries_the_source_after_repeated_http_failures() -> Resu
             Some(&release(index)),
         )?;
     }
-    // Queue the successful lookup only after the earlier failures have been
-    // recorded, so a circuit at lookup entry would also be observable.
-    let locked = std::fs::File::open(fixture.root.join(format!("Inbox/Album {LAST}/song.wav")))?;
+    // Hold a fresh lookup until the earlier failures have opened the gate.
+    let last_input = format!("Inbox/Album {LAST}/song.wav");
+    let locked = std::fs::File::open(fixture.root.join(&last_input))?;
     flock(&locked, FlockOperation::NonBlockingLockExclusive)?;
     let job = fixture
         .enqueue("Inbox", "Library", DATE_TEMPLATE, &["musicbrainz"])
         .await?;
     eventually(
-        "all five ordinary failures to reach the job statistics",
+        "three upstream failures to reach the job statistics",
         || async {
             let stats = fixture.stats(&job.id).await?;
             Ok(stats
@@ -86,13 +89,25 @@ async fn archive_still_queries_the_source_after_repeated_http_failures() -> Resu
         },
     )
     .await?;
-    assert!(
-        !server
-            .requests()
-            .iter()
-            .any(|uri| request_path(uri) == mb_path(&release(LAST)))
-    );
     flock(&locked, FlockOperation::Unlock)?;
+    let resume_at = eventually(
+        "the fresh archive lookup to wait on MusicBrainz",
+        || async {
+            let stats = fixture.stats(&job.id).await?;
+            let paused = stats.provider_waiting.iter().find(|wait| {
+                wait.provider == Provider::Musicbrainz && wait.paths.contains(&last_input)
+            });
+            Ok(paused.map(|wait| wait.resume_at))
+        },
+    )
+    .await?;
+    assert_eq!(server.requests().len(), FAILURES);
+    assert!(fixture.items(&job.id).await?.is_empty());
+
+    // The normal job completion timeout starts once probing is due.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
+    let remaining = resume_at.saturating_sub(now).max(0) as u64;
+    tokio::time::sleep(Duration::from_millis(remaining)).await;
     let finished = fixture.finish(&job.id, JobStatus::Completed).await?;
     assert_eq!(
         (finished.updated, finished.skipped, finished.failed),

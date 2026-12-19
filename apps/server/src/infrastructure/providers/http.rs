@@ -278,9 +278,13 @@ impl Gate {
     fn observe(&self, attempt: WireAttempt, failure: Option<Duration>) {
         let mut state = self.state.lock().unwrap();
         if let Some(health) = state.health.get_mut(&attempt.endpoint) {
+            let finished_probe = health.probe == Some(attempt.started);
             health.observe(attempt.started, failure);
             if health.failures == 0 {
                 state.health.remove(&attempt.endpoint);
+            }
+            if finished_probe {
+                self.changed.notify_waiters();
             }
         } else if failure.is_some() && state.health.len() < MAX_HEALTH_ENDPOINTS {
             let mut health = ProviderHealth::default();
@@ -291,18 +295,15 @@ impl Gate {
 
     async fn wait_for_cooldown(
         &self,
+        deadline: impl Fn(&GateState) -> Option<Deadline>,
         allow_short_cooldown: bool,
         waiting: &mut RateWait,
     ) -> Result<()> {
         loop {
             let changed = self.changed.notified();
             let now = Instant::now();
-            let Some(deadline) = self
-                .state
-                .lock()
-                .unwrap()
-                .cooldown
-                .filter(|deadline| deadline.is_live(now))
+            let Some(deadline) =
+                deadline(&self.state.lock().unwrap()).filter(|deadline| deadline.is_live(now))
             else {
                 return Ok(());
             };
@@ -541,28 +542,20 @@ impl Http {
                 let client = self.client(&driver.url, service).await?;
                 let mut waiting = RateWait::start(provider);
                 let endpoint = Endpoint::of(&driver.url);
-                let started = match gate
+                let admitted = gate
                     .admit(&endpoint, service.interval(), admission, file_retries)
-                    .await?
-                {
+                    .await?;
+                let started = match admitted {
                     Admission::Ready(started) => started,
-                    Admission::Unavailable(deadline) => {
-                        if cache::defer_unavailable() {
-                            waiting.show(deadline);
-                            return Err(ProviderCooldown {
-                                at: deadline.unix_ms,
-                                wait: waiting,
-                            }
-                            .into());
-                        }
-                        return Err(ProviderRequestError::Upstream(
-                            StatusCode::SERVICE_UNAVAILABLE,
-                        ))
-                        .context("provider is backing off after repeated upstream failures");
-                    }
-                    Admission::RateLimited(deadline) => {
+                    Admission::Unavailable(deadline) | Admission::RateLimited(deadline) => {
                         drop(driver);
-                        if cache::defer_cooldown() {
+                        let unavailable = matches!(admitted, Admission::Unavailable(_));
+                        let defer = if unavailable {
+                            cache::defer_unavailable()
+                        } else {
+                            cache::defer_cooldown()
+                        };
+                        if defer {
                             waiting.show(deadline);
                             return Err(ProviderCooldown {
                                 at: deadline.unix_ms,
@@ -570,8 +563,23 @@ impl Http {
                             }
                             .into());
                         }
+                        if unavailable && !file_retries {
+                            return Err(ProviderRequestError::Upstream(
+                                StatusCode::SERVICE_UNAVAILABLE,
+                            ))
+                            .context("provider is backing off after repeated upstream failures");
+                        }
+                        // An archive lookup can park its live request instead
+                        // of spending a file retry on an open endpoint gate.
+                        let active_deadline = |state: &GateState| {
+                            if unavailable {
+                                state.health.get(&endpoint)?.unavailable
+                            } else {
+                                state.cooldown
+                            }
+                        };
                         let outcome = admission
-                            .wait(gate.wait_for_cooldown(short, &mut waiting))
+                            .wait(gate.wait_for_cooldown(active_deadline, short, &mut waiting))
                             .await;
                         if let Some(record) = waiting.finish() {
                             let _ = record.await;
