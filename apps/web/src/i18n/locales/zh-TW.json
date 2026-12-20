@@ -1429,7 +1429,9 @@
     "step": "第 {{ordinal, number}} 步，共 {{total, number}} 步 · {{kind}}",
     "confirmed": "已確認 {{quantity}}",
     "elapsed": "活躍時長 {{time}}",
-    "rate": "每秒 {{rate, number}}"
+    "rate": "每秒 {{rate, number}}",
+    "remaining": "預計剩餘 {{time}}",
+    "almostDone": "即將完成"
   },
   "workflow": {
     "steps": "工作流程步驟",

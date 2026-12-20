@@ -5,6 +5,34 @@ import { Providers } from '../../app/Providers';
 import { createFakeApi } from '../../test/fakeApi';
 import { RunProgress } from './RunProgress';
 
+it('estimates only active, measurable stages in the expanded view after warm-up', () => {
+  const { api } = createFakeApi({ jobs: [], items: {} });
+  const stage: JobStage = {
+    phase: 'executing', state: 'active', completed: 1280, total: 5000, elapsed_ms: 200000, units_per_second: 6.4,
+  };
+  const view = (changes: Partial<JobStage>, compact = false, running = true) => (
+    <Providers api={api}>
+      <RunProgress stages={[{ ...stage, ...changes }]} compact={compact} running={running} />
+    </Providers>
+  );
+  const { rerender } = render(view({}));
+  expect(screen.getByText('About 9 min 41 sec left')).toBeInTheDocument();
+  for (const next of [
+    view({ completed: 0 }), view({ completed: 0, total: 0 }),
+    view({ completed: 0, total: 1 }), view({ completed: 1, total: 1 }),
+    view({ elapsed_ms: 4999 }), view({ total: null }), view({ units_per_second: 0 }),
+    view({ state: 'waiting' }), view({ state: 'finished' }), view({ phase: 'cancelling' }),
+    view({}, true), view({}, false, false),
+  ]) {
+    rerender(next);
+    expect(screen.queryByText(/About .* left|Almost done/)).toBeNull();
+  }
+  rerender(view({ elapsed_ms: 5000, completed: 4999 }));
+  expect(screen.getByText('Almost done')).toBeInTheDocument();
+  rerender(view({ completed: 5000 }));
+  expect(screen.queryByText('Almost done')).toBeNull();
+});
+
 it('keeps phase progress mounted when reordered or made indeterminate and settles immediately on cancellation', () => {
   const { api } = createFakeApi({ jobs: [], items: {} });
   const executing: JobStage = { phase: 'executing', state: 'active', completed: 80, total: 100, elapsed_ms: 1000, units_per_second: null };

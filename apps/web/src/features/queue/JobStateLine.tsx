@@ -31,7 +31,7 @@ export function JobStateLine({ job, node, compact = false }: JobStateLineProps) 
   </>;
   return (
     <Stack gap={compact ? 4 : 'xs'} className={reserveNotice ? classes.activeRun : undefined}>
-      <RunProgress stages={stages} compact={compact} />
+      <RunProgress stages={stages} compact={compact} running={state === 'running'} />
       {reserveNotice ? <Stack gap="xs" className={classes.noticeSlot}>{notices}</Stack> : notices}
     </Stack>
   );

@@ -1278,6 +1278,8 @@ export const en = {
     confirmed: '{{quantity}} confirmed',
     elapsed: '{{time}} active',
     rate: '{{rate, number}} per second',
+    remaining: 'About {{time}} left',
+    almostDone: 'Almost done',
   },
   workflow: {
     steps: 'Workflow steps',

@@ -1458,7 +1458,9 @@
     "step": "Passaggio {{ordinal, number}} di {{total, number}} · {{kind}}",
     "confirmed": "Confermato: {{quantity}}",
     "elapsed": "{{time}} di attività",
-    "rate": "{{rate, number}} al secondo"
+    "rate": "{{rate, number}} al secondo",
+    "remaining": "Tempo rimanente stimato: {{time}}",
+    "almostDone": "Quasi completato"
   },
   "workflow": {
     "steps": "Passaggi del flusso di lavoro",

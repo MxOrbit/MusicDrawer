@@ -1487,7 +1487,9 @@
     "step": "Шаг {{ordinal, number}} из {{total, number}} · {{kind}}",
     "confirmed": "Подтверждено: {{quantity}}",
     "elapsed": "{{time}} активности",
-    "rate": "{{rate, number}} в секунду"
+    "rate": "{{rate, number}} в секунду",
+    "remaining": "Осталось около {{time}}",
+    "almostDone": "Почти готово"
   },
   "workflow": {
     "steps": "Шаги рабочего процесса",

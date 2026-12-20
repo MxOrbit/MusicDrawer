@@ -1429,7 +1429,9 @@
     "step": "{{total, number}}단계 중 {{ordinal, number}}단계 · {{kind}}",
     "confirmed": "{{quantity}} 확인됨",
     "elapsed": "활성 시간 {{time}}",
-    "rate": "초당 {{rate, number}}"
+    "rate": "초당 {{rate, number}}",
+    "remaining": "약 {{time}} 남음",
+    "almostDone": "곧 완료"
   },
   "workflow": {
     "steps": "워크플로 단계",

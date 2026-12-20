@@ -1429,7 +1429,9 @@
     "step": "ステップ {{ordinal, number}} / {{total, number}} · {{kind}}",
     "confirmed": "確認済み {{quantity}}",
     "elapsed": "稼働 {{time}}",
-    "rate": "毎秒 {{rate, number}}"
+    "rate": "毎秒 {{rate, number}}",
+    "remaining": "残り約{{time}}",
+    "almostDone": "まもなく完了"
   },
   "workflow": {
     "steps": "ワークフローのステップ",

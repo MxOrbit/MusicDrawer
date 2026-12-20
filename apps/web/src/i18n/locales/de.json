@@ -1429,7 +1429,9 @@
     "step": "Schritt {{ordinal, number}} von {{total, number}} · {{kind}}",
     "confirmed": "Bestätigt: {{quantity}}",
     "elapsed": "{{time}} aktiv",
-    "rate": "{{rate, number}} pro Sekunde"
+    "rate": "{{rate, number}} pro Sekunde",
+    "remaining": "Noch ca. {{time}}",
+    "almostDone": "Fast fertig"
   },
   "workflow": {
     "steps": "Workflow-Schritte",

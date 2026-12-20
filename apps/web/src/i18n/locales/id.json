@@ -1429,7 +1429,9 @@
     "step": "Langkah {{ordinal, number}} dari {{total, number}} · {{kind}}",
     "confirmed": "Terkonfirmasi: {{quantity}}",
     "elapsed": "{{time}} aktif",
-    "rate": "{{rate, number}} per detik"
+    "rate": "{{rate, number}} per detik",
+    "remaining": "Tersisa sekitar {{time}}",
+    "almostDone": "Hampir selesai"
   },
   "workflow": {
     "steps": "Langkah alur kerja",

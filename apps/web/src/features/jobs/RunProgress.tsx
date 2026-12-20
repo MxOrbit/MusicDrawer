@@ -20,7 +20,20 @@ function DeterminateFill({ ratio, immediate }: { ratio: number; immediate: boole
   return <motion.div className={classes.progressFill} style={{ scaleX }} aria-hidden="true" />;
 }
 
-function StageProgress({ stage, compact, cancelling }: { stage: JobStage; compact: boolean; cancelling: boolean }) {
+function estimatedSeconds({ state, elapsed_ms, completed, total, units_per_second }: JobStage) {
+  if (state !== 'active' || elapsed_ms < 5000) return null;
+  if (completed == null || completed <= 0 || total == null || completed >= total) return null;
+  if (units_per_second == null || units_per_second <= 0) return null;
+  const seconds = (total - completed) / units_per_second;
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+}
+
+function StageProgress({ stage, compact, cancelling, running }: {
+  stage: JobStage;
+  compact: boolean;
+  cancelling: boolean;
+  running: boolean;
+}) {
   const { t } = useTranslation();
   const format = useFormatters();
   const reduced = useReducedUiMotion();
@@ -31,6 +44,8 @@ function StageProgress({ stage, compact, cancelling }: { stage: JobStage; compac
     ? { current: Math.min(Math.max(0, completed), total), total }
     : undefined;
   const immediate = state !== 'active' || cancelling || reduced;
+  const reserveEstimate = !compact && progress != null && progress.total > 1 && state !== 'finished';
+  const remaining = running && !compact && !cancelling ? estimatedSeconds(stage) : null;
   const count = completed ?? total;
   const formatStageCount = (value: number) => {
     if (completed == null) return t('runProgress.total', { count: Math.round(value) });
@@ -80,13 +95,22 @@ function StageProgress({ stage, compact, cancelling }: { stage: JobStage; compac
             immediate={immediate}
           />
         </Text>
-        {units_per_second == null ? null : (
-          <Text component="span" size="xs" c="dimmed">
-            <AnimatedNumber
-              value={units_per_second}
-              format={(rate) => t('runProgress.rate', { rate })}
-              immediate={immediate}
-            />
+        {(reserveEstimate || units_per_second != null) && (
+          <Text component="span" size="xs" c="dimmed" className={reserveEstimate ? classes.rate : undefined}>
+            {units_per_second != null && (
+              <AnimatedNumber
+                value={units_per_second}
+                format={(rate) => t('runProgress.rate', { rate })}
+                immediate={immediate}
+              />
+            )}
+          </Text>
+        )}
+        {reserveEstimate && (
+          <Text component="span" size="xs" c="dimmed" className={classes.estimate}>
+            {remaining != null && (
+              remaining < 1 ? t('runProgress.almostDone') : t('runProgress.remaining', { time: format.remainingTime(remaining) })
+            )}
           </Text>
         )}
       </div>
@@ -107,13 +131,19 @@ function StageProgress({ stage, compact, cancelling }: { stage: JobStage; compac
   );
 }
 
-export function RunProgress({ stages, compact = false }: { stages: readonly JobStage[]; compact?: boolean }) {
+export function RunProgress({ stages, compact = false, running = true }: {
+  stages: readonly JobStage[];
+  compact?: boolean;
+  running?: boolean;
+}) {
   const { t } = useTranslation();
   if (stages.length === 0) return null;
   const cancelling = stages.some(({ phase, state }) => phase === 'cancelling' && state !== 'finished');
   return (
     <ul className={classes.runProgress} data-compact={compact || undefined} aria-label={t('history.progress')}>
-      {stages.map((stage) => <StageProgress key={stage.phase} stage={stage} compact={compact} cancelling={cancelling} />)}
+      {stages.map((stage) => (
+        <StageProgress key={stage.phase} stage={stage} compact={compact} cancelling={cancelling} running={running} />
+      ))}
     </ul>
   );
 }

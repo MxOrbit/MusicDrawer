@@ -1429,7 +1429,9 @@
     "step": "{{total, number}} में से चरण {{ordinal, number}} · {{kind}}",
     "confirmed": "पुष्ट: {{quantity}}",
     "elapsed": "{{time}} सक्रिय",
-    "rate": "{{rate, number}} प्रति सेकंड"
+    "rate": "{{rate, number}} प्रति सेकंड",
+    "remaining": "लगभग {{time}} शेष",
+    "almostDone": "लगभग पूरा हुआ"
   },
   "workflow": {
     "steps": "कार्यप्रवाह के चरण",

@@ -11,6 +11,7 @@ export interface Formatters {
   bytes: (value: number) => string;
   fileSize: (value: number) => string;
   duration: (millis: number) => string;
+  remainingTime: (seconds: number) => string;
   dateTime: (millis: number) => string;
   relativeTime: (millis: number, nowMillis?: number) => string;
 }
@@ -25,6 +26,15 @@ export function createFormatters(locale: string): Formatters {
   const clockFormat = new Intl.NumberFormat(locale, { minimumIntegerDigits: 2, useGrouping: false });
   const dateTimeFormat = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
   const relativeFormat = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+  const units = new Map<string, Intl.NumberFormat>();
+  function quantity(value: number, unit: string) {
+    let formatter = units.get(unit);
+    if (!formatter) {
+      formatter = new Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'short' });
+      units.set(unit, formatter);
+    }
+    return formatter.format(value);
+  }
 
   return {
     number: (value) => numberFormat.format(value),
@@ -46,6 +56,18 @@ export function createFormatters(locale: string): Formatters {
       const seconds = totalSeconds % 60;
       const minutesAndSeconds = `${clockFormat.format(minutes)}:${clockFormat.format(seconds)}`;
       return hours === 0 ? minutesAndSeconds : `${numberFormat.format(hours)}:${minutesAndSeconds}`;
+    },
+    remainingTime: (seconds) => {
+      const rounded = Math.round(seconds);
+      const days = Math.floor(rounded / 86400);
+      const hours = Math.floor(rounded / 3600) % 24;
+      const minutes = Math.floor(rounded / 60) % 60;
+      const parts = [];
+      if (days) parts.push(quantity(days, 'day'));
+      if (hours) parts.push(quantity(hours, 'hour'));
+      if (!days && minutes) parts.push(quantity(minutes, 'minute'));
+      if (rounded < 3600 && rounded % 60) parts.push(quantity(rounded % 60, 'second'));
+      return parts.join(' ');
     },
     dateTime: (millis) => dateTimeFormat.format(millis),
     relativeTime: (millis, nowMillis = Date.now()) => {

@@ -30,6 +30,22 @@
   color: var(--md-ink-muted);
 }
 
+/* Keep the metrics row stable while the rate warms up or the stage waits. */
+.rate,
+.estimate {
+  align-self: center;
+  min-height: 1lh;
+  font-variant-numeric: tabular-nums;
+}
+
+.rate {
+  flex-basis: 8em;
+}
+
+.estimate {
+  flex: 1 1 14em;
+}
+
 .stage[data-state='waiting'] .stageState {
   color: var(--mantine-color-yellow-text);
 }
