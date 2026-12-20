@@ -1,4 +1,4 @@
-import { Alert, Button, Group, Menu, Stack, Text } from '@mantine/core';
+import { Alert, Button, Group, Menu, Stack, Text, Tooltip } from '@mantine/core';
 import { useMutation } from '@tanstack/react-query';
 import { useId, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -133,12 +133,11 @@ export function CancelActions({
             </Menu.Dropdown>
           </Menu>
         ) : (
-          <Stack gap={2} align="flex-start">
-            <Button size="compact-sm" variant="subtle" color="red" loading={busy} aria-describedby={hintId} onClick={() => void request('run')}>
+          <Tooltip label={keepChanges} withArrow multiline maw="min(18rem, calc(100vw - 2rem))" events={{ hover: true, focus: true, touch: false }}>
+            <Button size="compact-sm" variant="subtle" color="red" loading={busy} aria-description={keepChanges} onClick={() => void request('run')}>
               {runLabel}
             </Button>
-            <Text id={hintId} size="xs" c="dimmed">{keepChanges}</Text>
-          </Stack>
+          </Tooltip>
         )
       ) : null}
       {!accepted ? failure : null}

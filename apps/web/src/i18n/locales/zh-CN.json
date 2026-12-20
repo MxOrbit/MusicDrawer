@@ -1462,7 +1462,7 @@
     "cancelRun": "取消此次运行",
     "cancelStepEffect": "当前步骤将停止，后续步骤继续。",
     "cancelRunEffect": "当前步骤及所有后续步骤都将停止。",
-    "cancelKeepsChanges": "已完成的更改将保留。",
+    "cancelKeepsChanges": "取消后，已做的修改会保留。",
     "cancelAffectedStep": "受影响的步骤",
     "cancelLaterSteps": "将停止的步骤",
     "cancelRestart": "如果继续，{{step}} 将从头开始。",
