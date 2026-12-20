@@ -38,7 +38,7 @@ async function expectActionReachable(page: Page, label: string) {
   await page.keyboard.press('Escape');
 }
 
-const ACTIONS = ['selection.editTags', 'selection.matchRelease', 'selection.tagFromSources', 'musicArchive.title', 'selection.copyPaths', 'selection.clear'];
+const ACTIONS = ['selection.editTags', 'selection.matchRelease', 'selection.tagFromSources', 'musicArchive.title', 'selection.copyPaths'];
 
 async function expectDockedAtBottom(page: Page) {
   await expect(selectionBar(page)).toBeInViewport({ ratio: 1 });
@@ -62,9 +62,13 @@ test.describe('desktop selection dock', () => {
     await expect(rows).toHaveCount(1);
     await expect(rowCheckbox(page, first.file)).toBeChecked();
     const bar = selectionBar(page);
-    await expect(bar.getByText(text('selection.summary', { count: 2 }), { exact: true })).toBeVisible();
+    await expect(fileBrowser(page).getByText(text('selection.summary', { count: 2 }), { exact: true })).toBeVisible();
     await expect(bar.getByRole('button', { name: text('selection.hidden', { count: 1 }), exact: true })).toBeVisible();
     await expectDockedAtBottom(page);
+    const clear = fileBrowser(page).getByRole('button', { name: text('selection.clear') });
+    await expect(clear).toBeInViewport({ ratio: 1 });
+    await clear.click();
+    await expect(selectionBar(page)).toBeHidden();
   });
 
   test('docks below the results of a short job', async ({ page }) => {
@@ -90,6 +94,7 @@ test.describe('desktop selection dock', () => {
     await expectDockedAtBottom(page);
 
     await page.evaluate(() => window.scrollBy(0, window.innerHeight));
+    await expect(fileBrowser(page).getByRole('button', { name: text('selection.clear') })).toBeInViewport({ ratio: 1 });
     await expectDockedAtBottom(page);
 
     const last = rowCheckbox(page, fileName(fileCount - 1));
@@ -99,7 +104,7 @@ test.describe('desktop selection dock', () => {
     }).toPass({ timeout: 15_000 });
     await last.check();
     await expect(last).toBeChecked();
-    await expect(selectionBar(page).getByText(text('selection.summary', { count: 2 }), { exact: true })).toBeVisible();
+    await expect(fileBrowser(page).getByText(text('selection.summary', { count: 2 }), { exact: true })).toBeVisible();
     await expectDockedAtBottom(page);
   });
 });
@@ -137,6 +142,7 @@ test.describe('touch selection actions', () => {
   test('keeps whole labels and reaches every action', async ({ page }) => {
     await selectOneFile(page);
     await expectWholeLabels(page);
+    await expect(fileBrowser(page).getByRole('button', { name: text('selection.clear') })).toBeInViewport({ ratio: 1 });
     for (const key of ACTIONS) {
       await expectActionReachable(page, text(key));
     }

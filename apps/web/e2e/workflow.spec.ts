@@ -66,7 +66,7 @@ test('renames from existing tags and selects exactly the missing-tag files acros
     }
   });
   await allMatches.click();
-  await expect(selectionBar(page).getByText(text('selection.summary', { count: EXPECTED_RENAME.missingTags }))).toBeVisible();
+  await expect(fileBrowser(page).getByText(text('selection.summary', { count: EXPECTED_RENAME.missingTags }))).toBeVisible();
   await expect(allMatches).toBeChecked();
   expect(listRequests).toEqual([]);
   expect(idRequests).toHaveLength(1);
@@ -84,7 +84,7 @@ test('renames from existing tags and selects exactly the missing-tag files acros
   await expect(allMatches).not.toBeChecked();
   expect(idRequests).toHaveLength(1);
   await allMatches.click();
-  await expect(selectionBar(page).getByText(text('selection.summary', { count: EXPECTED_RENAME.missingTags }))).toBeVisible();
+  await expect(fileBrowser(page).getByText(text('selection.summary', { count: EXPECTED_RENAME.missingTags }))).toBeVisible();
   expect(idRequests).toHaveLength(2);
 });
 
@@ -114,7 +114,7 @@ test('restores the library selection and job outcome filter when switching views
 
   await rowCheckbox(page, selectedFile).check();
   await expect(selectionBar(page)).toBeVisible();
-  await selectionBar(page).getByRole('button', { name: text('selection.clear') }).click();
+  await fileBrowser(page).getByRole('button', { name: text('selection.clear') }).click();
   await expect(selectionBar(page)).toBeHidden();
   await expect(queueSection(page)).toBeVisible();
 });
@@ -133,7 +133,7 @@ test('finds a missing-tag file beyond the first page and copies only the match',
   await page.getByRole('searchbox', { name: text('files.search') }).fill(name.toUpperCase());
   await expect(fileRow(page, name)).toBeVisible();
   await rowCheckbox(page, name).check();
-  await expect(selectionBar(page).getByText(text('selection.summary', { count: 1 }))).toBeVisible();
+  await expect(fileBrowser(page).getByText(text('selection.summary', { count: 1 }))).toBeVisible();
   await runSelectionAction(page, text('selection.copyPaths'));
   await expect(page.getByText(text('selection.copied', { count: 1 }))).toBeVisible();
   expect(await copiedPaths(page)).toEqual([`${FIXTURE_DIRECTORY}/${name}`]);

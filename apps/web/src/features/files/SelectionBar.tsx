@@ -4,7 +4,6 @@ import { motion } from 'motion/react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Job } from '../../api/types';
-import { AnimatedNumber } from '../../app/AnimatedNumber';
 import { MotionFade } from '../../app/MotionFade';
 import { useReducedUiMotion } from '../../app/motion';
 import classes from './SelectionBar.module.css';
@@ -16,8 +15,6 @@ export interface BarAction {
   run: (trigger: HTMLElement) => void;
   disabled?: boolean;
   primary?: boolean;
-  /** Shown after the "More" menu, as the last button. */
-  last?: boolean;
   /** Kept in the bar ahead of the others while it fits. A pinned action that does not fit moves into the menu too. */
   pinned?: boolean;
   opensDialog?: boolean;
@@ -65,7 +62,6 @@ export function fitActions(
 }
 
 interface SelectionBarProps {
-  count: number;
   hidden: number;
   unavailable: number;
   progress?: string;
@@ -78,7 +74,7 @@ interface SelectionBarProps {
 }
 
 /** The actions for the selected files, as a pill over the list. Actions that do not fit move into "More". */
-export function SelectionBar({ count, hidden, unavailable, progress, actions, started, onViewStarted, onShowHidden, onRemoveUnavailable }: SelectionBarProps) {
+export function SelectionBar({ hidden, unavailable, progress, actions, started, onViewStarted, onShowHidden, onRemoveUnavailable }: SelectionBarProps) {
   const { t } = useTranslation();
   const reduced = useReducedUiMotion();
   const rowRef = useRef<HTMLDivElement>(null);
@@ -108,17 +104,13 @@ export function SelectionBar({ count, hidden, unavailable, progress, actions, st
   }, [layoutKey]);
 
   const visibleIds = visibleKey === null ? new Set(actions.map((action) => action.id)) : new Set(visibleKey.split('|'));
-  const shown = actions.filter((action) => visibleIds.has(action.id) && !action.last);
-  const shownLast = actions.filter((action) => visibleIds.has(action.id) && action.last);
+  const shown = actions.filter((action) => visibleIds.has(action.id));
   const overflow = actions.filter((action) => !visibleIds.has(action.id));
 
   return (
     <div className={classes.dock}>
       <motion.section className={classes.pill} role="region" aria-label={t('selection.barLabel')}
         initial={reduced ? false : { opacity: 0.55, y: 4 }} animate={{ opacity: 1, y: 0 }}>
-        <Text className={classes.count} role="status" aria-live="polite">
-          <AnimatedNumber value={count} format={(value) => t('selection.summary', { count: Math.round(value) })} />
-        </Text>
         <div className={classes.notes}>
           {hidden > 0 ? (
             <Anchor component="button" type="button" size="sm" onClick={onShowHidden}>
@@ -144,7 +136,6 @@ export function SelectionBar({ count, hidden, unavailable, progress, actions, st
         <div className={classes.actions} ref={rowRef}>
           {shown.map((action) => <ActionButton key={action.id} action={action} />)}
           {overflow.length > 0 ? <MoreActions actions={overflow} label={moreLabel} /> : null}
-          {shownLast.map((action) => <ActionButton key={action.id} action={action} />)}
         </div>
         <div className={classes.measure} ref={measureRef} aria-hidden>
           <div className={classes.measureRow}>
@@ -187,24 +178,18 @@ function MoreActions({ actions, label }: { actions: readonly BarAction[]; label:
   );
 }
 
-function buttonProps(action: BarAction) {
-  return {
-    variant: action.primary ? ('filled' as const) : action.id === 'clear' ? ('subtle' as const) : ('default' as const),
-    color: action.id === 'clear' ? 'gray' : undefined,
-  };
-}
-
 function ActionButton({ action, measuring = false }: { action: BarAction; measuring?: boolean }) {
+  const variant = action.primary ? 'filled' : 'default';
   const icon = <action.icon size={16} aria-hidden />;
   if (measuring) {
     return (
-      <Button data-measure tabIndex={-1} {...BUTTON_SIZE} {...buttonProps(action)} leftSection={icon}>
+      <Button data-measure tabIndex={-1} {...BUTTON_SIZE} variant={variant} leftSection={icon}>
         {action.label}
       </Button>
     );
   }
   return (
-    <Button {...BUTTON_SIZE} {...buttonProps(action)} data-selection-action={action.id} disabled={action.disabled}
+    <Button {...BUTTON_SIZE} variant={variant} data-selection-action={action.id} disabled={action.disabled}
       aria-haspopup={action.opensDialog ? 'dialog' : undefined} leftSection={icon} onClick={(event) => action.run(event.currentTarget)}>
       {action.label}
     </Button>

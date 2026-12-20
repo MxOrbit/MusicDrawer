@@ -97,7 +97,7 @@ export async function startSelectionAction(page: Page, names: readonly string[],
   for (const name of names) {
     await rowCheckbox(page, name).check();
   }
-  await expect(selectionBar(page).getByText(text('selection.summary', { count: names.length }))).toBeVisible();
+  await expect(fileBrowser(page).getByText(text('selection.summary', { count: names.length }))).toBeVisible();
   await runSelectionAction(page, action, entry);
   return inspector(page);
 }

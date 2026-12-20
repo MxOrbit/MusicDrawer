@@ -1,7 +1,7 @@
 import { test } from './support/test.ts';
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { expect } from '@playwright/test';
-import { expectJobCounts, expectReasonCounts, fileBrowser, fileRow, inspector, knownJobIds, newJobSince, openJob, openLibrary, openRunPanel, rowCheckbox, runSelectionAction, selectionBar, showAllResults, submitAction } from './support/console.ts';
+import { expectJobCounts, expectReasonCounts, fileBrowser, fileRow, inspector, knownJobIds, newJobSince, openJob, openLibrary, openRunPanel, rowCheckbox, runSelectionAction, showAllResults, submitAction } from './support/console.ts';
 import { wavFile } from './support/fixture.ts';
 import { allItems, createJob, expectIdSelection, fileText, musicPath, pathExists, scanFolder, waitForCompletion } from './support/jobs.ts';
 import { text } from './support/text.ts';
@@ -96,7 +96,7 @@ test('archives exactly 102 matching tracks from mixed folders across result page
   await expect(rowCheckbox(page, 'Track 1-50.wav')).toHaveCount(0);
   const selectAll = fileBrowser(page).getByRole('checkbox', { name: text('fileList.selectMatching'), exact: true });
   await selectAll.click();
-  await expect(selectionBar(page).getByText(text('selection.summary', { count: ids.size }), { exact: true })).toBeVisible();
+  await expect(fileBrowser(page).getByText(text('selection.summary', { count: ids.size }), { exact: true })).toBeVisible();
   const before = await knownJobIds(request);
 
   await runSelectionAction(page, text('musicArchive.title'));

@@ -1,7 +1,7 @@
 import { Button, Checkbox } from '@mantine/core';
 import { useWindowVirtualizer } from '@tanstack/react-virtual';
 import { motion } from 'motion/react';
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { JobKind } from '../../api/types';
 import { FileRow } from './FileRow';
@@ -66,6 +66,7 @@ function useStickyTop(frameRef: RefObject<HTMLDivElement | null>) {
 }
 
 export interface FileListProps {
+  statusLine: ReactNode;
   variant: 'console' | 'job';
   kind?: JobKind;
   rows: readonly ListRow[];
@@ -97,6 +98,7 @@ export interface MatchingCheckbox {
 }
 
 export function FileList({
+  statusLine,
   variant,
   kind,
   rows,
@@ -283,6 +285,7 @@ export function FileList({
   return (
     <motion.div ref={frameRef} initial={false} animate={{ opacity: stale ? 0.6 : 1 }}>
       <div className={classes.sticky}>
+        {statusLine}
         {variant === 'job' ? (
           <div className={rowClasses.row} data-variant="job" data-groups role="group" aria-label={t('fileList.groupsLabel')}>
             <span className={rowClasses.groupCurrent}>{t('fileList.currentFile')}</span>

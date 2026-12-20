@@ -24,10 +24,8 @@
   pointer-events: auto;
 }
 
-.count {
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+.notes:empty {
+  display: none;
 }
 
 .notes {
@@ -44,7 +42,7 @@
 }
 
 /*
- * The basis is fixed, so whether the actions share a line with the count or take a line of their own
+ * The basis is fixed, so whether the actions share a line with the notes or take a line of their own
  * does not depend on which buttons are shown. The bar measures this box to decide what fits.
  */
 .actions {

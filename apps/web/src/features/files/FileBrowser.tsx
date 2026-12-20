@@ -18,6 +18,7 @@ import { useApi } from '../../api/ApiProvider';
 import type { ListQuery } from '../../api/query';
 import { ApiError } from '../../api/errors';
 import { isJobActive, type FileJobKind, type Job, type JobKind } from '../../api/types';
+import { AnimatedNumber } from '../../app/AnimatedNumber';
 import { MotionFade } from '../../app/MotionFade';
 import { useViewState, useViewStore } from '../console/viewStore';
 import type { InspectorRequest, ActionTarget } from '../shell/inspectorRequest';
@@ -270,7 +271,6 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
         : await api.selectJobFiles(source.jobId, query, undefined, own.signal);
       if (own.signal.aborted || store.read(view).selected !== before || snapshot.ids.length === 0) return;
       selection.add(snapshot.ids);
-      setMessage({ scope: scopeKey, text: t('selection.selected', { count: snapshot.ids.length }) });
       setConfirmed({ selected: store.read(view).selected, scope: scopeKey, matches: snapshot.ids });
     } catch {
       if (!own.signal.aborted) setMessage(t('selection.failed'));
@@ -425,7 +425,6 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
       id: 'delete', label: t('libraryDeletion.preview'), icon: IconTrash, disabled: busy, opensDialog: true,
       run: (trigger: HTMLElement) => previewLibraryDeletion({ kind: 'tracks', ids: [...selection.ids] }, trigger),
     }] : []),
-    { id: 'clear', label: t('selection.clear'), icon: IconX, pinned: true, last: true, run: clearSelection },
   ];
 
   const initialLoad = activeQuery.isPending && (!selectedOnly || hasSelection);
@@ -444,6 +443,36 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
           || (review.current && matching === 0),
       };
   const active = job !== undefined && isJobActive(job);
+
+  const statusLine = (
+    <div className={classes.loadLine}>
+      {selecting ? (
+        <>
+          <MotionFade><Loader size="xs" /></MotionFade>
+          <Text size="sm" role="status">{selecting === 'retry'
+            ? t('selection.validatingRetry', { defaultValue: 'Checking the selected files…' })
+            : t('selection.loadingMatching')}</Text>
+          <Button size="compact-sm" variant="subtle" onClick={abortMatching}>{t('selection.cancel')}</Button>
+        </>
+      ) : (
+        <Text size="sm" c="dimmed" role="status">
+          {initialLoad ? t('files.loadingMore') : matching === null ? '' : t(variant === 'job' ? 'fileList.selectableMatching' : 'fileList.matching', { count: matching })}
+        </Text>
+      )}
+      {files > 0 ? (
+        <Group gap={4}>
+          <Text size="sm" fw={600} c="var(--mantine-color-text)" role="status" className={classes.count}>
+            <AnimatedNumber value={files} format={(value) => t('selection.summary', { count: Math.round(value) })} />
+          </Text>
+          <Button size="compact-sm" variant="subtle" color="gray" leftSection={<IconX size={14} aria-hidden />} onClick={clearSelection}>
+            {t('selection.clear')}
+          </Button>
+        </Group>
+      ) : null}
+      {!selecting && message ? <MotionFade><Text size="sm" c="dimmed" role="status" aria-live="polite">{message}</Text></MotionFade> : null}
+      {active ? <Text size="sm" c="dimmed">{t('fileList.updatingLive')}</Text> : null}
+    </div>
+  );
 
   return (
     <section className={classes.panel} aria-label={t('fileList.label')}>
@@ -482,26 +511,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
             ) : null}
           </Group>
         ) : null}
-        <div className={classes.loadLine}>
-          {selecting ? (
-            <>
-              <MotionFade><Loader size="xs" /></MotionFade>
-              <Text size="sm" role="status">{selecting === 'retry'
-                ? t('selection.validatingRetry', { defaultValue: 'Checking the selected files…' })
-                : t('selection.loadingMatching')}</Text>
-              <Button size="compact-sm" variant="subtle" onClick={abortMatching}>{t('selection.cancel')}</Button>
-            </>
-          ) : (
-            <>
-              <Text size="sm" c="dimmed" role="status">
-                {initialLoad ? t('files.loadingMore') : matching === null ? '' : t(variant === 'job' ? 'fileList.selectableMatching' : 'fileList.matching', { count: matching })}
-              </Text>
-              {message ? <MotionFade><Text size="sm" c="dimmed" role="status" aria-live="polite">{message}</Text></MotionFade> : null}
-            </>
-          )}
-          {active ? <Text size="sm" c="dimmed">{t('fileList.updatingLive')}</Text> : null}
-        </div>
-
+        {emptyList ? statusLine : null}
         {failed ? (
           <MotionFade><Alert color="red" role="alert">
             <Group justify="space-between">
@@ -524,6 +534,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
           )
         ) : (
           <FileList
+            statusLine={statusLine}
             variant={variant}
             kind={job?.kind}
             rows={rows}
@@ -550,7 +561,6 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
 
       {files > 0 ? (
         <SelectionBar
-          count={files}
           hidden={hidden}
           unavailable={unavailable}
           actions={actions}
