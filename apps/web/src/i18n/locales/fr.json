@@ -1609,6 +1609,10 @@
     "unreadable": "Illisible"
   },
   "diagnostics": {
+    "archiveBlocked": "Le morceau n’a pas été déplacé vers le dossier de destination",
+    "folderUnverified": "Impossible de confirmer qu’il s’agit du même dossier que lors du dernier archivage.",
+    "albumUnverified": "Impossible de confirmer que les morceaux de ce dossier appartiennent au même album :",
+    "albumFilesPending": "Pour éviter de mélanger les pochettes ou les paroles de plusieurs albums, vérifiez les fichiers de l’album précédent avant de réessayer.",
     "title": "Pourquoi ce résultat",
     "loading": "Chargement des détails",
     "loadFailed": "Impossible de charger les détails de ce résultat.",

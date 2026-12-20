@@ -1419,6 +1419,10 @@ export const en = {
     unreadable: 'Can’t read',
   },
   diagnostics: {
+    archiveBlocked: 'This song wasn’t moved to the destination folder',
+    folderUnverified: 'MusicDrawer couldn’t confirm that this is the same folder as during the previous archive.',
+    albumUnverified: 'MusicDrawer couldn’t confirm that the songs in this folder belong to the same album:',
+    albumFilesPending: 'To avoid mixing up artwork, lyrics or other files from different albums, MusicDrawer stopped before moving this song. Check the previous album’s files before trying again.',
     title: 'Why this result',
     loading: 'Loading details',
     loadFailed: 'Could not load the details of this result.',

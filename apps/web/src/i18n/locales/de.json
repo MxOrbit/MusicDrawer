@@ -1571,6 +1571,10 @@
     "unreadable": "Nicht lesbar"
   },
   "diagnostics": {
+    "archiveBlocked": "Der Titel wurde nicht in den Zielordner verschoben",
+    "folderUnverified": "Es ist unklar, ob dies noch derselbe Ordner wie bei der letzten Archivierung ist.",
+    "albumUnverified": "Es ist unklar, ob die Titel in diesem Ordner zum selben Album gehören:",
+    "albumFilesPending": "Prüfe vor dem nächsten Versuch die Dateien des vorherigen Albums, damit Cover und Liedtexte nicht dem falschen Album zugeordnet werden.",
     "title": "Warum dieses Ergebnis",
     "loading": "Details werden geladen",
     "loadFailed": "Die Details dieses Ergebnisses konnten nicht geladen werden.",

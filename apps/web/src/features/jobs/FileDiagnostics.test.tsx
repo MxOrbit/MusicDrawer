@@ -448,6 +448,28 @@ describe('why a job result came out as it did', () => {
     expect(panel.queryByText(/No cause was recorded/)).not.toBeInTheDocument();
   });
 
+  it.each([
+    ['Directory ancestry no longer matches the archive checkpoint', 'folderUnverified'],
+    ['Conflicting music at "Other Album"', 'albumUnverified'],
+  ] as const)('explains a blocked archive and keeps the original details for %s', async (cause, key) => {
+    const user = userEvent.setup();
+    const message = `Cannot reuse "Album" before its previous album's attachments have been secured: ${cause}`;
+    renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'archive_music', failed: 1 })],
+      files: [file],
+      items: { 'job-1': [makeJobFile(1, { current: file }, { ...failedRead, reason: 'album_archive_conflict' })] },
+      fileDetails: { 'job-1/row-1': { file_errors: [{ stage: 'plan', message }], sources: [] } },
+    });
+    const panel = await openRow(user, 'View a.flac');
+    expect(await panel.findByText(appI18n.t('diagnostics.archiveBlocked'))).toBeVisible();
+    expect(panel.getByText('"Album"')).toBeVisible();
+    expect(panel.getByText(appI18n.t(`diagnostics.${key}`))).toBeVisible();
+    if (key === 'albumUnverified') expect(panel.getByText('"Other Album"')).toBeVisible();
+    expect(panel.getByText(message)).not.toBeVisible();
+    await user.click(panel.getByText('Technical details'));
+    expect(panel.getByText(message)).toBeVisible();
+  });
+
   it('shows the recorded cause of a skipped result too', async () => {
     const user = userEvent.setup();
     renderApp('/jobs/job-1', {

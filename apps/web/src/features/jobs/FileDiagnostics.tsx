@@ -64,7 +64,36 @@ export function FileDiagnostics({ jobId, rowKey, result, jobKind }: { jobId: str
   return <DiagnosticsBody details={details.data} result={result} jobKind={jobKind} absenceNote={failed ? 'diagnostics.noCause' : null} />;
 }
 
-/** The recorded stage and server message of each error, in the server's own words. */
+// Historical archive results store the destination and cause in a single message.
+function FileErrorMessage({ stage, message }: FileErrorDetail) {
+  const { t } = useTranslation();
+  const match = /^Cannot reuse ("(?:[^"\\]|\\.)*") before its previous album's attachments have been secured: (.*)$/s.exec(message);
+  const original = <pre className={classes.message} dir="auto" translate="no">{message}</pre>;
+  if (stage !== 'plan' || !match) return original;
+
+  const [, destination, cause = ''] = match;
+  const conflict = /^Conflicting music at (.+)$/s.exec(cause);
+  return (
+    <>
+      <Text size="sm" fw={600}>{t('diagnostics.archiveBlocked')}</Text>
+      <bdi className={classes.message} translate="no">{destination}</bdi>
+      {cause === 'Directory ancestry no longer matches the archive checkpoint' && (
+        <Text size="sm">{t('diagnostics.folderUnverified')}</Text>
+      )}
+      {conflict && (
+        <Text size="sm" className={classes.message}>
+          {t('diagnostics.albumUnverified')} <bdi translate="no">{conflict[1]}</bdi>
+        </Text>
+      )}
+      <Text size="sm">{t('diagnostics.albumFilesPending')}</Text>
+      <details>
+        <summary>{t('cleanup.recoveryGuide.technical')}</summary>
+        {original}
+      </details>
+    </>
+  );
+}
+
 export function FileErrorList({ errors }: { errors: FileErrorDetail[] }) {
   const { t } = useTranslation();
   return (
@@ -72,7 +101,7 @@ export function FileErrorList({ errors }: { errors: FileErrorDetail[] }) {
       {errors.map((error, index) => (
         <li key={`${error.stage}-${index}`} className={classes.item}>
           <span className={classes.name}>{t(`diagnostics.stage.${error.stage}`, { defaultValue: error.stage })}</span>
-          <pre className={classes.message} dir="auto" translate="no">{error.message}</pre>
+          <FileErrorMessage {...error} />
         </li>
       ))}
     </ul>

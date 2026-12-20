@@ -1609,6 +1609,10 @@
     "unreadable": "Ilegível"
   },
   "diagnostics": {
+    "archiveBlocked": "A música não foi movida para a pasta de destino",
+    "folderUnverified": "Não foi possível confirmar se a pasta é a mesma do arquivamento anterior.",
+    "albumUnverified": "Não foi possível confirmar se as músicas nesta pasta pertencem ao mesmo álbum:",
+    "albumFilesPending": "Para evitar misturar capas ou letras de álbuns diferentes, confira os arquivos do álbum anterior antes de tentar novamente.",
     "title": "Por que este resultado",
     "loading": "Carregando detalhes",
     "loadFailed": "Não foi possível carregar os detalhes deste resultado.",

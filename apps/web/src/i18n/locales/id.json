@@ -1571,6 +1571,10 @@
     "unreadable": "Tidak bisa dibaca"
   },
   "diagnostics": {
+    "archiveBlocked": "Lagu ini tidak dipindahkan ke folder tujuan",
+    "folderUnverified": "Folder ini belum dapat dipastikan sama dengan folder pada pengarsipan sebelumnya.",
+    "albumUnverified": "Lagu dalam folder ini belum dapat dipastikan berasal dari album yang sama:",
+    "albumFilesPending": "Agar sampul dan lirik dari album berbeda tidak tercampur, periksa berkas album sebelumnya sebelum mencoba lagi.",
     "title": "Mengapa hasil ini",
     "loading": "Memuat detail",
     "loadFailed": "Detail hasil ini tidak dapat dimuat.",

@@ -1571,6 +1571,10 @@
     "unreadable": "无法读取"
   },
   "diagnostics": {
+    "archiveBlocked": "这首歌未移入目标文件夹",
+    "folderUnverified": "无法确认这个文件夹是否还是上次归档时的文件夹。",
+    "albumUnverified": "无法确认以下文件夹中的歌曲是否属于同一张专辑：",
+    "albumFilesPending": "上次归档的封面、歌词等文件可能还在原处。为避免混入其他专辑的文件，请先核对这些文件的归属，再重新归档。",
     "title": "结果原因",
     "loading": "正在加载详情",
     "loadFailed": "无法加载此结果的详情。",

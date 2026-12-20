@@ -1571,6 +1571,10 @@
     "unreadable": "無法讀取"
   },
   "diagnostics": {
+    "archiveBlocked": "這首歌未移入目標資料夾",
+    "folderUnverified": "無法確認這個資料夾是否仍是上次歸檔時的資料夾。",
+    "albumUnverified": "無法確認以下資料夾中的歌曲是否屬於同一張專輯：",
+    "albumFilesPending": "上次歸檔的封面、歌詞等檔案可能還在原處。為避免混入其他專輯的檔案，請先核對這些檔案的歸屬，再重新歸檔。",
     "title": "結果原因",
     "loading": "正在載入詳細資料",
     "loadFailed": "無法載入此結果的詳細資料。",

@@ -1609,6 +1609,10 @@
     "unreadable": "No se puede leer"
   },
   "diagnostics": {
+    "archiveBlocked": "La canción no se movió a la carpeta de destino",
+    "folderUnverified": "No se pudo confirmar si la carpeta es la misma que en el archivado anterior.",
+    "albumUnverified": "No se pudo confirmar si las canciones de esta carpeta pertenecen al mismo álbum:",
+    "albumFilesPending": "Para evitar que se mezclen carátulas o letras de distintos álbumes, revisa los archivos del álbum anterior antes de volver a intentarlo.",
     "title": "Por qué este resultado",
     "loading": "Cargando detalles",
     "loadFailed": "No se pudieron cargar los detalles de este resultado.",
