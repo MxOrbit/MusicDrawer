@@ -121,6 +121,7 @@ struct Reservations {
 struct Reservation {
     owner: (String, String),
     paths: Vec<PathBuf>,
+    tag_lookup: bool,
     // (job, item) pairs blocked by this particular lease.
     other_job_waiters: BTreeSet<(String, String)>,
 }
@@ -183,26 +184,69 @@ impl Queue {
     }
 
     pub(super) async fn wait_reserve(&self, id: &str, item: &str, paths: &[&str]) -> Result<Lease> {
+        self.wait_for_paths(id, item, paths, false).await
+    }
+
+    pub(super) async fn wait_library_delete(
+        &self,
+        id: &str,
+        item: &str,
+        operands: &[String],
+    ) -> Result<Lease> {
+        let paths = operands.iter().map(String::as_str).collect::<Vec<_>>();
+        self.wait_for_paths(id, item, &paths, true).await
+    }
+
+    async fn wait_for_paths(
+        &self,
+        id: &str,
+        item: &str,
+        paths: &[&str],
+        library_delete: bool,
+    ) -> Result<Lease> {
         loop {
             let notified = self.scope_changed.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            match self.reserve(id, item, paths) {
+            match self.reserve_paths(id, item, paths, library_delete) {
                 Ok(lease) => return Ok(lease),
                 Err(error) if error.is::<Deferred>() => interruptible(notified).await?,
                 Err(error) => return Err(error),
             }
         }
     }
+
+    // Keep single edits serialized with provider lookups. Only library
+    // deletion may pass these leases until the tagger takes a fresh one.
+    pub(super) fn begin_tag_lookup(&self, id: &str, item: &str) {
+        for active in self.scopes.lock().unwrap().held.values_mut() {
+            if active.owner.0 == id && active.owner.1 == item {
+                active.tag_lookup = true;
+            }
+        }
+        self.scope_changed.notify_waiters();
+    }
+
     // Reserve all operands together. Prefix conflicts cover an album and any
     // of its descendants, including on case-insensitive mounted filesystems.
     pub(super) fn reserve(&self, id: &str, item: &str, paths: &[&str]) -> Result<Lease> {
+        self.reserve_paths(id, item, paths, false)
+    }
+
+    fn reserve_paths(
+        &self,
+        id: &str,
+        item: &str,
+        paths: &[&str],
+        library_delete: bool,
+    ) -> Result<Lease> {
         let paths: Vec<PathBuf> = paths.iter().map(|p| normalized_path(p)).collect();
         let mut scopes = self.scopes.lock().unwrap();
         let owner = (id.to_owned(), item.to_owned());
         let mut blocked = false;
         for active in scopes.held.values_mut() {
             let overlaps = active.owner != owner
+                && !(library_delete && active.tag_lookup)
                 && active
                     .paths
                     .iter()
@@ -224,6 +268,7 @@ impl Queue {
             Reservation {
                 owner,
                 paths,
+                tag_lookup: false,
                 other_job_waiters: BTreeSet::new(),
             },
         );
@@ -1215,6 +1260,25 @@ mod tests {
         assert!(admit_file(&lanes, &mut pressure).now_or_never().is_some());
         drop(running);
         assert_eq!(lanes.available_permits(), ACTIVE_FILES);
+    }
+
+    #[test]
+    fn deletion_and_tag_publication_exclude_each_other_after_lookup() -> Result<()> {
+        let queue = Queue::new(Duration::ZERO);
+        let path = "Music/Album/Track.flac";
+        let _read = queue.reserve("tag", path, &[path])?;
+        let delete = || queue.reserve_paths("delete", path, &["music/album"], true);
+        assert!(delete().is_err());
+        queue.begin_tag_lookup("tag", path);
+        let deletion = delete()?;
+        assert!(queue.reserve("tag", path, &[path]).is_err());
+        drop(deletion);
+        let write = queue.reserve("tag", path, &[path])?;
+        assert!(delete().is_err());
+        let _unrelated = queue.reserve_paths("other", "Other", &["Music/Other"], true)?;
+        drop(write);
+        let _ready = delete()?;
+        Ok(())
     }
 
     #[test]

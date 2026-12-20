@@ -318,6 +318,50 @@ async fn group_link_directory_blocks_its_readers_but_explicit_files_default_is_n
 }
 
 #[tokio::test]
+async fn library_delete_can_finish_during_a_tag_lookup_on_the_same_track() -> Result<()> {
+    let f = Fixture::new(Search::Pause).await?;
+    let path = "Inbox/hold.wav";
+    f.wav(path, TITLE, None, None)?;
+    let id = scan_file_id(&f, path).await?;
+    let tag = f.submit(tag_request("", &["date"])).await?;
+    eventually("tag lookup", || async {
+        Ok((f.catalog.requests() == 1).then_some(()))
+    })
+    .await?;
+
+    let scope = json!({"kind": "tracks", "ids": [id]});
+    let preview: Value = f
+        .post(
+            "/api/library/deletions/preview",
+            scope.clone(),
+            StatusCode::OK,
+        )
+        .await?;
+    let delete: Job = f
+        .post(
+            "/api/library/deletions",
+            json!({
+                "scope": scope,
+                "confirmation_id": preview["confirmation_id"],
+                "fingerprint": preview["fingerprint"],
+            }),
+            StatusCode::ACCEPTED,
+        )
+        .await?;
+    f.finished(&delete, JobStatus::Completed).await?;
+    assert!(!f.root.join(path).exists());
+    f.catalog.release();
+    f.finished(&tag, JobStatus::Completed).await?;
+    assert_eq!(
+        f.items(&tag).await?[0].result.reason.as_deref(),
+        Some("source_file_changed")
+    );
+    assert!(f.intent(&tag, path).await?.is_none());
+    assert!(!f.root.join(path).exists());
+    Ok(())
+}
+
+#[tokio::test]
 async fn singleton_bulk_edit_queues_but_disjoint_single_edit_runs_and_related_single_waits()
 -> Result<()> {
     let f = Fixture::new(Search::Pause).await?;

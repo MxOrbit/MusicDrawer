@@ -460,9 +460,9 @@ impl Application {
             } else if current_plan.as_ref().is_some_and(|plan| {
                 plan.plain_root_empty_directory() || plan.standalone_library_file()
             }) {
-                RecoveryEvidence::for_direct_targets(self, operation).await?
+                RecoveryEvidence::for_direct_targets(self, operation, library_delete).await?
             } else {
-                RecoveryEvidence::load_for_execution(self, scope, operation).await?
+                RecoveryEvidence::load_for_execution(self, scope, operation, library_delete).await?
             };
             let alias = if !settling && (active.is_none() || library_delete) {
                 self.store.managed_link(&key, &next_path).await?

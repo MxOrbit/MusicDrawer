@@ -265,7 +265,7 @@ impl Application {
 fn plan(entries: Vec<AdmissionEntry>) -> Vec<QueueNode> {
     let mut nodes = Vec::with_capacity(entries.len());
     let recovery = recovery_claims(&entries);
-    let mut predecessors = Vec::<(_, String, Vec<Scope>)>::with_capacity(entries.len());
+    let mut predecessors = Vec::<(_, String, JobKind, Vec<Scope>)>::with_capacity(entries.len());
     for entry in &entries {
         let active_step = entry.steps.first();
         let step = active_step.map(|step| QueueStep {
@@ -296,7 +296,12 @@ fn plan(entries: Vec<AdmissionEntry>) -> Vec<QueueNode> {
             .unwrap_or_else(|| job.id.clone());
         let mut blockers = Vec::new();
         if job.status == JobStatus::Queued {
-            for (other_root, other_id, earlier) in &predecessors {
+            for (other_root, other_id, earlier_kind, earlier) in &predecessors {
+                // Library deletion coordinates with standalone taggers at the
+                // target, including while a directory job is still running.
+                if job.kind == JobKind::LibraryDelete && *earlier_kind == JobKind::Tag {
+                    continue;
+                }
                 if *other_root != entry.root_key {
                     continue;
                 }
@@ -326,7 +331,7 @@ fn plan(entries: Vec<AdmissionEntry>) -> Vec<QueueNode> {
                     });
                 }
             }
-            predecessors.push((entry.root_key.as_str(), id.clone(), scopes));
+            predecessors.push((entry.root_key.as_str(), id.clone(), job.kind, scopes));
         }
         let listener = job
             .origin

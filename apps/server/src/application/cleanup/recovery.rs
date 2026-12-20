@@ -95,22 +95,28 @@ pub(super) struct RecoveryEvidence {
 
 impl RecoveryEvidence {
     pub(super) async fn load(app: &Application, scope: &str) -> Result<Self> {
-        Self::load_except(app, scope, None).await
+        Self::load_except(app, scope, None, false).await
     }
 
     pub(super) async fn load_for_execution(
         app: &Application,
         scope: &str,
         operation: &str,
+        library_delete: bool,
     ) -> Result<Self> {
-        Self::load_except(app, scope, Some(operation)).await
+        Self::load_except(app, scope, Some(operation), library_delete).await
     }
 
     // Direct targets need recovery fences, without archive artifact or
     // album-wide link recognition during execution revalidation.
-    pub(super) async fn for_direct_targets(app: &Application, operation: &str) -> Result<Self> {
+    pub(super) async fn for_direct_targets(
+        app: &Application,
+        operation: &str,
+        library_delete: bool,
+    ) -> Result<Self> {
         let key = app.inventory_root_key()?;
-        let mut protected = Self::load_protection(app, key, Some(operation)).await?;
+        let mut protected =
+            Self::load_protection(app, key, Some(operation), library_delete).await?;
         protected.follow_managed_aliases(&app.store, key).await?;
         Ok(Self {
             protected,
@@ -122,6 +128,7 @@ impl RecoveryEvidence {
         app: &Application,
         key: &str,
         operation: Option<&str>,
+        library_delete: bool,
     ) -> Result<ProtectedPaths> {
         let mut protected = ProtectedPaths::default();
         let protection = &mut protected;
@@ -140,6 +147,11 @@ impl RecoveryEvidence {
             }
         }
         for entry in app.store.admission_for_cleanup_revalidation().await? {
+            // The deletion worker holds target leases. Pending file intents
+            // below still protect interrupted and unpublished writes.
+            if library_delete && entry.job.kind == JobKind::Tag {
+                continue;
+            }
             if entry.job.status != JobStatus::Running
                 || entry.root_key != key
                 || (entry.deletion.is_none()
@@ -205,10 +217,15 @@ impl RecoveryEvidence {
         Ok(protected)
     }
 
-    async fn load_except(app: &Application, scope: &str, operation: Option<&str>) -> Result<Self> {
+    async fn load_except(
+        app: &Application,
+        scope: &str,
+        operation: Option<&str>,
+        library_delete: bool,
+    ) -> Result<Self> {
         let key = app.inventory_root_key()?;
         let mut evidence = Self {
-            protected: Self::load_protection(app, key, operation).await?,
+            protected: Self::load_protection(app, key, operation, library_delete).await?,
             ..Self::default()
         };
         let protection = &mut evidence.protected;

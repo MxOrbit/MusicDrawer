@@ -547,6 +547,7 @@ impl Application {
             .context("missing search hints for incomplete tags")?
             .with_filename(&path);
         track.end_file_wait().await?;
+        self.queue.begin_tag_lookup(&job.id, &original);
         let lookup_start = std::time::Instant::now();
         let mut values = TagValues::default();
         let mut contributions = Contributions::default();
@@ -682,6 +683,21 @@ impl Application {
         self.activity
             .exclude_lookup(&job.id, &original, lookup_start.elapsed());
         check_cancelled()?;
+        // The track may have been deleted or replaced during provider I/O.
+        // Serialize the check with deletion through intent and publication.
+        let _lease = self
+            .queue
+            .reserve(&job.id, &original, &[&original, &path])?;
+        let current = self
+            .store
+            .inventory_path(self.inventory_root_key()?, &path)
+            .await?;
+        if !current.is_some_and(|file| file.id == stable_id && file.identity == observed_identity) {
+            return self
+                .store
+                .put_item(&job.id, &super::changed_input(original))
+                .await;
+        }
         let unresolved = source_errors
             .into_iter()
             .filter(|(catalog, _, _)| pending.iter().any(|&field| supports_field(*catalog, field)))

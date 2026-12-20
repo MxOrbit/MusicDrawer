@@ -634,6 +634,13 @@ impl Application {
                         .iter()
                         .find(|other| scope.conflicts(other))
                         .map(|other| other.path.to_string_lossy().into_owned());
+                    let delete_paths = library_delete.then(|| {
+                        scope
+                            .operands
+                            .file_paths()
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>()
+                    });
                     active.push((ordinal, scope));
                     let app = self.clone();
                     let job = worker_job.clone();
@@ -653,6 +660,20 @@ impl Application {
                                 release.notified().await;
                             }
                             queue::check_cancelled()?;
+                            // Hold all operands through disk changes and inventory publication.
+                            let _lease = if let Some(paths) = delete_paths {
+                                Some(
+                                    app.queue
+                                        .wait_library_delete(
+                                            &operation,
+                                            &target.entry.entry.path,
+                                            &paths,
+                                        )
+                                        .await?,
+                                )
+                            } else {
+                                None
+                            };
                             // Other confirmed members of this directory can
                             // have been removed since the target was queued.
                             let target = if refresh_members {
