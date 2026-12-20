@@ -1,6 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import { bulkErrors, bulkPatch, changedFields as bulkChanged, emptyBulkDraft, withRow } from './bulkDraft';
-import { applyPatch, clearValue, draftErrors, draftPatch, hasHiddenLyrics, shownText, typeValue, undoValue } from './fileDraft';
+import {
+  applyPatch,
+  changeCount,
+  clearValue,
+  coverMime,
+  draftErrors,
+  draftPatch,
+  isDirty,
+  removeCover,
+  setCover,
+  shownText,
+  typeValue,
+  undoCover,
+  undoValue,
+  withLyricEdits,
+} from './fileDraft';
 import { parseValue } from './fields';
 import {
   confirmAll,
@@ -72,11 +87,34 @@ describe('single file draft', () => {
     expect(draftPatch(clearValue(f, {}, 'date'))).toBeNull();
   });
 
-  it('can clear lyrics that exist only as a size and shows them as kept', () => {
-    const f = file({ tags: { title: 'Intro' }, lyrics_bytes: 80 });
-    expect(hasHiddenLyrics(f)).toBe(true);
-    expect(draftPatch(clearValue(f, {}, 'lyrics'))).toEqual({ set: {}, clear: ['lyrics'] });
-    expect(shownText(f, {}, 'lyrics')).toBe('');
+  it('sends a new cover as base64, an empty string to remove it, and nothing to keep it', () => {
+    const withCover = file({ has_cover: true });
+    const replaced = setCover({}, 'iVBORw0KGgoAAA');
+    expect(draftPatch(replaced)).toEqual({ set: {}, clear: [], cover: 'iVBORw0KGgoAAA' });
+    expect(draftPatch(removeCover(withCover, replaced))).toEqual({ set: {}, clear: [], cover: '' });
+    expect(draftPatch(undoCover(replaced))).toBeNull();
+    expect(draftPatch(typeValue(withCover, {}, 'title', 'Outro'))).not.toHaveProperty('cover');
+  });
+
+  it('drops a pending cover instead of removing one the file does not have', () => {
+    const bare = file({ has_cover: false });
+    expect(removeCover(bare, setCover({}, '/9j/AAA'))).toEqual({});
+    expect(isDirty(removeCover(bare, {}))).toBe(false);
+  });
+
+  it('reads the image type from the base64 bytes', () => {
+    expect(coverMime('/9j/4AAQ')).toBe('image/jpeg');
+    expect(coverMime('iVBORw0KGgoAAAANS')).toBe('image/png');
+    expect(coverMime('R0lGODlh')).toBeNull();
+  });
+
+  it('sends lyric edits with the patch and counts every change once', () => {
+    const edit = { kind: 'lyrics', language: 'eng', text: 'line' };
+    let draft = typeValue(file(), {}, 'title', 'Outro');
+    draft = setCover(withLyricEdits(draft, [edit, { id: 'v1', kind: 'lyrics' }]), '/9j/AAA');
+    expect(changeCount(draft)).toBe(4);
+    expect(draftPatch(draft)).toEqual({ set: { title: 'Outro' }, clear: [], cover: '/9j/AAA', lyric_edits: [edit, { id: 'v1', kind: 'lyrics' }] });
+    expect(withLyricEdits({ lyric_edits: [edit] }, [])).toEqual({});
   });
 
   it('blocks saving while a typed value is invalid and keeps the half-typed text visible', () => {

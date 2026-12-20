@@ -116,6 +116,107 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resumed_tag_respects_locks_and_only_acknowledges_an_existing_exchange() -> Result<()> {
+        use crate::{
+            application::{Operation, queue::Deferred, queued},
+            domain::{
+                jobs::{JobKind, JobStatus},
+                tagging::TagField,
+            },
+            infrastructure::discovery,
+        };
+
+        for published in [false, true] {
+            let (_temp, mut app) = library().await?;
+            app.queue.wait_ready().await;
+            app.store = Store::connect("sqlite::memory:").await?;
+            app.telemetry = crate::application::telemetry::Telemetry::new(app.store.clone());
+            let key = app.inventory_root_key()?;
+            let path = "in/song.wav";
+            let root = &app.root;
+            fs::write(root.join(path), b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x04\0\0\0\0\0\0\0")?;
+            let original = identity(root, path)?;
+            let mut job = queued(JobKind::Tag, "in".into())?;
+            job.status = JobStatus::Running;
+            job.tagging.fields = vec![TagField::Title, TagField::Artwork, TagField::Lyrics];
+            job.tagging.overwrite = true;
+            app.store.create_scoped(&job, key).await?;
+            let (inspected, observed) =
+                tagging::inspect_selected(root, path, &original, &job.tagging, None)?;
+            app.register_file_read(&job.id, path, path, None, observed, inspected.media.clone())
+                .await?;
+            let input = app.store.job_inventory_input(&job.id, path).await?.unwrap();
+            let input = app
+                .store
+                .inventory_input(key, &input.file.id)
+                .await?
+                .unwrap();
+            let values = TagValues {
+                title: Some("New title".into()),
+                ..Default::default()
+            };
+            let tagging::Plan::Write(mut intent) =
+                tagging::plan_selected(root, path, &inspected, &values, &job.tagging, None)?
+            else {
+                anyhow::bail!("expected a tag write");
+            };
+            intent.inventory = Some(input.file.clone());
+            while intent.output_identity().is_none() {
+                let tagging::Step::Checkpoint(next) = tagging::advance(root, &intent)? else {
+                    anyhow::bail!("expected private staging");
+                };
+                intent = next;
+            }
+            let stage = intent.recovery_stage()?;
+            if published {
+                assert!(matches!(
+                    tagging::advance(root, &intent)?,
+                    tagging::Step::Done(_)
+                ));
+            }
+            assert!(
+                app.store
+                    .update_tag_locks(key, &input, &[], &job.tagging.fields)
+                    .await?
+            );
+            let payload = serde_json::to_string(&intent)?;
+            app.store.save_intent(&job.id, path, &payload).await?;
+            let before = identity(root, path)?;
+            let result = app
+                .apply(&job, path.into(), Operation::restore(job.kind, &payload)?)
+                .await;
+            if published {
+                result?;
+                assert_ne!(before, original);
+                assert_eq!(
+                    app.store.inventory_path(key, path).await?.unwrap().identity,
+                    discovery::observe_file(root, path, &before)?.identity
+                );
+            } else {
+                assert!(result.unwrap_err().is::<Deferred>());
+                assert_eq!(before, original);
+                app.tag(&job, path.into(), path.into(), &original).await?;
+                assert!(!app.own_event(&event(Modified, path)).await?);
+            }
+            assert_eq!(identity(root, path)?, before);
+            assert!(!root.join(stage).exists());
+            assert!(app.store.file_intent(&job.id, path).await?.is_none());
+            let rows = app.store.items(&job.id, 0, 2, None).await?;
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0].missing.is_empty() || published);
+            assert_eq!(
+                rows[0].status,
+                if published {
+                    ItemStatus::Updated
+                } else {
+                    ItemStatus::Unchanged
+                }
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn move_pair_survives_tag_exchange_but_not_external_reuse() -> Result<()> {
         let (_temp, app) = library().await?;
         let root = &app.root;

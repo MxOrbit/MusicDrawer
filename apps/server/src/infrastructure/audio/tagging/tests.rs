@@ -742,6 +742,7 @@ fn completed_stage_retries_if_ready_checkpoint_was_lost() -> Result<()> {
 }
 
 mod lyrics;
+mod mp4;
 mod refinement;
 
 #[test]

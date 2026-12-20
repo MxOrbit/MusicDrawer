@@ -122,6 +122,50 @@ async fn automatic_empty_directories(app: &Application, paths: &[&str]) -> Resul
 }
 
 #[tokio::test]
+async fn automatic_lyric_cleanup_rechecks_locks_after_the_scan() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = isolated_app(temp.path()).await?;
+    app.cleanup_grace_ms = 0;
+    let key = app.inventory_root_key()?;
+    let path = "locked.wav";
+    disk::write(app.root.join(path), b"audio")?;
+    let file = register_audio(&app, path).await?;
+    let (entry, proof) = snapshot(&app.root, path, CleanupEntryKind::File)?;
+    let category = CleanupCategory::EmptyEmbeddedLyrics;
+    let mut job = queued(JobKind::CleanupScan, String::new())?;
+    job.status = JobStatus::Running;
+    job.cleanup_scan = Some(CleanupOptions {
+        auto_clean: vec![category],
+        ..Default::default()
+    });
+    app.store.create_scoped(&job, key).await?;
+    let candidate = record(with_proof(entry, &proof), vec![category], Vec::new());
+    app.store
+        .save_cleanup_records(&job.id, &[candidate])
+        .await?;
+    assert!(
+        app.store
+            .begin_cleanup_automatic(&job.id, &[category])
+            .await?
+    );
+    let input = app.store.inventory_input(key, &file.id).await?.unwrap();
+    assert!(
+        app.store
+            .update_tag_locks(key, &input, &[], &[TagField::Lyrics])
+            .await?
+    );
+    app.run_automatic_cleanup(&job).await?;
+    let page = app
+        .store
+        .cleanup_candidates(&job.id, &Default::default(), 0, 1)
+        .await?;
+    let result = page.items[0].entry.result.as_ref().unwrap();
+    assert_eq!(result.reason, Some(CleanupReason::Protected));
+    assert_eq!(disk::read(app.root.join(path))?, b"audio");
+    Ok(())
+}
+
+#[tokio::test]
 async fn root_empty_directory_batch_commits_the_results_together() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let mut app = isolated_app(temp.path()).await?;

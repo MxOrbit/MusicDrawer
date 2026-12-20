@@ -53,7 +53,7 @@ pub(super) async fn connect(url: &str) -> Result<SqlitePool> {
     if !initialized {
         super::schema::initialize(&mut tx, INITIAL_SCHEMA).await?;
     }
-    super::schema::ensure_duplicate_analysis_cache(&mut tx).await?;
+    super::schema::ensure_inventory_extensions(&mut tx).await?;
     tx.commit().await?;
     if !memory {
         enable_wal(&pool).await?;

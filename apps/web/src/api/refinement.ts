@@ -7,6 +7,7 @@ export type SearchKind = Schemas['SearchKind'];
 export type EditField = Schemas['EditField'];
 export type EditableTags = Schemas['EditableTags'];
 export type ReleaseSummary = Schemas['ReleaseSummary'];
+export type TagField = Schemas['TagField'];
 
 export type ApiRefinementFile = Schemas['RefinementFileView'];
 export type ApiReleaseDetail = Schemas['VersionedRelease'];
@@ -18,6 +19,13 @@ export interface TagValues {
   album: string;
   album_artist: string;
   date: string;
+  genre?: string;
+  composer?: string;
+  lyricist?: string;
+  conductor?: string;
+  isrc?: string;
+  publisher?: string;
+  copyright?: string;
   recording_id: string;
   release_id: string;
   lyrics: string | null;
@@ -32,6 +40,8 @@ export interface RefinementFile {
   tags: TagValues;
   has_cover: boolean;
   lyrics_bytes: number | null;
+  /** Fields that online imports and automatic tasks leave alone. Manual edits may still change them. */
+  locked_fields: TagField[];
 }
 
 export interface ReleaseDetail {
@@ -49,6 +59,13 @@ export function normalizeTags(raw: EditableTags | null | undefined): TagValues {
     album: raw?.album ?? '',
     album_artist: raw?.album_artist ?? '',
     date: raw?.date ?? '',
+    genre: raw?.genre ?? '',
+    composer: raw?.composer ?? '',
+    lyricist: raw?.lyricist ?? '',
+    conductor: raw?.conductor ?? '',
+    isrc: raw?.isrc ?? '',
+    publisher: raw?.publisher ?? '',
+    copyright: raw?.copyright ?? '',
     recording_id: raw?.recording_id ?? '',
     release_id: raw?.release_id ?? '',
     lyrics: raw?.lyrics ?? null,
@@ -58,7 +75,7 @@ export function normalizeTags(raw: EditableTags | null | undefined): TagValues {
 }
 
 export function normalizeFile(raw: ApiRefinementFile): RefinementFile {
-  return { ...raw, tags: normalizeTags(raw.tags), lyrics_bytes: raw.lyrics_bytes ?? null };
+  return { ...raw, tags: normalizeTags(raw.tags), lyrics_bytes: raw.lyrics_bytes ?? null, locked_fields: raw.locked_fields ?? [] };
 }
 
 export function normalizeDetail(raw: ApiReleaseDetail): ReleaseDetail {

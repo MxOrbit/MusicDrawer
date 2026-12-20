@@ -4,11 +4,25 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use super::tagging::TagField;
+use super::tagging::{Artwork, TagField};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EditableTags {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub genre: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub composer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lyricist: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conductor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub isrc: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copyright: Option<String>,
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
@@ -25,6 +39,13 @@ pub struct EditableTags {
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EditField {
+    Genre,
+    Composer,
+    Lyricist,
+    Conductor,
+    Isrc,
+    Publisher,
+    Copyright,
     Title,
     Artist,
     Album,
@@ -40,6 +61,13 @@ pub enum EditField {
 impl From<EditField> for TagField {
     fn from(field: EditField) -> Self {
         match field {
+            EditField::Genre => Self::Genre,
+            EditField::Composer => Self::Composer,
+            EditField::Lyricist => Self::Lyricist,
+            EditField::Conductor => Self::Conductor,
+            EditField::Isrc => Self::Isrc,
+            EditField::Publisher => Self::Publisher,
+            EditField::Copyright => Self::Copyright,
             EditField::Title => Self::Title,
             EditField::Artist => Self::Artist,
             EditField::Album => Self::Album,
@@ -55,7 +83,14 @@ impl From<EditField> for TagField {
 }
 
 impl EditField {
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 17] = [
+        Self::Genre,
+        Self::Composer,
+        Self::Lyricist,
+        Self::Conductor,
+        Self::Isrc,
+        Self::Publisher,
+        Self::Copyright,
         Self::Title,
         Self::Artist,
         Self::Album,
@@ -70,6 +105,13 @@ impl EditField {
 
     pub(crate) fn supplied_by(self, tags: &EditableTags) -> bool {
         match self {
+            Self::Genre => tags.genre.is_some(),
+            Self::Composer => tags.composer.is_some(),
+            Self::Lyricist => tags.lyricist.is_some(),
+            Self::Conductor => tags.conductor.is_some(),
+            Self::Isrc => tags.isrc.is_some(),
+            Self::Publisher => tags.publisher.is_some(),
+            Self::Copyright => tags.copyright.is_some(),
             Self::Title => tags.title.is_some(),
             Self::Artist => tags.artist.is_some(),
             Self::Album => tags.album.is_some(),
@@ -95,6 +137,19 @@ impl EditableTags {
     pub(crate) fn select(&self, included: impl Fn(EditField) -> bool) -> Self {
         use EditField::*;
         Self {
+            genre: included(Genre).then(|| self.genre.clone()).flatten(),
+            composer: included(Composer).then(|| self.composer.clone()).flatten(),
+            lyricist: included(Lyricist).then(|| self.lyricist.clone()).flatten(),
+            conductor: included(Conductor)
+                .then(|| self.conductor.clone())
+                .flatten(),
+            isrc: included(Isrc).then(|| self.isrc.clone()).flatten(),
+            publisher: included(Publisher)
+                .then(|| self.publisher.clone())
+                .flatten(),
+            copyright: included(Copyright)
+                .then(|| self.copyright.clone())
+                .flatten(),
             title: included(Title).then(|| self.title.clone()).flatten(),
             artist: included(Artist).then(|| self.artist.clone()).flatten(),
             album: included(Album).then(|| self.album.clone()).flatten(),
@@ -115,16 +170,73 @@ impl EditableTags {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct LyricVersion {
+    pub id: String,
+    pub language: Option<String>,
+    pub kind: String,
+    pub timed: bool,
+    pub text: Option<String>,
+    pub editable: bool,
+    /// Present for a read-only adjacent lyric file.
+    pub path: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LyricEdit {
+    /// Omit to add a version.
+    pub id: Option<String>,
+    pub language: Option<String>,
+    pub kind: String,
+    /// Omit to remove the identified version.
+    pub text: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct TagPatch {
+    #[serde(default)]
+    #[schema(default)]
     pub set: EditableTags,
+    #[serde(default)]
+    #[schema(default)]
     pub clear: Vec<EditField>,
+    /// Single file only. Base64 JPEG or PNG (up to 5 MiB), empty to remove, omitted to keep.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lyric_edits: Vec<LyricEdit>,
 }
 
 impl TagPatch {
     pub(crate) fn touches(&self, field: EditField) -> bool {
-        field.supplied_by(&self.set) || self.clear.contains(&field)
+        field.supplied_by(&self.set)
+            || self.clear.contains(&field)
+            || (field == EditField::Lyrics && !self.lyric_edits.is_empty())
+    }
+
+    pub(crate) fn cover_artwork(&self) -> anyhow::Result<Option<Artwork>> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        const LIMIT: usize = 5 * 1024 * 1024;
+
+        let Some(encoded) = self.cover.as_deref().filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        anyhow::ensure!(encoded.len() <= LIMIT.div_ceil(3) * 4, "cover too large");
+        let data = STANDARD.decode(encoded)?;
+        anyhow::ensure!(data.len() <= LIMIT, "cover too large");
+        let mime = if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+            "image/png"
+        } else if data.starts_with(b"\xff\xd8") {
+            "image/jpeg"
+        } else {
+            anyhow::bail!("unsupported cover format");
+        };
+        Ok(Some(Artwork {
+            mime: mime.into(),
+            data,
+        }))
     }
 
     pub fn valid(&self) -> bool {
@@ -135,6 +247,13 @@ impl TagPatch {
             return false;
         }
         for (field, value) in [
+            (Genre, &values.genre),
+            (Composer, &values.composer),
+            (Lyricist, &values.lyricist),
+            (Conductor, &values.conductor),
+            (Isrc, &values.isrc),
+            (Publisher, &values.publisher),
+            (Copyright, &values.copyright),
             (Title, &values.title),
             (Artist, &values.artist),
             (Album, &values.album),
@@ -161,7 +280,35 @@ impl TagPatch {
                 return false;
             }
         }
-        !changed.is_empty()
+        if !self.lyric_edits.is_empty() {
+            let mut ids = HashSet::new();
+            if !changed.insert(Lyrics) || self.lyric_edits.len() > 64 {
+                return false;
+            }
+            for edit in &self.lyric_edits {
+                if edit
+                    .id
+                    .as_ref()
+                    .is_some_and(|id| id.is_empty() || id.len() > 128 || !ids.insert(id))
+                    || (edit.id.is_none() && edit.text.is_none())
+                    || !matches!(
+                        edit.kind.as_str(),
+                        "lyrics" | "translation" | "romanization" | "subtitles"
+                    )
+                    || edit.text.as_ref().is_some_and(|text| {
+                        text.len() > 256 * 1024
+                            || text.trim().is_empty()
+                            || text.contains('\0')
+                            || edit.language.as_deref().is_some_and(|code| {
+                                code.len() != 3 || !code.bytes().all(|b| b.is_ascii_lowercase())
+                            })
+                    })
+                {
+                    return false;
+                }
+            }
+        }
+        (!changed.is_empty() || self.cover.is_some()) && self.cover_artwork().is_ok()
     }
 }
 
@@ -172,12 +319,24 @@ pub struct RefinementFile {
     pub revision: String,
     pub tags: EditableTags,
     pub has_cover: bool,
+    /// Whether the primary tag contains a front picture, even when it cannot be previewed.
+    #[serde(default)]
+    pub has_front_cover: bool,
+    #[serde(default)]
+    pub front_cover_unavailable: bool,
     pub lyrics_bytes: Option<u64>,
+    #[serde(default)]
+    pub lyric_versions: Vec<LyricVersion>,
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub(crate) duration_ms: Option<u64>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct RefinementFileView {
     pub file_id: String,
+    #[serde(default)]
+    pub locked_fields: Vec<TagField>,
     #[serde(flatten)]
     pub file: RefinementFile,
 }
@@ -245,6 +404,10 @@ pub struct RefinementPreview {
     pub matched_count: usize,
     pub unavailable_file_ids: Vec<String>,
     pub field_counts: Vec<RefinementFieldCount>,
+    #[serde(default)]
+    pub cover_changed: bool,
+    #[serde(default)]
+    pub cover_replaced: bool,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -383,6 +546,8 @@ impl VersionedRelease {
         TagPatch {
             set,
             clear: Vec::new(),
+            cover: None,
+            lyric_edits: Vec::new(),
         }
     }
 }

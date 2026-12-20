@@ -1,5 +1,5 @@
 import { Alert, Button, Group, Loader, Stack, Text } from '@mantine/core';
-import { IconCopy, IconFileOff, IconFileText, IconMusic, IconTrash } from '@tabler/icons-react';
+import { IconCopy, IconFileOff, IconFileText, IconTrash } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -107,7 +107,7 @@ interface FilePanelProps {
   editor: ReactNode;
 }
 
-/** Cover, playback and path of one file, then this run's result and the tag form. */
+/** Playback, path and run result above the editor, which owns the cover preview. */
 export function FilePanel({ fileId, jobId, row, jobKind, editor }: FilePanelProps) {
   const { t } = useTranslation();
   const api = useApi();
@@ -170,8 +170,6 @@ function ViewerFailure({ error, onRetry }: { error: Error; onRetry: () => void }
 function FileHeader({ file, unreadable }: { file: ViewerFile; unreadable: boolean }) {
   const { t } = useTranslation();
   const format = useFormatters();
-  const api = useApi();
-  const [coverFailed, setCoverFailed] = useState(false);
   const name = splitFilePath(file.path).name;
   const quality = [
     file.format,
@@ -181,30 +179,12 @@ function FileHeader({ file, unreadable }: { file: ViewerFile; unreadable: boolea
     file.sample_rate == null ? null : t('duplicates.hertz', { value: format.number(file.sample_rate) }),
   ].filter((part): part is string => part !== null);
 
-  const hasCover = file.media.has_cover && !coverFailed;
   return (
     <Stack gap="sm">
       {unreadable ? <Alert color="yellow" p="xs">{t('fileList.cantReadHint')}</Alert> : null}
-      <div className={classes.fileHead}>
-        {hasCover ? (
-          <img
-            className={classes.cover}
-            src={api.viewerCoverUrl(file.file_id, file.revision)}
-            alt={t('refinement.coverOf', { name })}
-            onError={() => setCoverFailed(true)}
-          />
-        ) : (
-          <div className={classes.coverPlaceholder} title={t('refinement.noCover')}>
-            <IconMusic size={22} aria-hidden />
-            <span className="visually-hidden">{t('refinement.noCover')}</span>
-          </div>
-        )}
-        <div className={classes.fileHeadText}>
-          <PlayerControls track={{ fileId: file.file_id, revision: file.revision, name }} />
-          <CopyPath path={file.path} />
-          <Text size="xs" c="dimmed">{quality.join(' · ')}</Text>
-        </div>
-      </div>
+      <PlayerControls track={{ fileId: file.file_id, revision: file.revision, name }} />
+      <CopyPath path={file.path} />
+      <Text size="xs" c="dimmed">{quality.join(' · ')}</Text>
     </Stack>
   );
 }

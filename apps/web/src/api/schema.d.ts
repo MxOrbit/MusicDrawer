@@ -804,6 +804,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/refinement/locks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["update_refinement_locks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/refinement/preview": {
         parameters: {
             query?: never;
@@ -845,6 +861,38 @@ export interface paths {
             cookie?: never;
         };
         get: operations["get_refinement_release"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/refinement/releases/{source}/{id}/cover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_refinement_release_cover"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/refinement/releases/{source}/{id}/lyrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_refinement_release_lyrics"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1498,16 +1546,23 @@ export interface components {
         /** @enum {string} */
         DuplicateState: "open" | "kept" | "deleting" | "resolved" | "conflict";
         /** @enum {string} */
-        EditField: "title" | "artist" | "album" | "album_artist" | "date" | "recording_id" | "release_id" | "lyrics" | "track" | "disc";
+        EditField: "genre" | "composer" | "lyricist" | "conductor" | "isrc" | "publisher" | "copyright" | "title" | "artist" | "album" | "album_artist" | "date" | "recording_id" | "release_id" | "lyrics" | "track" | "disc";
         EditableTags: {
             album?: string | null;
             album_artist?: string | null;
             artist?: string | null;
+            composer?: string | null;
+            conductor?: string | null;
+            copyright?: string | null;
             date?: string | null;
             /** Format: int32 */
             disc?: number | null;
+            genre?: string | null;
+            isrc?: string | null;
+            lyricist?: string | null;
             /** @description Embedded lyrics. An adjacent LRC is a separate file. */
             lyrics?: string | null;
+            publisher?: string | null;
             recording_id?: string | null;
             release_id?: string | null;
             title?: string | null;
@@ -1871,6 +1926,24 @@ export interface components {
         LookupOutcome: "found" | "no_data" | "no_match" | "failed" | "not_queried";
         /** @enum {string} */
         LoserDisposition: "standard_path" | "move_to_directory" | "keep" | "delete";
+        LyricEdit: {
+            /** @description Omit to add a version. */
+            id?: string | null;
+            kind: string;
+            language?: string | null;
+            /** @description Omit to remove the identified version. */
+            text?: string | null;
+        };
+        LyricVersion: {
+            editable: boolean;
+            id: string;
+            kind: string;
+            language?: string | null;
+            /** @description Present for a read-only adjacent lyric file. */
+            path?: string | null;
+            text?: string | null;
+            timed: boolean;
+        };
         ManualJobConfig: {
             /** @enum {string} */
             kind: "scan";
@@ -2074,7 +2147,11 @@ export interface components {
             replaced_count: number;
         };
         RefinementFile: {
+            front_cover_unavailable?: boolean;
             has_cover: boolean;
+            /** @description Whether the primary tag contains a front picture, even when it cannot be previewed. */
+            has_front_cover?: boolean;
+            lyric_versions?: components["schemas"]["LyricVersion"][];
             /** Format: int64 */
             lyrics_bytes?: number | null;
             path: string;
@@ -2084,10 +2161,13 @@ export interface components {
         };
         RefinementFileView: components["schemas"]["RefinementFile"] & {
             file_id: string;
+            locked_fields?: components["schemas"]["TagField"][];
         };
         RefinementPreview: {
             /** @description Submit this exact confirmation to queue the reviewed change. */
             confirmation_id?: string | null;
+            cover_changed?: boolean;
+            cover_replaced?: boolean;
             field_counts: components["schemas"]["RefinementFieldCount"][];
             matched_count: number;
             selected_count: number;
@@ -2396,25 +2476,20 @@ export interface components {
             task_kind: components["schemas"]["JobKind"];
         };
         /** @enum {string} */
-        TagField: "title" | "artist" | "album" | "album_artist" | "date" | "track" | "disc" | "recording_id" | "release_id" | "lyrics" | "artwork";
+        TagField: "genre" | "composer" | "lyricist" | "conductor" | "isrc" | "publisher" | "copyright" | "title" | "artist" | "album" | "album_artist" | "date" | "track" | "disc" | "recording_id" | "release_id" | "lyrics" | "artwork";
+        TagLocks: {
+            /** @description Locks observed before editing. Reject a concurrent change. */
+            expected: components["schemas"]["TagField"][];
+            file_id: string;
+            locked_fields: components["schemas"]["TagField"][];
+            revision: string;
+        };
         TagPatch: {
-            /** @default [] */
-            clear: components["schemas"]["EditField"][];
-            /**
-             * @default {
-             *       "album": null,
-             *       "album_artist": null,
-             *       "artist": null,
-             *       "date": null,
-             *       "disc": null,
-             *       "lyrics": null,
-             *       "recording_id": null,
-             *       "release_id": null,
-             *       "title": null,
-             *       "track": null
-             *     }
-             */
-            set: components["schemas"]["EditableTags"];
+            clear?: components["schemas"]["EditField"][];
+            /** @description Single file only. Base64 JPEG or PNG (up to 5 MiB), empty to remove, omitted to keep. */
+            cover?: string | null;
+            lyric_edits?: components["schemas"]["LyricEdit"][];
+            set?: components["schemas"]["EditableTags"];
         };
         TaggingOptions: {
             /**
@@ -4578,6 +4653,53 @@ export interface operations {
             };
         };
     };
+    update_refinement_locks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TagLocks"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TagField"][];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     preview_refinement: {
         parameters: {
             query?: never;
@@ -4736,6 +4858,143 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_refinement_release_cover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source: components["schemas"]["Catalog"];
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Release cover */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/*": string;
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_refinement_release_lyrics: {
+        parameters: {
+            query: {
+                file_id: string;
+                revision: string;
+                track_index: number;
+            };
+            header?: never;
+            path: {
+                source: components["schemas"]["Catalog"];
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": string | null;
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

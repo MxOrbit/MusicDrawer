@@ -1,0 +1,111 @@
+.panel,
+.group,
+.versions,
+.import {
+  display: grid;
+  gap: var(--mantine-spacing-xs);
+  min-width: 0;
+}
+
+.heading,
+.metadata,
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--mantine-spacing-xs);
+}
+
+.heading {
+  justify-content: space-between;
+}
+
+.heading h3,
+.group h4,
+.import h4 {
+  margin: 0;
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 600;
+}
+
+.group h4 {
+  overflow-wrap: anywhere;
+}
+
+.versions {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.version,
+.import {
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-sm);
+  padding: var(--mantine-spacing-xs);
+}
+
+.version {
+  display: grid;
+  gap: var(--mantine-spacing-xs);
+}
+
+.metadata,
+.path,
+.preview,
+.muted,
+.error {
+  font-size: var(--mantine-font-size-xs);
+}
+
+.path,
+.muted {
+  margin: 0;
+  color: var(--md-ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.preview summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.preview .muted,
+.preview pre {
+  margin-block: var(--mantine-spacing-xs) 0;
+}
+
+.preview pre {
+  padding: var(--mantine-spacing-xs);
+  max-height: 12rem;
+  overflow: auto;
+  border-radius: var(--mantine-radius-sm);
+  background: var(--md-raised);
+  color: inherit;
+  font-family: var(--mantine-font-family-monospace);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.importFields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr));
+  align-items: start;
+  gap: var(--mantine-spacing-xs);
+}
+
+.fileInput {
+  height: auto;
+  padding-block: 4px;
+}
+
+.fileInput::file-selector-button {
+  margin-inline-end: var(--mantine-spacing-xs);
+  cursor: pointer;
+}
+
+.error {
+  margin: 0;
+  color: var(--mantine-color-error);
+}

@@ -3376,6 +3376,69 @@
         }
       }
     },
+    "/api/refinement/locks": {
+      "post": {
+        "tags": [
+          "refinement"
+        ],
+        "operationId": "update_refinement_locks",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TagLocks"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TagField"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/refinement/preview": {
       "post": {
         "tags": [
@@ -3611,6 +3674,221 @@
             }
           },
           "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/refinement/releases/{source}/{id}/cover": {
+      "get": {
+        "tags": [
+          "refinement"
+        ],
+        "operationId": "get_refinement_release_cover",
+        "parameters": [
+          {
+            "name": "source",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Catalog"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Release cover",
+            "content": {
+              "image/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/refinement/releases/{source}/{id}/lyrics": {
+      "get": {
+        "tags": [
+          "refinement"
+        ],
+        "operationId": "get_refinement_release_lyrics",
+        "parameters": [
+          {
+            "name": "source",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Catalog"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "file_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "track_index",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
             "description": "",
             "content": {
               "application/json": {
@@ -6579,6 +6857,13 @@
       "EditField": {
         "type": "string",
         "enum": [
+          "genre",
+          "composer",
+          "lyricist",
+          "conductor",
+          "isrc",
+          "publisher",
+          "copyright",
           "title",
           "artist",
           "album",
@@ -6612,6 +6897,24 @@
               "null"
             ]
           },
+          "composer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "conductor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "copyright": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "date": {
             "type": [
               "string",
@@ -6626,12 +6929,36 @@
             "format": "int32",
             "minimum": 0
           },
+          "genre": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "isrc": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lyricist": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "lyrics": {
             "type": [
               "string",
               "null"
             ],
             "description": "Embedded lyrics. An adjacent LRC is a separate file."
+          },
+          "publisher": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "recording_id": {
             "type": [
@@ -8186,6 +8513,80 @@
           "delete"
         ]
       },
+      "LyricEdit": {
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Omit to add a version."
+          },
+          "kind": {
+            "type": "string"
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Omit to remove the identified version."
+          }
+        },
+        "additionalProperties": false
+      },
+      "LyricVersion": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "timed",
+          "editable"
+        ],
+        "properties": {
+          "editable": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Present for a read-only adjacent lyric file."
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timed": {
+            "type": "boolean"
+          }
+        }
+      },
       "ManualJobConfig": {
         "oneOf": [
           {
@@ -8934,8 +9335,21 @@
           "has_cover"
         ],
         "properties": {
+          "front_cover_unavailable": {
+            "type": "boolean"
+          },
           "has_cover": {
             "type": "boolean"
+          },
+          "has_front_cover": {
+            "type": "boolean",
+            "description": "Whether the primary tag contains a front picture, even when it cannot be previewed."
+          },
+          "lyric_versions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LyricVersion"
+            }
           },
           "lyrics_bytes": {
             "type": [
@@ -8970,6 +9384,12 @@
             "properties": {
               "file_id": {
                 "type": "string"
+              },
+              "locked_fields": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/TagField"
+                }
               }
             }
           }
@@ -8991,6 +9411,12 @@
               "null"
             ],
             "description": "Submit this exact confirmation to queue the reviewed change."
+          },
+          "cover_changed": {
+            "type": "boolean"
+          },
+          "cover_replaced": {
+            "type": "boolean"
           },
           "field_counts": {
             "type": "array",
@@ -10166,6 +10592,13 @@
       "TagField": {
         "type": "string",
         "enum": [
+          "genre",
+          "composer",
+          "lyricist",
+          "conductor",
+          "isrc",
+          "publisher",
+          "copyright",
           "title",
           "artist",
           "album",
@@ -10179,6 +10612,37 @@
           "artwork"
         ]
       },
+      "TagLocks": {
+        "type": "object",
+        "required": [
+          "file_id",
+          "revision",
+          "expected",
+          "locked_fields"
+        ],
+        "properties": {
+          "expected": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TagField"
+            },
+            "description": "Locks observed before editing. Reject a concurrent change."
+          },
+          "file_id": {
+            "type": "string"
+          },
+          "locked_fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TagField"
+            }
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "TagPatch": {
         "type": "object",
         "properties": {
@@ -10186,27 +10650,27 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/EditField"
-            },
-            "default": []
+            }
+          },
+          "cover": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Single file only. Base64 JPEG or PNG (up to 5 MiB), empty to remove, omitted to keep."
+          },
+          "lyric_edits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LyricEdit"
+            }
           },
           "set": {
             "oneOf": [
               {
                 "$ref": "#/components/schemas/EditableTags"
               }
-            ],
-            "default": {
-              "album": null,
-              "album_artist": null,
-              "artist": null,
-              "date": null,
-              "disc": null,
-              "lyrics": null,
-              "recording_id": null,
-              "release_id": null,
-              "title": null,
-              "track": null
-            }
+            ]
           }
         },
         "additionalProperties": false

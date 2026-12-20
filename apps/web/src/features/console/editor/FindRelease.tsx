@@ -37,7 +37,7 @@ export function FindRelease({ local, firstTitle, chosen, release, preferCache, o
   const api = useEditorApi();
   const catalogs = useCatalogOptions();
   const [source, setSource] = useState<Catalog | null>(null);
-  const [kind, setKind] = useState<SearchKind>('album');
+  const [kind, setKind] = useState<SearchKind>(local.album || !firstTitle ? 'album' : 'track');
   const [typed, setTyped] = useState<string | null>(null);
   const [search, setSearch] = useState<{ params: Search; attempt: number } | null>(null);
   const editorId = useId();

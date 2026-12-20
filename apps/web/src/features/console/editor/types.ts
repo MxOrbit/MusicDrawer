@@ -10,6 +10,9 @@ export type SearchKind = Schemas['SearchKind'];
 export type ReleaseSummary = Schemas['ReleaseSummary'];
 export type ReleaseScope = Schemas['ReleaseScope'];
 export type TagPatch = Schemas['TagPatch'];
+export type TagField = Schemas['TagField'];
+export type LyricEdit = Schemas['LyricEdit'];
+export type LyricVersion = Schemas['LyricVersion'];
 export type { FileRecord, Job, RefinementPreview, RefinementRequest };
 
 /** The file the single-file editor works on. Tags a file does not have are null or blank. */
@@ -20,7 +23,12 @@ export interface EditorFile {
   revision: string;
   tags: EditableTags;
   has_cover: boolean;
+  has_front_cover?: boolean;
+  front_cover_unavailable?: boolean;
   lyrics_bytes?: number | null;
+  lyric_versions?: LyricVersion[];
+  /** Fields that online imports and automatic tasks leave alone. `artwork` locks the cover. */
+  locked_fields?: TagField[];
 }
 
 export interface EditorRelease {
@@ -41,6 +49,8 @@ export interface EditorApi {
   listCatalogs(signal?: AbortSignal): Promise<Catalog[]>;
   searchReleases(query: { source: Catalog; q: string; kind: SearchKind }, signal?: AbortSignal): Promise<ReleaseSummary[]>;
   getRelease(source: Catalog, id: string, preferCache: boolean, signal?: AbortSignal): Promise<EditorRelease>;
+  getReleaseCover(source: Catalog, id: string, signal?: AbortSignal): Promise<Blob | null>;
+  updateTagLocks(body: { file_id: string; revision: string; expected: TagField[]; locked_fields: TagField[] }): Promise<TagField[]>;
 }
 
 /** What the parent shell passes to every editor mode. */

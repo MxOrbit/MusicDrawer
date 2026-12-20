@@ -42,6 +42,7 @@ import type {
   Source,
   SourceConfig,
   SourceView,
+  TagField,
   TaskRule,
   WorkflowSummary,
 } from './types';
@@ -327,11 +328,38 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       return unwrap(await client.GET('/api/refinement/releases', { params: { query }, signal, cache: 'no-store' }));
     },
 
+    async getReleaseLyrics(source: Catalog, id: string, query: {
+      file_id: string;
+      revision: string;
+      track_index: number;
+    }, signal?: AbortSignal): Promise<string | null> {
+      return unwrap(await client.GET('/api/refinement/releases/{source}/{id}/lyrics', {
+        params: { path: { source, id }, query }, signal, cache: 'no-store',
+      }));
+    },
+
     async getRelease(source: Catalog, id: string, preferCache = true, signal?: AbortSignal): Promise<ReleaseDetail> {
       const query = { prefer_cache: preferCache };
       return normalizeDetail(
         unwrap(await client.GET('/api/refinement/releases/{source}/{id}', { params: { path: { source, id }, query }, signal, cache: 'no-store' })),
       );
+    },
+
+    /** The front cover the catalog has for a release, or null when it has none (404). */
+    async getReleaseCover(source: Catalog, id: string, signal?: AbortSignal): Promise<Blob | null> {
+      const result = await client.GET('/api/refinement/releases/{source}/{id}/cover', {
+        params: { path: { source, id } }, parseAs: 'blob', signal, cache: 'no-store',
+      });
+      if (result.response.status === 404) return null;
+      return unwrap(result);
+    },
+
+    /**
+     * Replaces the locked fields of one file and answers the locks now stored. `expected` is the set the user saw.
+     * The server refuses with 409 `refinement_changed` when the file or its locks changed since.
+     */
+    async updateTagLocks(body: { file_id: string; revision: string; expected: TagField[]; locked_fields: TagField[] }): Promise<TagField[]> {
+      return unwrap(await client.POST('/api/refinement/locks', { body }));
     },
 
     async listLibraryFiles(query: ListQuery, offset: number, limit: number, signal?: AbortSignal): Promise<FileRecord[]> {

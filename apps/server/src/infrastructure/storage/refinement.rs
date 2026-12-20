@@ -1,6 +1,6 @@
 use super::inventory::{active_selected_inputs, same_selected_inputs};
 use super::{Job, JobKind, Pool, Store};
-use crate::domain::{inventory::InventoryInput, jobs::ManualJobConfig};
+use crate::domain::{inventory::InventoryInput, jobs::ManualJobConfig, tagging::TagField};
 use anyhow::{Result, ensure};
 
 pub struct RefinementMemory {
@@ -10,6 +10,71 @@ pub struct RefinementMemory {
 }
 
 impl Store {
+    pub(crate) async fn locked_fields(
+        &self,
+        root_key: &str,
+        file_id: &str,
+    ) -> Result<Vec<TagField>> {
+        with_pool!(&self.pool, pool, {
+            let fields: Option<String> = sqlx::query_scalar(
+                "SELECT l.fields FROM file_tag_locks l JOIN inventory_files f ON f.id = l.file_id
+                 WHERE f.root_key = $1 AND l.file_id = $2",
+            )
+            .bind(root_key)
+            .bind(file_id)
+            .fetch_optional(pool)
+            .await?;
+            Ok(serde_json::from_str(fields.as_deref().unwrap_or("[]"))?)
+        })
+    }
+
+    pub(crate) async fn update_tag_locks(
+        &self,
+        root_key: &str,
+        input: &InventoryInput,
+        expected: &[TagField],
+        fields: &[TagField],
+    ) -> Result<bool> {
+        with_inventory_write!(&self.pool, tx, pg, root_key, {
+            // A staged write may resume after restart, outside the original queue lease.
+            let current: Option<String> = sqlx::query_scalar(
+                "SELECT COALESCE(l.fields, '[]') FROM inventory_files f
+                 LEFT JOIN file_tag_locks l ON f.id = l.file_id
+                 WHERE f.root_key = $1 AND f.id = $2 AND f.revision = $3 AND f.availability = 'available'
+                   AND NOT EXISTS (
+                       SELECT 1 FROM file_intents i JOIN jobs j ON i.job_id = j.id
+                       WHERE j.root_key = f.root_key
+                         AND (i.path = f.path OR i.inventory_source = f.path OR i.inventory_target = f.path)
+                   )",
+            )
+            .bind(root_key)
+            .bind(&input.file.id)
+            .bind(input.file.revision)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if current.as_deref() != Some(serde_json::to_string(expected)?.as_str()) {
+                return Ok(false);
+            }
+            if fields.is_empty() {
+                sqlx::query("DELETE FROM file_tag_locks WHERE file_id = $1")
+                    .bind(&input.file.id)
+                    .execute(&mut *tx)
+                    .await?;
+            } else {
+                sqlx::query(
+                    "INSERT INTO file_tag_locks(file_id, fields) VALUES ($1, $2)
+                     ON CONFLICT(file_id) DO UPDATE SET fields = excluded.fields",
+                )
+                .bind(&input.file.id)
+                .bind(serde_json::to_string(fields)?)
+                .execute(&mut *tx)
+                .await?;
+            }
+            tx.commit().await?;
+            Ok(true)
+        })
+    }
+
     pub async fn save_refinement_confirmation(
         &self,
         id: &str,

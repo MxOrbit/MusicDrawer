@@ -180,7 +180,85 @@ enum State {
     Present(Proof),
 }
 
+pub(crate) enum LockedWrite {
+    Reconcile,
+    Skip,
+    Discard(LyricStage),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct LyricStage {
+    name: String,
+    staged: Proof,
+}
+
+impl LyricStage {
+    /// Only called after the withdrawal checkpoint is durable. The audio
+    /// stays in place and anchors cleanup even when the lyric target is vacant.
+    pub(crate) fn discard(
+        &self,
+        root: &Path,
+        audio: &str,
+        ancestors: &[DirectoryId],
+        verify_audio: impl Fn() -> Result<()>,
+    ) -> Result<()> {
+        let token = self
+            .name
+            .strip_prefix(".musicdrawer-")
+            .and_then(|name| name.strip_suffix(".tmp"))
+            .context("invalid archive lyric stage")?;
+        Uuid::parse_str(token)?;
+        let (directory, audio_name) = open_parent(root, audio)?;
+        activity::lock_move_directory(&directory)?;
+        ensure!(directory.ancestors == ancestors, ReadChanged);
+        let file = crate::infrastructure::audio::open_regular_file(&directory, audio_name)?;
+        let proof = Proof::from_file(&file)?;
+        let installed = open_exact(&directory, audio_name, &proof, false)?.ok_or(ReadChanged)?;
+        let placement = Placement {
+            directory: &directory,
+            target: audio_name,
+            stage: &directory,
+            slot: &self.name,
+        };
+        ensure!(
+            placement.cleanup(&installed, &self.staged, verify_audio)?,
+            ReadChanged
+        );
+        Ok(())
+    }
+}
+
 impl WriteLyric {
+    pub(crate) fn contribution(&self) -> (&str, &str) {
+        (&self.input.suffix, &self.input.path)
+    }
+
+    pub(crate) fn locked_write(
+        &self,
+        root: &Path,
+        audio: &str,
+        ancestors: &[DirectoryId],
+    ) -> Result<LockedWrite> {
+        match &self.state {
+            State::Planned(_) => Ok(LockedWrite::Skip),
+            State::Published { .. } | State::Present(_) => Ok(LockedWrite::Reconcile),
+            State::Staged { name, staged, .. } => {
+                let (directory, _) = open_parent(root, audio)?;
+                activity::lock_move_directory(&directory)?;
+                ensure!(directory.ancestors == ancestors, ReadChanged);
+                // The exchange may have completed before its acknowledgement.
+                // Let published-only advance prove both names in that case.
+                if open_exact(&directory, name, staged, false)?.is_none() {
+                    return Ok(LockedWrite::Reconcile);
+                }
+                Ok(LockedWrite::Discard(LyricStage {
+                    name: name.clone(),
+                    staged: staged.clone(),
+                }))
+            }
+        }
+    }
+
     pub(crate) fn prepare(
         root: &Path,
         audio: &str,

@@ -19,6 +19,7 @@ use crate::{
             Catalog, CatalogAccessError, RefinementFileView, RefinementPreview, RefinementRequest,
             ReleaseSummary, SearchKind, VersionedRelease, prefer_cache_default,
         },
+        tagging::TagField,
     },
 };
 
@@ -79,6 +80,15 @@ pub(super) fn routes() -> Router<Application> {
     Router::new()
         .route("/refinement/files", get(file))
         .route("/refinement/cover", get(cover))
+        .route("/refinement/locks", post(locks))
+        .route(
+            "/refinement/releases/{source}/{id}/cover",
+            get(release_cover),
+        )
+        .route(
+            "/refinement/releases/{source}/{id}/lyrics",
+            get(release_lyrics),
+        )
         .route("/refinement/catalogs", get(catalogs))
         .route("/refinement/releases", get(search_releases))
         .route("/refinement/releases/{source}/{id}", get(release_detail))
@@ -104,6 +114,54 @@ pub(super) async fn file(
         .map_err(error)
 }
 
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TagLocks {
+    file_id: String,
+    revision: String,
+    /// Locks observed before editing. Reject a concurrent change.
+    expected: Vec<TagField>,
+    locked_fields: Vec<TagField>,
+}
+
+#[utoipa::path(post, path="/api/refinement/locks", operation_id="update_refinement_locks",
+    request_body=TagLocks, responses(
+    (status=200, body=Vec<TagField>), (status=400, body=ErrorBody),
+    (status=404, body=ErrorBody), (status=409, body=ErrorBody)))]
+pub(super) async fn locks(
+    State(app): State<Application>,
+    input: Result<Json<TagLocks>, JsonRejection>,
+) -> Result<Json<Vec<TagField>>, ApiError> {
+    let Json(input) = input.map_err(|_| invalid())?;
+    app.update_tag_locks(
+        &input.file_id,
+        &input.revision,
+        &input.expected,
+        &input.locked_fields,
+    )
+    .await
+    .map(Json)
+    .map_err(error)
+}
+
+#[utoipa::path(get, path="/api/refinement/releases/{source}/{id}/cover", operation_id="get_refinement_release_cover",
+    params(("source"=Catalog, Path), ("id"=String, Path)), responses(
+    (status=200, description="Release cover", body=inline(CoverImage), content_type="image/*"),
+    (status=400, body=ErrorBody), (status=404, body=ErrorBody),
+    (status=429, body=ErrorBody), (status=502, body=ErrorBody), (status=503, body=ErrorBody)))]
+pub(super) async fn release_cover(
+    State(app): State<Application>,
+    path: Result<Path<(Catalog, String)>, PathRejection>,
+) -> impl IntoResponse {
+    cover_response(
+        async {
+            let Path((source, id)) = path.map_err(|_| invalid())?;
+            app.release_cover(source, &id).await.map_err(error)
+        }
+        .await,
+    )
+}
+
 #[utoipa::path(get, path="/api/refinement/cover", operation_id="get_refinement_cover",
     params(CoverQuery), responses(
     (status=200, description="Embedded cover image bytes", body=inline(CoverImage),
@@ -113,15 +171,20 @@ pub(super) async fn cover(
     State(app): State<Application>,
     query: Result<Query<CoverQuery>, QueryRejection>,
 ) -> impl IntoResponse {
-    let response: Result<_, ApiError> = async {
-        let Query(query) = query.map_err(|_| invalid())?;
-        let cover = app
-            .refinement_cover(&query.file_id, &query.revision)
-            .await
-            .map_err(error)?;
-        Ok(([(header::CONTENT_TYPE, cover.mime)], CoverImage(cover.data)))
-    }
-    .await;
+    cover_response(
+        async {
+            let Query(query) = query.map_err(|_| invalid())?;
+            app.refinement_cover(&query.file_id, &query.revision)
+                .await
+                .map_err(error)
+        }
+        .await,
+    )
+}
+
+fn cover_response(result: Result<crate::domain::tagging::Artwork, ApiError>) -> impl IntoResponse {
+    let response =
+        result.map(|cover| ([(header::CONTENT_TYPE, cover.mime)], CoverImage(cover.data)));
     (
         [
             (header::CACHE_CONTROL, "private, no-store"),
@@ -167,6 +230,38 @@ pub(super) async fn release_detail(
         .await
         .map(Json)
         .map_err(error)
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(super) struct LyricsQuery {
+    file_id: String,
+    revision: String,
+    track_index: usize,
+}
+
+#[utoipa::path(get, path="/api/refinement/releases/{source}/{id}/lyrics", operation_id="get_refinement_release_lyrics",
+    params(("source"=Catalog, Path), ("id"=String, Path), LyricsQuery), responses(
+    (status=200, body=Option<String>), (status=400, body=ErrorBody),
+    (status=404, body=ErrorBody), (status=409, body=ErrorBody),
+    (status=429, body=ErrorBody), (status=502, body=ErrorBody), (status=503, body=ErrorBody)))]
+pub(super) async fn release_lyrics(
+    State(app): State<Application>,
+    path: Result<Path<(Catalog, String)>, PathRejection>,
+    query: Result<Query<LyricsQuery>, QueryRejection>,
+) -> Result<Json<Option<String>>, ApiError> {
+    let Path((source, id)) = path.map_err(|_| invalid())?;
+    let Query(query) = query.map_err(|_| invalid())?;
+    app.release_lyrics(
+        source,
+        &id,
+        &query.revision,
+        query.track_index,
+        &query.file_id,
+    )
+    .await
+    .map(Json)
+    .map_err(error)
 }
 
 /// Freeze the selected files, selected fields, and current values for review.

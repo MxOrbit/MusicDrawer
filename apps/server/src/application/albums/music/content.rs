@@ -1,5 +1,6 @@
 mod album;
 mod inputs;
+mod locked_lyrics;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -24,6 +25,7 @@ use crate::{
             archive_selection::{ArchiveCandidate, ArchiveLyric, ArchiveSelection, AssetSource},
         },
         refinement::{EditField, EditableTags},
+        tagging::TagField,
     },
     infrastructure::{
         audio::tagging::{self, archive as native},
@@ -122,6 +124,10 @@ pub(in crate::application::albums) struct Plan {
     source: FileIdentity,
     output: ArchiveOutput,
     patch: native::Patch,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    omitted: Vec<TagField>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    sidecars_locked: bool,
     sidecars: Vec<Sidecar>,
     contributions: BTreeMap<String, String>,
     protected: BTreeSet<String>,
@@ -136,6 +142,20 @@ struct Sidecar {
 }
 
 impl Plan {
+    fn new(source: FileIdentity, output: ArchiveOutput) -> Self {
+        Self {
+            source,
+            output,
+            patch: native::Patch::default(),
+            omitted: Vec::new(),
+            sidecars_locked: false,
+            sidecars: Vec::new(),
+            contributions: BTreeMap::new(),
+            protected: BTreeSet::new(),
+            inputs: Vec::new(),
+        }
+    }
+
     pub(super) fn prepare(
         output: ArchiveOutput,
         winner: &NamingMember,
@@ -145,15 +165,7 @@ impl Plan {
         if output == ArchiveOutput::Link {
             return Ok(None);
         }
-        let mut plan = Self {
-            source: winner.identity.clone(),
-            output,
-            patch: native::Patch::default(),
-            sidecars: Vec::new(),
-            contributions: BTreeMap::new(),
-            protected: BTreeSet::new(),
-            inputs: Vec::new(),
-        };
+        let mut plan = Self::new(winner.identity.clone(), output);
         let mut decision_applied = false;
         let mut current = None;
         if let Some((decision, inputs)) = selection
@@ -306,8 +318,70 @@ impl Plan {
         &self.contributions
     }
 
-    pub(super) fn protects(&self, source: &str) -> bool {
+    pub(in crate::application::albums) fn protects(&self, source: &str) -> bool {
         self.protected.contains(source)
+    }
+
+    // Selection and album unification share this final patch. A lock applies
+    // to the selected file, not to metadata it can supply to other tracks.
+    pub(in crate::application::albums) fn respect_locks(&mut self, locked: &[TagField]) {
+        if locked.is_empty() {
+            return;
+        }
+        let tags = &mut self.patch.tags;
+        for field in EditField::ALL {
+            let tag = TagField::from(field);
+            if !locked.contains(&tag) {
+                continue;
+            }
+            let descriptive = match field {
+                EditField::Genre => Some(native::DescriptiveField::Genre),
+                EditField::Publisher => Some(native::DescriptiveField::Publisher),
+                _ => None,
+            };
+            let mut removed = tags.touches(field);
+            if let Some(field) = descriptive
+                && !self.patch.descriptive.values(field).is_empty()
+            {
+                self.patch.descriptive.set(field, &[]);
+                removed = true;
+            }
+            if field == EditField::Lyrics {
+                removed |= !self.patch.lyrics.is_empty();
+                self.patch.lyrics.clear();
+                tags.lyric_edits.clear();
+                // A sidecar-only omission must not invalidate an unrelated
+                // audio checkpoint or imply embedded lyrics were published.
+                self.sidecars_locked = true;
+                self.sidecars.clear();
+            }
+            if removed {
+                self.omitted.push(tag);
+            }
+        }
+        let allowed = |field: EditField| !locked.contains(&TagField::from(field));
+        tags.set = tags.set.select(allowed);
+        tags.clear.retain(|&field| allowed(field));
+        if locked.contains(&TagField::Artwork)
+            && (self.patch.cover.is_some() || tags.cover.is_some())
+        {
+            self.patch.cover = None;
+            tags.cover = None;
+            self.omitted.push(TagField::Artwork);
+        }
+        self.contributions.retain(|key, donor| {
+            let skipped = (self.sidecars_locked && key.starts_with("sidecar/"))
+                || self.omitted.iter().any(|field| match field {
+                    TagField::Artwork => key == "cover",
+                    TagField::Lyrics => key.starts_with("embedded_lyrics/") || key == "lyrics",
+                    _ => key == field.as_str(),
+                });
+            if skipped {
+                // A skipped contribution is not evidence that the donor can be deleted.
+                self.protected.insert(donor.clone());
+            }
+            !skipped
+        });
     }
 
     pub(in crate::application::albums) fn verify_inputs(&self, root: &Path) -> Result<()> {
@@ -481,17 +555,7 @@ impl Plan {
                 copied,
             )?);
         }
-        let tags = if self.patch.is_empty() {
-            None
-        } else {
-            Some(native::plan(
-                root,
-                path,
-                identity,
-                stamp.changed,
-                &self.patch,
-            )?)
-        };
+        let tags = self.plan_tags(root, path, identity, stamp.changed)?;
         ensure!(
             discovery::observe_file(root, path, identity)? == stamp,
             ReadChanged
@@ -502,27 +566,31 @@ impl Plan {
             original: identity.clone(),
             original_change: stamp.changed,
             tags,
+            omitted: self.omitted.clone(),
             audio: None,
             sidecars,
+            discarded_lyric: None,
             inputs: self.inputs.clone(),
             relocated,
         })
     }
+
+    fn plan_tags(
+        &self,
+        root: &Path,
+        path: &str,
+        identity: &FileIdentity,
+        changed: (i64, i64),
+    ) -> Result<Option<tagging::TagIntent>> {
+        if self.patch.is_empty() {
+            return Ok(None);
+        }
+        native::plan(root, path, identity, changed, &self.patch).map(Some)
+    }
 }
 
 fn field_key(field: EditField) -> &'static str {
-    match field {
-        EditField::Title => "title",
-        EditField::Artist => "artist",
-        EditField::Album => "album",
-        EditField::AlbumArtist => "album_artist",
-        EditField::Date => "date",
-        EditField::ReleaseId => "release_id",
-        EditField::RecordingId => "recording_id",
-        EditField::Track => "track",
-        EditField::Disc => "disc",
-        EditField::Lyrics => "lyrics",
-    }
+    TagField::from(field).as_str()
 }
 
 fn set_field(
@@ -564,7 +632,13 @@ fn set_field(
         ),
         EditField::Track => change(&mut patch.track, &current.track, &source.track),
         EditField::Disc => change(&mut patch.disc, &current.disc, &source.disc),
-        EditField::Lyrics => false,
+        EditField::Composer => change(&mut patch.composer, &current.composer, &source.composer),
+        EditField::Lyricist => change(&mut patch.lyricist, &current.lyricist, &source.lyricist),
+        EditField::Conductor => change(&mut patch.conductor, &current.conductor, &source.conductor),
+        EditField::Isrc => change(&mut patch.isrc, &current.isrc, &source.isrc),
+        EditField::Copyright => change(&mut patch.copyright, &current.copyright, &source.copyright),
+        // Preserve complete native lists and lyric versions via their own merge paths.
+        EditField::Genre | EditField::Publisher | EditField::Lyrics => false,
     }
 }
 
@@ -575,8 +649,12 @@ pub(in crate::application::albums) struct Work {
     original: FileIdentity,
     original_change: (i64, i64),
     tags: Option<tagging::TagIntent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    omitted: Vec<TagField>,
     audio: Option<AudioReceipt>,
     sidecars: Vec<lyric_files::WriteLyric>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    discarded_lyric: Option<lyric_files::LyricStage>,
     inputs: Vec<FrozenInput>,
     relocated: BTreeMap<String, String>,
 }
@@ -589,9 +667,43 @@ pub(in crate::application) struct AudioReceipt {
 }
 
 impl Work {
+    pub(in crate::application::albums) fn refresh_contributions(
+        &self,
+        plan: &Plan,
+        reported: &mut BTreeMap<String, String>,
+    ) {
+        if self.respects(plan) {
+            reported.clone_from(plan.contributions());
+            return;
+        }
+        // Audio and each sidecar have independent publication checkpoints.
+        // A late lock can leave only a prefix of the original lyrics installed.
+        if self.tags_respect(plan) {
+            reported.clone_from(plan.contributions());
+        }
+        if plan.sidecars_locked {
+            reported.retain(|key, _| !key.starts_with("sidecar/"));
+            for write in &self.sidecars {
+                let (suffix, donor) = write.contribution();
+                reported.insert(format!("sidecar/{suffix}"), donor.to_owned());
+            }
+        }
+    }
+
+    fn respects(&self, plan: &Plan) -> bool {
+        self.tags_respect(plan) && (!plan.sidecars_locked || self.sidecars.is_empty())
+    }
+
+    fn tags_respect(&self, plan: &Plan) -> bool {
+        plan.omitted
+            .iter()
+            .all(|field| self.omitted.contains(field))
+    }
+
     pub(in crate::application::albums) fn apply(
         &mut self,
         root: &Path,
+        plan: &Plan,
         published_only: bool,
         checkpoint: &mut impl FnMut(&Self) -> Result<()>,
     ) -> Result<Receipt> {
@@ -599,6 +711,29 @@ impl Work {
             open_parent(root, &self.path)?.0.ancestors == self.ancestors,
             ReadChanged
         );
+        // A resumed assembly can still contain a private audio stage produced
+        // from the old patch. Rebuild only after proving it was never installed.
+        if !published_only
+            && !self.tags_respect(plan)
+            && let Some(intent) = &self.tags
+            && (intent.output_identity().is_none()
+                || crate::infrastructure::filesystem::identity(root, &self.path)? == self.original)
+        {
+            if let Some(cleanup) = intent.timeout_cleanup(root)? {
+                self.tags = Some(cleanup);
+                checkpoint(self)?;
+                self.tags
+                    .as_ref()
+                    .expect("cleanup checkpoint")
+                    .discard_unpublished(root)?;
+            }
+            self.tags = plan.plan_tags(root, &self.path, &self.original, self.original_change)?;
+            self.omitted.clone_from(&plan.omitted);
+            checkpoint(self)?;
+        }
+        if self.discarded_lyric.is_some() || (!published_only && plan.sidecars_locked) {
+            self.reconcile_locked_lyrics(root, checkpoint)?;
+        }
         let before_publish = || {
             queue::check_cancelled()?;
             for input in &self.inputs {
@@ -619,7 +754,8 @@ impl Work {
                 if !published_only {
                     queue::check_cancelled()?;
                 }
-                let step = native::advance(root, intent, published_only, &before_publish)?;
+                let reconcile_only = published_only || !self.tags_respect(plan);
+                let step = native::advance(root, intent, reconcile_only, &before_publish)?;
                 match step {
                     tagging::Step::Checkpoint(next) => {
                         self.tags = Some(next);
@@ -663,7 +799,7 @@ impl Work {
                     &self.path,
                     &audio.identity,
                     &self.ancestors,
-                    published_only,
+                    published_only || plan.sidecars_locked,
                     &before_publish,
                 )? {
                     break;
@@ -743,6 +879,275 @@ impl Receipt {
         for lyric in &self.sidecars {
             lyric.verify(root, &self.path)?;
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{domain::tagging::Artwork, infrastructure::filesystem::identity};
+
+    fn pending_lyric(root: &Path, replace: bool) -> Result<(Plan, Work)> {
+        std::fs::write(root.join("song.wav"), b"audio")?;
+        std::fs::write(root.join("donor.wav"), b"other audio")?;
+        std::fs::write(root.join("donor.zh.lrc"), b"[00:01]donor")?;
+        if replace {
+            std::fs::write(root.join("song.zh.lrc"), b"original")?;
+        }
+        let source = identity(root, "song.wav")?;
+        let mut plan = Plan::new(source.clone(), ArchiveOutput::Move);
+        let selected = lyric_files::observe(root, "donor.wav")?.0.pop().unwrap();
+        plan.contributions.insert(
+            format!("sidecar/{}", selected.suffix),
+            selected.path.clone(),
+        );
+        plan.sidecars.push(Sidecar {
+            suffix: selected.suffix.clone(),
+            selected,
+            replaced: lyric_files::observe(root, "song.wav")?.0.pop(),
+        });
+        let work = plan.begin_move(root, "song.wav", &source, BTreeMap::new(), &|_| false)?;
+        Ok((plan, work))
+    }
+
+    #[test]
+    fn lyrics_lock_withdraws_pending_and_staged_writes_across_cleanup_retries() -> Result<()> {
+        for replace in [false, true] {
+            let temp = tempfile::tempdir()?;
+            let root = temp.path().canonicalize()?;
+            let (mut plan, mut work) = pending_lyric(&root, replace)?;
+            let mut planned = work.clone();
+            let mut checkpoints = Vec::new();
+            let interrupted = work.apply(&root, &plan, false, &mut |state| {
+                checkpoints.push(serde_json::to_vec(state)?);
+                ensure!(checkpoints.len() < 2, "interrupt after staging");
+                Ok(())
+            });
+            assert!(interrupted.is_err());
+            let mut staged: Work = serde_json::from_slice(&checkpoints[1])?;
+            plan.respect_locks(&[TagField::Lyrics]);
+            assert!(plan.sidecars.is_empty() && plan.contributions.is_empty());
+            assert!(plan.protects("donor.zh.lrc"));
+            assert!(staged.tags_respect(&plan) && !staged.respects(&plan));
+            let plan: Plan = serde_json::from_slice(&serde_json::to_vec(&plan)?)?;
+            assert!(!planned.apply(&root, &plan, false, &mut |_| Ok(()))?.changed);
+            assert!(planned.respects(&plan));
+
+            let mut cleanup = None;
+            let receipt = staged.apply(&root, &plan, false, &mut |state| {
+                if state.discarded_lyric.is_some() {
+                    cleanup = Some(serde_json::to_vec(state)?);
+                }
+                Ok(())
+            })?;
+            assert!(!receipt.changed && staged.respects(&plan));
+            let mut retry: Work = serde_json::from_slice(&cleanup.context("missing cleanup")?)?;
+            assert!(!retry.apply(&root, &plan, false, &mut |_| Ok(()))?.changed);
+            assert_eq!(
+                std::fs::read_dir(&root)?.count(),
+                if replace { 4 } else { 3 }
+            );
+            assert_eq!(std::fs::read(root.join("donor.zh.lrc"))?, b"[00:01]donor");
+            if replace {
+                assert_eq!(std::fs::read(root.join("song.zh.lrc"))?, b"original");
+            } else {
+                assert!(!root.join("song.zh.lrc").exists());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn lyrics_lock_cleanup_refuses_a_replaced_stage() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let (mut plan, mut work) = pending_lyric(&root, true)?;
+        let mut checkpoints = 0;
+        let interrupted = work.apply(&root, &plan, false, &mut |_| {
+            checkpoints += 1;
+            ensure!(checkpoints < 2, "interrupt after staging");
+            Ok(())
+        });
+        assert!(interrupted.is_err());
+        let stage = std::fs::read_dir(&root)?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "tmp"))
+            .context("missing lyric stage")?;
+        plan.respect_locks(&[TagField::Lyrics]);
+        let result = work.apply(&root, &plan, false, &mut |state| {
+            if state.discarded_lyric.is_some() {
+                std::fs::write(root.join("other"), b"foreign")?;
+                std::fs::rename(root.join("other"), &stage)?;
+            }
+            Ok(())
+        });
+        assert!(result.unwrap_err().is::<ReadChanged>());
+        assert_eq!(std::fs::read(stage)?, b"foreign");
+        assert_eq!(std::fs::read(root.join("song.zh.lrc"))?, b"original");
+        Ok(())
+    }
+
+    #[test]
+    fn lyrics_lock_reconciles_an_exchange_with_a_lost_acknowledgement() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let (mut plan, mut work) = pending_lyric(&root, true)?;
+        let original = identity(&root, "song.zh.lrc")?;
+        let mut checkpoints = Vec::new();
+        let interrupted = work.apply(&root, &plan, false, &mut |state| {
+            checkpoints.push(serde_json::to_vec(state)?);
+            ensure!(checkpoints.len() < 3, "lost exchange acknowledgement");
+            Ok(())
+        });
+        assert!(interrupted.is_err());
+        let installed = identity(&root, "song.zh.lrc")?;
+        assert_ne!(installed, original);
+        let mut staged: Work = serde_json::from_slice(&checkpoints[1])?;
+        plan.respect_locks(&[TagField::Lyrics]);
+        let receipt = staged.apply(&root, &plan, false, &mut |_| Ok(()))?;
+        assert!(receipt.changed);
+        assert!(!staged.respects(&plan));
+        let mut reported = BTreeMap::from([
+            ("sidecar/.zh.lrc".into(), "donor.zh.lrc".into()),
+            ("sidecar/.en.lrc".into(), "donor.en.lrc".into()),
+        ]);
+        staged.refresh_contributions(&plan, &mut reported);
+        assert_eq!(
+            reported,
+            BTreeMap::from([("sidecar/.zh.lrc".into(), "donor.zh.lrc".into())])
+        );
+        let mut moves = [("raw.zh.lrc".into(), "song.zh.lrc".into(), original)];
+        receipt.refresh_lyric_moves(&mut moves);
+        assert_eq!(moves[0].2, installed);
+        assert_eq!(identity(&root, "song.zh.lrc")?, installed);
+        assert_eq!(std::fs::read_dir(&root)?.count(), 4);
+        Ok(())
+    }
+
+    #[test]
+    fn archive_locks_cover_native_lists_and_extended_text_fields() -> Result<()> {
+        use native::DescriptiveField::{Genre, Publisher};
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        std::fs::write(root.join("song.wav"), b"audio")?;
+        let mut plan = Plan::new(identity(&root, "song.wav")?, ArchiveOutput::Copy);
+        let donor = EditableTags {
+            composer: Some("Composer".into()),
+            lyricist: Some("Lyricist".into()),
+            conductor: Some("Conductor".into()),
+            isrc: Some("USABC2600001".into()),
+            copyright: Some("Copyright".into()),
+            ..Default::default()
+        };
+        for field in [
+            EditField::Composer,
+            EditField::Lyricist,
+            EditField::Conductor,
+            EditField::Isrc,
+            EditField::Copyright,
+        ] {
+            assert!(set_field(
+                &mut plan.patch.tags.set,
+                &EditableTags::default(),
+                &donor,
+                field
+            ));
+            plan.contributions
+                .insert(field_key(field).into(), "donor.wav".into());
+        }
+        let publishers = ["A".to_owned(), "B".to_owned()];
+        plan.patch
+            .descriptive
+            .set(Genre, &["Rock".into(), "Pop".into()]);
+        plan.patch.descriptive.set(Publisher, &publishers);
+        plan.patch.tags.clear.push(EditField::Date);
+        for field in [Genre, Publisher] {
+            plan.contributions
+                .insert(field.key().into(), "donor.wav".into());
+        }
+        plan.respect_locks(&[
+            TagField::Genre,
+            TagField::Composer,
+            TagField::Conductor,
+            TagField::Isrc,
+        ]);
+        assert!(plan.patch.descriptive.values(Genre).is_empty());
+        assert_eq!(plan.patch.descriptive.values(Publisher), publishers);
+        assert_eq!(
+            plan.patch.tags.set,
+            EditableTags {
+                lyricist: donor.lyricist,
+                copyright: donor.copyright,
+                ..Default::default()
+            }
+        );
+        assert_eq!(plan.patch.tags.clear, [EditField::Date]);
+        plan.respect_locks(&[
+            TagField::Publisher,
+            TagField::Lyricist,
+            TagField::Copyright,
+            TagField::Date,
+        ]);
+        assert!(
+            plan.omitted.contains(&TagField::Genre) && plan.omitted.contains(&TagField::Publisher)
+        );
+        assert!(plan.patch.is_empty());
+        assert!(plan.contributions.is_empty());
+        assert!(plan.protects("donor.wav"));
+        Ok(())
+    }
+
+    #[test]
+    fn resumed_assembly_rebuilds_a_staged_patch_without_locked_fields() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let path = "song.wav";
+        std::fs::write(root.join(path), b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x04\0\0\0\0\0\0\0")?;
+        let source = identity(&root, path)?;
+        let mut plan = Plan::new(source.clone(), ArchiveOutput::Move);
+        plan.contributions = BTreeMap::from([
+            ("title".into(), "donor.wav".into()),
+            ("album".into(), "online/musicbrainz".into()),
+            ("cover".into(), "cover.wav".into()),
+            ("embedded_lyrics/und/Lyrics".into(), "lyrics.wav".into()),
+        ]);
+        plan.patch.cover = Some(Artwork::default());
+        plan.patch.lyrics.push(serde_json::from_value(serde_json::json!({
+            "selected": {"text":"words", "language":b"XXX", "description":"", "synchronized":null},
+            "replaced":[], "language":null, "kind":"Lyrics"
+        }))?);
+        plan.patch.tags.set.title = Some("From donor".into());
+        plan.patch.tags.set.album = Some("From catalog".into());
+        plan.respect_locks(&[TagField::Artwork, TagField::Lyrics]);
+        assert!(plan.patch.cover.is_none() && plan.patch.lyrics.is_empty());
+        let mut work = plan.begin_move(&root, path, &source, BTreeMap::new(), &|_| false)?;
+        let mut ready = None;
+        let interrupted = work.apply(&root, &plan, false, &mut |state| {
+            if state
+                .tags
+                .as_ref()
+                .is_some_and(|intent| intent.output_identity().is_some())
+            {
+                ready = Some(serde_json::to_string(state)?);
+                anyhow::bail!("interrupt after staging");
+            }
+            Ok(())
+        });
+        assert!(interrupted.is_err());
+        let mut resumed: Work = serde_json::from_str(&ready.context("missing ready checkpoint")?)?;
+        let stage = resumed.tags.as_ref().unwrap().recovery_stage()?;
+        plan.respect_locks(&[TagField::Title]);
+        assert!(
+            plan.protects("donor.wav") && plan.protects("lyrics.wav") && plan.protects("cover.wav")
+        );
+        assert_eq!(plan.contributions.keys().collect::<Vec<_>>(), ["album"]);
+        resumed.apply(&root, &plan, false, &mut |_| Ok(()))?;
+        assert!(!root.join(stage).exists());
+        let file = tagging::inspect_edit(&root, path)?;
+        assert_eq!(file.tags.title, None);
+        assert_eq!(file.tags.album.as_deref(), Some("From catalog"));
         Ok(())
     }
 }

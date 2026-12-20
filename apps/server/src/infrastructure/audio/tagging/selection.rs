@@ -212,6 +212,13 @@ pub(super) fn present_fields(
         .iter()
         .copied()
         .filter(|field| match field {
+            TagField::Genre => local(file, &[ItemKey::Genre]).is_some(),
+            TagField::Composer => local(file, &[ItemKey::Composer]).is_some(),
+            TagField::Lyricist => local(file, &[ItemKey::Lyricist]).is_some(),
+            TagField::Conductor => local(file, &[ItemKey::Conductor]).is_some(),
+            TagField::Isrc => local(file, &[ItemKey::Isrc]).is_some(),
+            TagField::Publisher => local(file, &[ItemKey::Label, ItemKey::Publisher]).is_some(),
+            TagField::Copyright => local(file, &[ItemKey::CopyrightMessage]).is_some(),
             TagField::Title => local(file, &[ItemKey::TrackTitle]).is_some(),
             TagField::Artist => local(file, &[ItemKey::TrackArtist]).is_some(),
             TagField::Album => local(file, &[ItemKey::AlbumTitle]).is_some(),

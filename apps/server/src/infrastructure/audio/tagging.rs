@@ -40,10 +40,11 @@ use lyrics::parse_sync;
 pub(super) use lyrics::{EmbeddedLyrics, restore_uslt};
 mod manual;
 mod mpeg;
+mod provider_mp4;
 pub(super) use manual::cover as supported_cover;
 pub(crate) use manual::{
-    EditPrecondition, RefinementRead, inspect_edit_precondition, inspect_inventory_edit,
-    plan_inventory_edit, read_inventory_cover,
+    EditPrecondition, InvalidLyricEdit, RefinementRead, inspect_edit_precondition,
+    inspect_inventory_edit, plan_inventory_edit, read_inventory_cover,
 };
 pub use manual::{inspect_edit, plan_edit, read_cover};
 mod selection;
@@ -300,14 +301,24 @@ fn read_id3(file: &File, container: FileType) -> Result<Id3v2Tag> {
 }
 
 fn read_vorbis(file: &File, container: FileType) -> Result<lofty::ogg::VorbisComments> {
-    use lofty::ogg::{OpusFile, SpeexFile, VorbisFile};
+    use lofty::ogg::{OggPictureStorage, OpusFile, SpeexFile, VorbisFile};
     let mut file = file;
     file.rewind()?;
     let options = ParseOptions::new().parsing_mode(ParsingMode::Strict);
     Ok(match container {
-        FileType::Flac => lofty::flac::FlacFile::read_from(&mut file, options)?
-            .remove_vorbis_comments()
-            .unwrap_or_default(),
+        FileType::Flac => {
+            // Saving VorbisComments replaces every FLAC PICTURE block. Lofty
+            // stores those on FlacFile separately from the comments it returns.
+            let mut flac = lofty::flac::FlacFile::read_from(&mut file, options)?;
+            let mut tag = flac.remove_vorbis_comments().unwrap_or_default();
+            for (picture, info) in flac.remove_pictures() {
+                ensure!(
+                    tag.insert_picture(picture, Some(info))?.is_none(),
+                    "cannot preserve duplicate FLAC icons"
+                );
+            }
+            tag
+        }
         FileType::Vorbis => VorbisFile::read_from(&mut file, options)?.remove_vorbis_comments(),
         FileType::Opus => OpusFile::read_from(&mut file, options)?.remove_vorbis_comments(),
         FileType::Speex => SpeexFile::read_from(&mut file, options)?.remove_vorbis_comments(),
@@ -575,7 +586,7 @@ impl Edit {
         }
     }
 
-    fn save(self, file: &mut File, original: &TaggedFile) -> Result<()> {
+    fn save(self, file: &mut File, original: &TaggedFile) -> Result<Option<lofty::mp4::Ilst>> {
         file.rewind()?;
         let options = WriteOptions::default();
         if self.tag.tag_type() == TagType::Id3v2 {
@@ -658,23 +669,16 @@ impl Edit {
             let (remainder, _) = comments.split_tag();
             file.rewind()?;
             remainder.merge_tag(self.tag).save_to(file, options)?;
-        } else if self.tag.tag_type() == TagType::Mp4Ilst
-            && !self.changed.contains(&TagField::Lyrics)
-            && self.tag.get(ItemKey::Lyrics).is_some()
-        {
-            let key = lofty::mp4::AtomIdent::Fourcc(*b"\xa9lyr");
+        } else if self.tag.tag_type() == TagType::Mp4Ilst {
             let mut native = manual::read_mp4(file)?;
-            let mut edited = lofty::mp4::Ilst::from(self.tag);
-            edited.remove(&key).count();
-            for original in native.remove(&key) {
-                edited.insert(original);
-            }
+            provider_mp4::patch(&mut native, &self)?;
             file.rewind()?;
-            edited.save_to(file, options)?;
+            native.save_to(file, options)?;
+            return Ok(Some(native));
         } else {
             self.tag.save_to(file, options)?;
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -958,8 +962,9 @@ fn stage_provider(
     let changed = edit.changed.clone();
     source.rewind().context("rewind audio for staging")?;
     std::io::copy(source, temp).context("copy audio into staging file")?;
-    edit.save(temp, &tagged).context("save provider tags")?;
-    verify_provider(temp, &intent.path, &expected, sync, check_sync).context(TagVerification)?;
+    let mp4 = edit.save(temp, &tagged).context("save provider tags")?;
+    verify_provider(temp, &intent.path, &expected, sync, check_sync, mp4)
+        .context(TagVerification)?;
     Ok(changed)
 }
 
@@ -969,8 +974,12 @@ fn verify_provider(
     expected: &Tag,
     sync: Option<Vec<(u32, String)>>,
     check_sync: bool,
+    mp4: Option<lofty::mp4::Ilst>,
 ) -> Result<()> {
-    let written = parse(temp, path)?;
+    let written = match mp4 {
+        Some(native) => provider_mp4::verify(temp, &native)?,
+        None => parse(temp, path)?,
+    };
     let actual = written
         .primary_tag()
         .context("missing staged primary tag")?;

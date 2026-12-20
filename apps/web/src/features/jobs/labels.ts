@@ -47,7 +47,7 @@ export function tagFieldLabel(t: TFunction, field: string): string {
 }
 
 export function selectedTagFieldLabel(t: TFunction, field: string): string {
-  return field === 'artwork' ? t('tagging.artwork') : t(`refinement.fields.${field}`, { defaultValue: field });
+  return field === 'artwork' ? t('tagging.artwork') : t([`refinement.fields.${field}`, `editorCommon.fields.${field}`], { defaultValue: field });
 }
 
 export function errorLabel(t: TFunction, error: ApiError): string {

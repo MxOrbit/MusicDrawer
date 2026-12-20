@@ -81,7 +81,7 @@ fn archive_assembly_replays_tags_and_preserves_other_embedded_languages() -> Res
                 artist: Some("Selected artist".into()),
                 ..Default::default()
             },
-            clear: Vec::new(),
+            ..Default::default()
         },
         lyrics: vec![archive::LyricChange {
             selected: input.lyrics[0].clone(),

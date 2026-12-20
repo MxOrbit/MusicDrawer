@@ -395,6 +395,7 @@ pub(in crate::application::albums) async fn record_winner(
     item: &JobItem,
     receipt: &PublishedPrimary,
     assembled_identity: Option<&FileIdentity>,
+    content: Option<&super::content::Plan>,
 ) -> Result<()> {
     if job.kind != JobKind::ArchiveMusic
         || job.status.is_terminal()
@@ -406,6 +407,27 @@ pub(in crate::application::albums) async fn record_winner(
         return Ok(());
     };
     if work.publication.is_none() || (assembled_identity.is_some() && work.assembly.is_none()) {
+        // The deletion journal may have been frozen before the winner's
+        // field locks suppressed a contribution.
+        if work.plan.policy == LoserDisposition::Delete
+            && let Some(content) = content
+        {
+            for (path, state) in &mut work.states {
+                // A lyric contribution names the sidecar, while deletion
+                // retires the entire verified audio unit.
+                if matches!(state, State::Waiting)
+                    && work
+                        .plan
+                        .losers
+                        .get(path)
+                        .context("missing authorized archive loser")?
+                        .paths()
+                        .any(|file| content.protects(file))
+                {
+                    *state = State::Finished(Outcome::Kept);
+                }
+            }
+        }
         if let Some(identity) = assembled_identity {
             let root = app.root.clone();
             let target = item.actual_path.clone();

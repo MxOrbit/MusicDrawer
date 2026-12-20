@@ -73,47 +73,6 @@
   font-size: var(--mantine-font-size-sm);
 }
 
-/* With a cover the image is at most 160px. Without one, a small placeholder sits beside the player. */
-.fileHead {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: var(--mantine-spacing-sm);
-}
-
-.fileHeadText {
-  display: flex;
-  flex: 1 1 10rem;
-  flex-direction: column;
-  gap: var(--mantine-spacing-xs);
-  min-width: 0;
-}
-
-.cover {
-  display: block;
-  flex: none;
-  width: 10rem;
-  max-width: 100%;
-  aspect-ratio: 1;
-  object-fit: cover;
-  border: 1px solid var(--md-rule);
-  border-radius: var(--mantine-radius-md);
-  background: var(--md-hover);
-}
-
-.coverPlaceholder {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 4.5rem;
-  height: 4.5rem;
-  border: 1px dashed var(--md-rule);
-  border-radius: var(--mantine-radius-md);
-  color: var(--md-ink-muted);
-}
-
-
 .pathLine {
   display: flex;
   align-items: flex-start;

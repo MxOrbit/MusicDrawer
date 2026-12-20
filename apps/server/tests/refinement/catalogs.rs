@@ -99,6 +99,21 @@ async fn select_release(
     assert_tags(tags, position);
     fixture.scan().await?;
     let file_id = fixture.file_id(SECOND).await?;
+    let params = query(&[
+        ("file_id", &file_id),
+        ("revision", revision.as_str().context("release revision")?),
+        ("track_index", "0"),
+    ]);
+    let (status, lyrics) = fixture
+        .json("GET", &format!("{uri}/lyrics?{params}"), Value::Null)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{lyrics}");
+    assert!(
+        lyrics
+            .as_str()
+            .is_some_and(|text| text.contains("窗灯照水")),
+        "{lyrics}"
+    );
     let (job, rows) = fixture
         .submit(json!({
             "kind":"release","file_ids":[file_id],

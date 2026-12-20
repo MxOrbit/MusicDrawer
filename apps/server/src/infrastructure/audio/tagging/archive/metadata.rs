@@ -305,6 +305,13 @@ fn handled(item: &TagItem, donor: &Observation, resolved: &[EditField]) -> bool 
     };
     let tags = &donor.tags;
     let selected = match field {
+        EditField::Genre => &tags.genre,
+        EditField::Composer => &tags.composer,
+        EditField::Lyricist => &tags.lyricist,
+        EditField::Conductor => &tags.conductor,
+        EditField::Isrc => &tags.isrc,
+        EditField::Publisher => &tags.publisher,
+        EditField::Copyright => &tags.copyright,
         EditField::Title => &tags.title,
         EditField::Artist => &tags.artist,
         EditField::Album => &tags.album,

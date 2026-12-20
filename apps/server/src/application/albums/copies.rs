@@ -129,7 +129,13 @@ impl Application {
             let store = self.store.clone();
             let job_id = job.id.clone();
             let input_path = item.path.clone();
-            let content_plan = content_plan.cloned();
+            let mut content_plan = content_plan.cloned();
+            if !published_only
+                && let Some(plan) = &mut content_plan
+                && let Some(file) = &expected
+            {
+                plan.respect_locks(&self.store.locked_fields(key, &file.id).await?);
+            }
             let filter = job.output_ignore();
             let automated = job.origin.is_some();
             let outcome = match planned {
@@ -340,7 +346,7 @@ impl Application {
                                 work
                             };
                             let receipt = work
-                                .apply(&root, published_only, &mut |state| checkpoint(state))
+                                .apply(&root, plan, published_only, &mut |state| checkpoint(state))
                                 .map_err(defer)?;
                             receipt.verify(&root).map_err(defer)?;
                             identity = receipt.identity.clone();

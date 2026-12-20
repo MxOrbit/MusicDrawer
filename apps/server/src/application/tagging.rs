@@ -39,6 +39,22 @@ use tokio::task::spawn_blocking;
 pub(super) use super::albums::RetargetState;
 pub(super) use tagging::TagBusy;
 
+// take_fields records exactly which provider values entered the write. This
+// survives staging, when the intent drops the values themselves.
+fn touches_locked_fields(intent: &tagging::TagIntent, locked: &[TagField]) -> bool {
+    if locked.is_empty() {
+        return false;
+    }
+    let mut fields = intent
+        .details
+        .iter()
+        .flat_map(|details| &details.sources)
+        .flat_map(|source| &source.fields)
+        .peekable();
+    // A checkpoint without field provenance cannot prove a disjoint write.
+    fields.peek().is_none() || fields.any(|field| locked.contains(field))
+}
+
 impl Application {
     pub(super) async fn apply_tag<'a>(
         &'a self,
@@ -121,6 +137,15 @@ impl Application {
             }
         }
         let expected = intent.inventory.clone();
+        // apply holds the mutation guard, including when resuming a saved
+        // intent. A lookup may have started before the user changed the locks.
+        let locked = if job.kind == JobKind::Tag && !published_only {
+            let file = expected.as_ref().context("missing tag input receipt")?;
+            self.store.locked_fields(&key, &file.id).await?
+        } else {
+            Vec::new()
+        };
+        let replan = touches_locked_fields(&intent, &locked);
         let mut evidence = track
             .stage(Stage::Write, async {
                 spawn_blocking(move || WriteEvidence::replacement(&root, &source).ok())
@@ -153,13 +178,22 @@ impl Application {
                 .stage(Stage::Write, async {
                     spawn_publication(self.activity.recording(move || {
                         check_shutdown()?;
-                        let step = if published_only {
-                            tagging::reconcile(&root, &intent)?
+                        let step = if replan && !ready {
+                            None
+                        } else if published_only || replan {
+                            // Ready may already have been exchanged before a crash.
+                            // Settle that publication, but never install a stale stage.
+                            match tagging::reconcile(&root, &intent) {
+                                Err(error) if replan && error.is::<tagging::UnpublishedTag>() => {
+                                    None
+                                }
+                                result => Some(result?),
+                            }
                         } else {
-                            tagging::advance(&root, &intent)?
+                            Some(tagging::advance(&root, &intent)?)
                         };
                         let replacement = match (&step, intent.output_identity()) {
-                            (tagging::Step::Done(item), Some(id))
+                            (Some(tagging::Step::Done(item)), Some(id))
                                 if item.status == ItemStatus::Updated =>
                             {
                                 if let Some(evidence) = evidence.take() {
@@ -197,14 +231,32 @@ impl Application {
                 writer = Some(self.mutation.lock().await);
             }
             match outcome {
-                Ok((tagging::Step::Checkpoint(next), _, before, _)) => {
+                Ok((None, _, _, stale)) => {
+                    let root = self.root.clone();
+                    if let Some(cleanup) =
+                        spawn_blocking(move || stale.timeout_cleanup(&root)).await??
+                    {
+                        self.store
+                            .save_intent(&job.id, &path, &serde_json::to_string(&cleanup)?)
+                            .await?;
+                        let root = self.root.clone();
+                        spawn_publication(move || cleanup.discard_unpublished(&root)).await??;
+                    }
+                    self.store.clear_intent(&job.id, &path).await?;
+                    return Err(Deferred::new(
+                        "waiting_for_task",
+                        std::time::Duration::from_millis(100),
+                    )
+                    .into());
+                }
+                Ok((Some(tagging::Step::Checkpoint(next)), _, before, _)) => {
                     self.store
                         .save_intent(&job.id, &path, &serde_json::to_string(&next)?)
                         .await?;
                     intent = next;
                     evidence = before;
                 }
-                Ok((tagging::Step::Done(mut item), replacement, _, receipt)) => {
+                Ok((Some(tagging::Step::Done(mut item)), replacement, _, receipt)) => {
                     item.path = path;
                     if job.kind == JobKind::Refine {
                         super::refinement::finalize_release_refinement(&mut item);
@@ -226,6 +278,7 @@ impl Application {
                         anyhow::ensure!(pending.is_none(), "tag exchange changed the link path");
                         if job.kind == JobKind::Tag
                             && job.tagging.fields.contains(&TagField::Lyrics)
+                            && !locked.contains(&TagField::Lyrics)
                         {
                             add_lyrics_diagnostics(
                                 &mut item,
@@ -432,14 +485,6 @@ impl Application {
                 return Ok(());
             }
         };
-        let options = &job.tagging;
-        let lyrics_unverified =
-            options.fields.contains(&TagField::Lyrics) && inspected.media.lyrics_unknown;
-        if lyrics_unverified {
-            details
-                .file_errors
-                .extend(lyrics_file_errors(&path, &inspected.media));
-        }
         let observed_identity = observed.identity.clone();
         let file_id = match self
             .register_file_read(
@@ -459,7 +504,20 @@ impl Application {
         let stable_id = file_id
             .as_deref()
             .context("verified track has no inventory ID")?;
-        let mut pending = inspected.pending(options);
+        let locked = self
+            .store
+            .locked_fields(self.inventory_root_key()?, stable_id)
+            .await?;
+        let mut options = job.tagging.clone();
+        options.fields.retain(|field| !locked.contains(field));
+        let lyrics_unverified =
+            options.fields.contains(&TagField::Lyrics) && inspected.media.lyrics_unknown;
+        if lyrics_unverified {
+            details
+                .file_errors
+                .extend(lyrics_file_errors(&path, &inspected.media));
+        }
+        let mut pending = inspected.pending(&options);
         if lyrics_unverified && !options.overwrite {
             pending.retain(|field| *field != TagField::Lyrics);
         }
@@ -476,7 +534,7 @@ impl Application {
                 path,
                 ItemStatus::Unchanged,
                 lyrics_unverified.then_some(reason),
-                options,
+                &options,
             );
             item.details = Some(details);
             return self
@@ -663,7 +721,7 @@ impl Application {
             let (status, reason) = error_reason.map_or((ItemStatus::Skipped, reason), |reason| {
                 (ItemStatus::Failed, reason)
             });
-            let mut item = inspected.item(path, status, Some(reason), options);
+            let mut item = inspected.item(path, status, Some(reason), &options);
             item.details = Some(details);
             return self
                 .put_observed_item(&job.id, &original, file_id.as_deref(), item)
@@ -673,7 +731,6 @@ impl Application {
         check_cancelled()?;
         let source = path.clone();
         let root = self.root.clone();
-        let options = options.clone();
         let inspected_media = inspected.media.clone();
         let planned = track
             .stage(Stage::Read, async {

@@ -228,7 +228,7 @@ impl Providers {
         Ok(Ok(lookup))
     }
 
-    async fn artwork(&self, release_id: Uuid) -> Result<Option<Artwork>> {
+    pub(crate) async fn artwork(&self, release_id: Uuid) -> Result<Option<Artwork>> {
         let url = self
             .cover_art
             .join(&format!("/release/{release_id}/front-500"))?;

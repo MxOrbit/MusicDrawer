@@ -791,6 +791,11 @@ impl Application {
                 .mark_file_inventory_scope(&job.id, &path, &source_path, &source_path)
                 .await?;
         }
+        // The selection checkpoint can predate a lock. Resolve the winner's
+        // current locks under the same path leases as move and copy publication.
+        if !published_only {
+            group.music.respect_locks(self, job, &path).await?;
+        }
         let root = self.root.clone();
         let activity = self.activity.clone();
         let store = self.store.clone();
@@ -927,9 +932,10 @@ impl Application {
                     save(&group)?;
                 }
                 if let Some(mut assembly) = group.assembly.take() {
+                    let plan = plan.clone();
                     let receipt = assembly
                         .work
-                        .apply(&root, published_only, &mut |work| {
+                        .apply(&root, &plan, published_only, &mut |work| {
                             group.assembly = Some(PendingAssembly {
                                 item: assembly.item.clone(),
                                 lyric_moves: assembly.lyric_moves.clone(),
@@ -955,6 +961,17 @@ impl Application {
                                 error
                             }
                         })?;
+                    if let Some(report) = moved
+                        .item
+                        .details
+                        .as_mut()
+                        .and_then(|details| details.archive_selection.as_mut())
+                    {
+                        assembly
+                            .work
+                            .refresh_contributions(&plan, &mut report.contributions);
+                        assembly.item.clone_from(&moved.item);
+                    }
                     receipt.refresh_lyric_moves(&mut moved.lyric_moves);
                     for ((_, target, before), (_, _, after)) in
                         assembly.lyric_moves.iter().zip(&moved.lyric_moves)
@@ -1153,6 +1170,7 @@ impl Application {
                     &moved.item,
                     receipt,
                     assembled_identity,
+                    group.music.content.as_ref(),
                 )
                 .await?;
             }

@@ -77,6 +77,108 @@ describe('single file editor', () => {
     await screen.findByRole('textbox', { name: 'Title' });
     expect(within(host).getByRole('button', { name: 'Save changes' })).toBeInTheDocument();
   });
+
+  it('keeps lyrics out of the text fields and offers a lyrics lock next to the lyric versions', async () => {
+    const fake = createFakeEditor({ files: { f1: { ...file, tags: { ...file.tags, lyrics: 'old words' } } } });
+    renderEditor(<EditorInspector request={{ mode: 'single', fileId: 'f1' }} onClose={() => undefined} onSubmitted={() => undefined} />, fake);
+    await screen.findByRole('textbox', { name: 'Title' });
+    expect(screen.queryByRole('textbox', { name: 'Lyrics' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Lock Lyrics' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('heading', { name: 'Lyric versions' })).toBeInTheDocument();
+  });
+});
+
+describe('single file cover', () => {
+  const png = () => new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3])], 'front.png', { type: 'image/png' });
+  const open = (fake: FakeEditor) =>
+    renderEditor(<EditorInspector request={{ mode: 'single', fileId: 'f1' }} onClose={() => undefined} onSubmitted={() => undefined} />, fake);
+  const chooser = () => document.querySelector<HTMLInputElement>('input[type="file"][accept="image/jpeg,image/png"]')!;
+
+  it('previews a local PNG and sends it as base64 without a prefix', async () => {
+    const user = userEvent.setup();
+    const fake = createFakeEditor({ files: { f1: file } });
+    open(fake);
+    await screen.findByRole('textbox', { name: 'Title' });
+    expect(screen.getByRole('img', { name: 'No embedded cover' })).toBeInTheDocument();
+
+    await user.upload(chooser(), png());
+    const preview = await screen.findByRole('img', { name: 'New cover of a.flac' });
+    expect(preview).toHaveAttribute('src', 'data:image/png;base64,iVBORw0KGgoBAgM=');
+    expect(screen.getByText('Will be replaced')).toBeInTheDocument();
+    expect(screen.getByText('1 change')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(fake.previews).toEqual([
+      { kind: 'single_file', file_id: 'f1', revision: 'rev-1', patch: { set: {}, clear: [], cover: 'iVBORw0KGgoBAgM=' } },
+    ]));
+  });
+
+  it('removes the stored cover, restores it, and keeps the cover when nothing is chosen', async () => {
+    const user = userEvent.setup();
+    const fake = createFakeEditor({ files: { f1: { ...file, has_cover: true } } });
+    open(fake);
+    expect(await screen.findByRole('img', { name: 'Embedded cover of a.flac' })).toHaveAttribute('src', '/api/refinement/cover?file_id=f1&revision=rev-1');
+
+    await user.click(screen.getByRole('button', { name: 'Remove' }));
+    expect(screen.getByRole('img', { name: 'No embedded cover' })).toBeInTheDocument();
+    expect(screen.getByText('Will be removed')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Restore' }));
+    expect(screen.getByRole('img', { name: 'Embedded cover of a.flac' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: 'Remove' }));
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(fake.previews).toEqual([
+      { kind: 'single_file', file_id: 'f1', revision: 'rev-1', patch: { set: {}, clear: [], cover: '' } },
+    ]));
+  });
+
+  it('refuses images that are not JPEG or PNG and keeps the cover unchanged', async () => {
+    const user = userEvent.setup({ applyAccept: false });
+    const fake = createFakeEditor({ files: { f1: file } });
+    open(fake);
+    await screen.findByRole('textbox', { name: 'Title' });
+    await user.upload(chooser(), new File(['GIF89a'], 'front.gif', { type: 'image/gif' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Choose a JPEG or PNG image.');
+    expect(screen.getByText('No changes yet')).toBeInTheDocument();
+  });
+});
+
+describe('single file locks', () => {
+  const open = (fake: FakeEditor) =>
+    renderEditor(<EditorInspector request={{ mode: 'single', fileId: 'f1' }} onClose={() => undefined} onSubmitted={() => undefined} />, fake);
+
+  it('saves a lock at once with the locks the user saw, apart from the draft', async () => {
+    const user = userEvent.setup();
+    const fake = createFakeEditor({ files: { f1: { ...file, locked_fields: ['artwork'] } } });
+    const update = vi.spyOn(fake.api, 'updateTagLocks');
+    open(fake);
+    await user.type(await screen.findByRole('textbox', { name: 'Title' }), '!');
+    expect(screen.getByRole('button', { name: 'Unlock Cover' })).toHaveAttribute('aria-pressed', 'true');
+
+    await user.click(screen.getByRole('button', { name: 'Lock Title' }));
+    expect(await screen.findByRole('button', { name: 'Unlock Title' })).toHaveAttribute('aria-pressed', 'true');
+    expect(update).toHaveBeenCalledWith({ file_id: 'f1', revision: 'rev-1', expected: ['artwork'], locked_fields: ['artwork', 'title'] });
+    expect(screen.getByRole('textbox', { name: 'Title' })).toHaveValue('Intro!');
+    expect(screen.getByRole('textbox', { name: 'Title' })).toBeEnabled();
+    expect(fake.previews).toEqual([]);
+
+    await user.click(screen.getByRole('button', { name: 'Unlock Cover' }));
+    expect(await screen.findByRole('button', { name: 'Lock Cover' })).toHaveAttribute('aria-pressed', 'false');
+    expect(update).toHaveBeenLastCalledWith({ file_id: 'f1', revision: 'rev-1', expected: ['artwork', 'title'], locked_fields: ['title'] });
+  });
+
+  it('keeps the shown locks and offers a reload when the locks changed elsewhere', async () => {
+    const user = userEvent.setup();
+    const fake = createFakeEditor({ files: { f1: file } });
+    vi.spyOn(fake.api, 'updateTagLocks').mockRejectedValueOnce(new ApiError(409, 'refinement_changed', 'changed'));
+    open(fake);
+    await user.click(await screen.findByRole('button', { name: 'Lock Album' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The file or its locks changed elsewhere.');
+    expect(screen.getByRole('button', { name: 'Lock Album' })).toHaveAttribute('aria-pressed', 'false');
+    await user.click(screen.getByRole('button', { name: 'Reload file' }));
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+  });
 });
 
 describe('single file draft memory', () => {

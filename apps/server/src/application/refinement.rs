@@ -12,7 +12,7 @@ use crate::{
             Catalog, CatalogAccessError, RefinementFileView, ReleaseSummary, RevisionChanged,
             SearchKind, VersionedRelease,
         },
-        tagging::Artwork,
+        tagging::{Artwork, TagField},
     },
     infrastructure::audio::tagging,
 };
@@ -105,6 +105,8 @@ impl Application {
         .map_err(|error| {
             if error.is::<RevisionChanged>() {
                 RefinementError::Changed.into()
+            } else if error.is::<tagging::InvalidLyricEdit>() {
+                RefinementError::Invalid.into()
             } else {
                 let detail = error_message(&error);
                 tracing::warn!(%path, %operation, error=%detail, "could not read local music for editing");
@@ -127,8 +129,63 @@ impl Application {
             .await?;
         Ok(RefinementFileView {
             file_id: file_id.to_owned(),
+            locked_fields: self
+                .store
+                .locked_fields(self.inventory_root_key()?, file_id)
+                .await?,
             file,
         })
+    }
+
+    pub(crate) async fn update_tag_locks(
+        &self,
+        file_id: &str,
+        revision: &str,
+        expected: &[TagField],
+        fields: &[TagField],
+    ) -> Result<Vec<TagField>> {
+        fn canonical(fields: &[TagField]) -> Result<Vec<TagField>> {
+            let sorted: Vec<_> = crate::domain::refinement::EditField::ALL
+                .into_iter()
+                .map(TagField::from)
+                .chain([TagField::Artwork])
+                .filter(|field| fields.contains(field))
+                .collect();
+            ensure!(sorted.len() == fields.len(), RefinementError::Invalid);
+            Ok(sorted)
+        }
+        ensure!(
+            valid_id(file_id) && valid_revision(revision),
+            RefinementError::Invalid
+        );
+        let expected = canonical(expected)?;
+        let fields = canonical(fields)?;
+        let root = self.inventory_root_key()?;
+        let input = self
+            .store
+            .inventory_input(root, file_id)
+            .await?
+            .ok_or(RefinementError::FileUnavailable)?;
+        let _lease = self
+            .queue
+            .reserve(&Uuid::new_v4().to_string(), &input.path, &[&input.path])
+            .map_err(|_| RefinementError::Changed)?;
+        let identity = input.file.identity.clone();
+        let file = self
+            .read_refinement(
+                input.path.clone(),
+                "verify file for tag locks",
+                move |root, path| tagging::inspect_inventory_edit(root, path, &identity),
+            )
+            .await?;
+        ensure!(file.revision == revision, RefinementError::Changed);
+        ensure!(
+            self.store
+                .update_tag_locks(root, &input, &expected, &fields)
+                .await?,
+            RefinementError::Changed
+        );
+        Ok(fields)
     }
 
     pub(crate) async fn refinement_cover(&self, file_id: &str, revision: &str) -> Result<Artwork> {
@@ -178,12 +235,7 @@ impl Application {
             .map_err(|error| catalog_failure(source, "search releases", error))?)
     }
 
-    pub(crate) async fn release_detail(
-        &self,
-        source: Catalog,
-        id: &str,
-        prefer_cache: bool,
-    ) -> Result<VersionedRelease> {
+    fn validate_release(&self, source: Catalog, id: &str) -> Result<()> {
         ensure!(
             self.catalogs().contains(&source),
             RefinementError::CatalogUnavailable
@@ -203,6 +255,82 @@ impl Application {
             Catalog::Qqmusic => id.len() == 14 && id.bytes().all(|b| b.is_ascii_alphanumeric()),
         };
         ensure!(valid, RefinementError::Invalid);
+        Ok(())
+    }
+
+    pub(crate) async fn release_cover(&self, source: Catalog, id: &str) -> Result<Artwork> {
+        self.validate_release(source, id)?;
+        let fetch = async {
+            if source == Catalog::Musicbrainz {
+                self.providers.artwork(Uuid::parse_str(id)?).await
+            } else {
+                self.providers.catalog_artwork(source, id).await
+            }
+        };
+        self.providers
+            .lookup_scope(true, fetch)
+            .await
+            .0
+            .map_err(|error| catalog_failure(source, "read release cover", error))?
+            .ok_or_else(|| RefinementError::CoverNotFound.into())
+    }
+
+    pub(crate) async fn release_lyrics(
+        &self,
+        source: Catalog,
+        id: &str,
+        revision: &str,
+        index: usize,
+        file_id: &str,
+    ) -> Result<Option<String>> {
+        ensure!(
+            valid_revision(revision) && valid_id(file_id),
+            RefinementError::Invalid
+        );
+        let release = self.release_detail(source, id, true).await?;
+        ensure!(
+            release.revision == revision,
+            RefinementError::ReleaseChanged
+        );
+        let track = release.tracks.get(index).ok_or(RefinementError::Invalid)?;
+        let song_id = release.track_ids[index].as_deref();
+        let lookup = async {
+            if let Some(text) = self
+                .providers
+                .catalog_lyrics(source, id, track, song_id)
+                .await?
+            {
+                return Ok(Some(text));
+            }
+            let local = self.refinement_file(file_id).await?;
+            self.providers
+                .lyrics(&track.into(), local.file.duration_ms)
+                .await
+        };
+        let result = self
+            .providers
+            .lookup_scope(true, lookup)
+            .await
+            .0
+            .map_err(|error| {
+                if error.is::<RefinementError>() {
+                    error
+                } else {
+                    catalog_failure(source, "read release lyrics", error).into()
+                }
+            })?;
+        Ok(result.filter(|text| {
+            text.len() <= 256 * 1024 && crate::domain::tagging::lyrics_have_body(text)
+        }))
+    }
+
+    pub(crate) async fn release_detail(
+        &self,
+        source: Catalog,
+        id: &str,
+        prefer_cache: bool,
+    ) -> Result<VersionedRelease> {
+        self.validate_release(source, id)?;
         let (detail, track_ids) = self
             .providers
             .lookup_scope(

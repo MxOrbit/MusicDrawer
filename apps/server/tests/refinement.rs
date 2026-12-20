@@ -273,6 +273,152 @@ fn write_wav(path: &Path, title: &str, cover: Option<&[u8]>) -> Result<()> {
 }
 
 #[tokio::test]
+async fn editing_one_translation_preserves_original_and_adjacent_lyrics() -> Result<()> {
+    let fixture = Fixture::new(Providers::new()?).await?;
+    let path = fixture.root.path().join(FIRST);
+    write_wav(&path, "Keep", None)?;
+    let sidecar = path.with_extension("ja.lrc");
+    let japanese = "[00:01.00]歌詞";
+    fs::write(&sidecar, japanese)?;
+    fixture.scan().await?;
+    let id = fixture.file_id(FIRST).await?;
+    let file = fixture.file_by_id(&id).await?;
+    assert!(file.lyric_versions.iter().any(|v| v.path.is_some()
+        && !v.editable
+        && v.timed
+        && v.text.as_deref() == Some(japanese)));
+    let mut request = json!({"kind":"single_file","file_id":id,"revision":file.revision,
+        "patch":{"lyric_edits":[{"language":"zho","kind":"translation","text":"[00:01.00]中文歌词"}]}});
+    let (job, _) = fixture.submit(request.clone()).await?;
+    assert_eq!(job.updated, 1);
+    let after = fixture.file_by_id(&id).await?;
+    let translation = after
+        .lyric_versions
+        .iter()
+        .find(|v| v.kind == "translation")
+        .context("translation")?;
+    assert_eq!(translation.language.as_deref(), Some("zho"));
+    assert!(translation.timed && translation.editable);
+    request["revision"] = json!(after.revision);
+    request["patch"]["lyric_edits"] = json!([{"id":translation.id,"kind":"translation"}]);
+    let (job, _) = fixture.submit(request).await?;
+    assert_eq!(job.updated, 1);
+    let restored = fixture.file_by_id(&id).await?;
+    assert_eq!(restored.tags, file.tags);
+    assert_eq!(restored.lyric_versions.len(), file.lyric_versions.len());
+    assert_eq!(fs::read_to_string(sidecar)?, japanese);
+    Ok(())
+}
+
+#[tokio::test]
+async fn file_locks_survive_manual_writes_and_guard_reviewed_edits() -> Result<()> {
+    let fixture = Fixture::new(Providers::new()?).await?;
+    write_wav(&fixture.root.path().join(FIRST), "Original", None)?;
+    fixture.scan().await?;
+    let id = fixture.file_id(FIRST).await?;
+    let file = fixture.file_by_id(&id).await?;
+    let bulk = json!({"kind":"bulk_patch","file_ids":[id],
+        "patch":{"set":{"title":"Imported", "album":"Album"}}});
+    let preview = fixture.preview(bulk.clone()).await?;
+    let locks = "/api/refinement/locks";
+    let update = json!({"file_id":id,"revision":file.revision,
+        "expected":[],"locked_fields":["artwork","title"]});
+    let (status, fields) = fixture.json("POST", locks, update.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{fields}");
+    assert_eq!(fields, json!(["title", "artwork"]));
+    assert_eq!(
+        fixture.json("POST", locks, update).await?.0,
+        StatusCode::CONFLICT
+    );
+
+    let accepted = fixture.accept(&preview).await?;
+    let (job, _) = fixture.job_results(&accepted.id, JobStatus::Failed).await?;
+    assert_eq!(job.failed, 1);
+    let (job, _) = fixture.submit(bulk).await?;
+    assert_eq!(job.updated, 1);
+    let after = fixture.file_by_id(&id).await?;
+    assert_eq!(after.tags.title.as_deref(), Some("Original"));
+    assert_eq!(after.tags.album.as_deref(), Some("Album"));
+    fixture
+        .submit(
+            json!({"kind":"single_file","file_id":id,"revision":after.revision,
+        "patch":{"set":{"title":"Manual"}}}),
+        )
+        .await?;
+    let (_, saved) = fixture.json("GET", &file_uri(&id), Value::Null).await?;
+    assert_eq!(saved["tags"]["title"], "Manual");
+    assert_eq!(saved["locked_fields"], fields);
+    let mut unlock =
+        json!({"file_id":id,"revision":after.revision,"expected":fields,"locked_fields":[]});
+    assert_eq!(
+        fixture.json("POST", locks, unlock.clone()).await?.0,
+        StatusCode::CONFLICT
+    );
+    unlock["revision"] = saved["revision"].clone();
+    assert_eq!(
+        fixture.json("POST", locks, unlock).await?,
+        (StatusCode::OK, json!([]))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn release_cover_can_be_reviewed_embedded_and_removed_without_tag_changes() -> Result<()> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(2, 2).write_to(&mut bytes, image::ImageFormat::Png)?;
+    let png = bytes.into_inner();
+    let id = uuid::Uuid::new_v4();
+    let service = Router::new().route(
+        &format!("/release/{id}/front-500"),
+        axum::routing::get({
+            let data = png.clone();
+            move || async move { data }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async { axum::serve(listener, service).await });
+    let fixture = Fixture::new(Providers::with_endpoints(&base, &base, &base)?).await?;
+    let response = fixture
+        .request(
+            "GET",
+            &format!("/api/refinement/releases/musicbrainz/{id}/cover"),
+            Value::Null,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(to_bytes(response.into_body(), 1024).await?, png);
+    server.abort();
+
+    write_wav(&fixture.root.path().join(FIRST), "Keep", None)?;
+    fixture.scan().await?;
+    let id = fixture.file_id(FIRST).await?;
+    let file = fixture.file_by_id(&id).await?;
+    let mut request = json!({"kind":"single_file","file_id":id,"revision":file.revision,
+        "patch":{"cover":STANDARD.encode(&png[..20])}});
+    assert_eq!(
+        fixture.json("POST", PREVIEW, request.clone()).await?.0,
+        StatusCode::BAD_REQUEST
+    );
+    request["patch"]["cover"] = json!(STANDARD.encode(&png));
+    let (job, _) = fixture.submit(request.clone()).await?;
+    assert_eq!(job.updated, 1);
+    let saved = fixture.file_by_id(&id).await?;
+    let cover = fixture
+        .request("GET", &cover_uri(&id, &saved.revision), Value::Null)
+        .await?;
+    assert_eq!(to_bytes(cover.into_body(), 1024).await?, png);
+    request["revision"] = json!(saved.revision);
+    request["patch"]["cover"] = json!("");
+    let (job, _) = fixture.submit(request).await?;
+    assert_eq!(job.updated, 1);
+    let cleared = fixture.file_by_id(&id).await?;
+    assert!(!cleared.has_cover);
+    assert_eq!(cleared.tags, file.tags);
+    Ok(())
+}
+
+#[tokio::test]
 async fn edits_a_single_viewer_file_and_preserves_cover_and_sidecar() -> Result<()> {
     let fixture = Fixture::new(Providers::new()?).await?;
     let png = STANDARD.decode(concat!(

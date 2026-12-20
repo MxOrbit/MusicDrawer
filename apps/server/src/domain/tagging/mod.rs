@@ -34,6 +34,13 @@ pub enum MatchMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TagField {
+    Genre,
+    Composer,
+    Lyricist,
+    Conductor,
+    Isrc,
+    Publisher,
+    Copyright,
     Title,
     Artist,
     Album,
@@ -48,6 +55,7 @@ pub enum TagField {
 }
 
 impl TagField {
+    /// Fields supported by automatic provider lookups.
     pub const ALL: [Self; 11] = [
         Self::Title,
         Self::Artist,
@@ -64,6 +72,13 @@ impl TagField {
 
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Genre => "genre",
+            Self::Composer => "composer",
+            Self::Lyricist => "lyricist",
+            Self::Conductor => "conductor",
+            Self::Isrc => "isrc",
+            Self::Publisher => "publisher",
+            Self::Copyright => "copyright",
             Self::Title => "title",
             Self::Artist => "artist",
             Self::Album => "album",
@@ -140,6 +155,10 @@ impl TaggingOptions {
         unique_nonempty(&self.catalogs, available.len())
             && unique_nonempty(&self.fields, TagField::ALL.len())
             && self
+                .fields
+                .iter()
+                .all(|field| TagField::ALL.contains(field))
+            && self
                 .catalogs
                 .iter()
                 .all(|catalog| available.contains(catalog))
@@ -183,6 +202,13 @@ impl TagValues {
     /// Take only usable values from this source, preserving earlier choices.
     pub(crate) fn fill(&mut self, mut incoming: Self, pending: &mut Vec<TagField>) {
         pending.retain(|field| match field {
+            TagField::Genre
+            | TagField::Composer
+            | TagField::Lyricist
+            | TagField::Conductor
+            | TagField::Isrc
+            | TagField::Publisher
+            | TagField::Copyright => true,
             TagField::Title => take_text(&mut self.title, &mut incoming.title),
             TagField::Artist => take_text(&mut self.artist, &mut incoming.artist),
             TagField::Album => take_text(&mut self.album, &mut incoming.album),

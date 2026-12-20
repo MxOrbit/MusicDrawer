@@ -491,6 +491,25 @@ async fn put_other_copy(
     let mut report = group.report.clone();
     if !winner_succeeded {
         report.contributions.clear();
+    } else if !report.contributions.is_empty()
+        && let Some(id) = group.stamps[&report.winner].file_id.as_ref()
+    {
+        // The frozen selection predates publication-time field locks. Use
+        // the winner's committed result even if the locks have changed again.
+        let key = app.inventory_root_key()?;
+        let rows = app
+            .store
+            .job_records(key, &job.id, std::slice::from_ref(id))
+            .await?;
+        if let Some(row) = rows.iter().find(|row| row.result.path == report.winner)
+            && let Some(actual) = app
+                .store
+                .job_file_details(key, &job.id, &row.id)
+                .await?
+                .and_then(|details| details.archive_selection)
+        {
+            report.contributions = actual.contributions;
+        }
     }
     let details = item.details.get_or_insert_with(Box::default);
     details.archive_selection = Some(report);

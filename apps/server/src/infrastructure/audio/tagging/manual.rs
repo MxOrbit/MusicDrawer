@@ -12,10 +12,26 @@ use crate::domain::refinement::{
 };
 use crate::{domain::tagging::Artwork, infrastructure::discovery::physical_identity};
 
+mod artwork;
+mod sidecars;
+mod versions;
+use artwork::CoverChange;
+
 const MUSICBRAINZ_OWNER: &str = "http://musicbrainz.org";
 const LYRICS: &[ItemKey] = &[ItemKey::Lyrics, ItemKey::UnsyncLyrics];
 const DATE: &[ItemKey] = &[ItemKey::RecordingDate, ItemKey::Year, ItemKey::ReleaseDate];
 const EDIT_SIGNATURE_VERSION: &str = "native-v1:";
+
+#[derive(Debug)]
+pub(crate) struct InvalidLyricEdit;
+
+impl std::fmt::Display for InvalidLyricEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("invalid lyric version or conflicting language and type")
+    }
+}
+
+impl std::error::Error for InvalidLyricEdit {}
 
 #[derive(Debug)]
 pub(crate) struct RefinementRead;
@@ -145,28 +161,30 @@ pub(in crate::infrastructure::audio) fn cover(file: &TaggedFile) -> Option<(&'st
                 PictureType::CoverBack | PictureType::Other
             )
         }))
-        .find_map(|picture| {
-            let bytes = picture.data();
-            if bytes.len() > COVER_BYTES {
+        .find_map(preview_picture)
+}
+
+fn preview_picture(picture: &Picture) -> Option<(&'static str, &[u8])> {
+    let bytes = picture.data();
+    if bytes.len() > COVER_BYTES {
+        return None;
+    }
+    let mime = match picture.mime_type() {
+        Some(MimeType::Png) => {
+            let dimensions = PictureInformation::from_png(bytes).ok()?;
+            if dimensions.width == 0
+                || dimensions.height == 0
+                || !bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+                || !bytes.ends_with(b"\0\0\0\0IEND\xae\x42\x60\x82")
+            {
                 return None;
             }
-            let mime = match picture.mime_type() {
-                Some(MimeType::Png) => {
-                    let dimensions = PictureInformation::from_png(bytes).ok()?;
-                    if dimensions.width == 0
-                        || dimensions.height == 0
-                        || !bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
-                        || !bytes.ends_with(b"\0\0\0\0IEND\xae\x42\x60\x82")
-                    {
-                        return None;
-                    }
-                    "image/png"
-                }
-                Some(MimeType::Jpeg) if jpeg_frame(bytes).is_some() => "image/jpeg",
-                _ => return None,
-            };
-            Some((mime, bytes))
-        })
+            "image/png"
+        }
+        Some(MimeType::Jpeg) if jpeg_frame(bytes).is_some() => "image/jpeg",
+        _ => return None,
+    };
+    Some((mime, bytes))
 }
 
 fn jpeg_frame(bytes: &[u8]) -> Option<()> {
@@ -199,6 +217,13 @@ pub(super) fn editable_tags(file: &TaggedFile) -> EditableTags {
 
 fn displayed_tags(file: &TaggedFile, embedded: &EmbeddedLyrics<'_>) -> EditableTags {
     EditableTags {
+        genre: local(file, &[ItemKey::Genre]),
+        composer: local(file, &[ItemKey::Composer]),
+        lyricist: local(file, &[ItemKey::Lyricist]),
+        conductor: local(file, &[ItemKey::Conductor]),
+        isrc: local(file, &[ItemKey::Isrc]),
+        publisher: local(file, &[ItemKey::Label, ItemKey::Publisher]),
+        copyright: local(file, &[ItemKey::CopyrightMessage]),
         title: local(file, &[ItemKey::TrackTitle]),
         artist: local(file, &[ItemKey::TrackArtist, ItemKey::TrackArtists]),
         album: local(file, &[ItemKey::AlbumTitle]),
@@ -217,11 +242,22 @@ fn inspect(input: Input<'_>) -> Result<RefinementFile> {
     let file = input.tagged()?;
     let embedded = EmbeddedLyrics::read(&file);
     let bytes = embedded.bytes();
+    let mut lyric_versions = versions::list(&input.native_tag(&file)?)?;
+    if let Err(error) = sidecars::append(&input, &mut lyric_versions) {
+        tracing::warn!(%error, "could not list adjacent lyrics");
+    }
     let snapshot = RefinementFile {
         path: input.path.into(),
         revision,
         lyrics_bytes: (bytes > 0).then_some(bytes),
+        lyric_versions,
+        duration_ms: u64::try_from(file.properties().duration().as_millis())
+            .ok()
+            .filter(|&ms| ms > 0),
         has_cover: cover(&file).is_some(),
+        has_front_cover: artwork::primary_cover(&file).is_some(),
+        front_cover_unavailable: artwork::primary_cover(&file)
+            .is_some_and(|picture| preview_picture(picture).is_none()),
         tags: displayed_tags(&file, &embedded),
     };
     input.check()?;
@@ -242,7 +278,11 @@ pub(crate) fn inspect_inventory_edit(
 
 fn input_cover(input: Input<'_>) -> Result<Option<Artwork>> {
     let file = input.tagged()?;
-    Ok(cover(&file).map(|(mime, data)| Artwork {
+    let selected = match artwork::primary_cover(&file) {
+        Some(picture) => preview_picture(picture),
+        None => cover(&file),
+    };
+    Ok(selected.map(|(mime, data)| Artwork {
         mime: mime.into(),
         data: data.to_vec(),
     }))
@@ -266,6 +306,8 @@ pub(crate) fn read_inventory_cover(
 pub(crate) struct EditPrecondition {
     pub signature: String,
     pub replaced: Vec<EditField>,
+    pub cover_changed: bool,
+    pub cover_replaced: bool,
 }
 
 pub(crate) fn inspect_edit_precondition(
@@ -282,13 +324,29 @@ pub(crate) fn inspect_edit_precondition(
     let Some(patch) = patch else { return Ok(None) };
     let file = input.tagged()?;
     let read = editable_tags(&file);
-    let native = input.native_tag(&file)?;
+    let mut native = input.native_tag(&file)?;
     let signature = edit_signature(&file, &native, patch, &read);
-    let replaced = native.replaced_fields(&file, patch);
+    let cover_changed = CoverChange::prepare(&file, patch)?.is_some();
+    let cover_replaced = cover_changed && artwork::primary_cover(&file).is_some();
+    if !patch.lyric_edits.is_empty() {
+        versions::apply(&mut native, &patch.lyric_edits).map_err(|error| {
+            if error.is::<RevisionChanged>() {
+                error
+            } else {
+                InvalidLyricEdit.into()
+            }
+        })?;
+    }
+    let mut replaced = native.replaced_fields(&file, patch);
+    if patch.lyric_edits.iter().any(|edit| edit.id.is_some()) {
+        replaced.push(EditField::Lyrics);
+    }
     input.check()?;
     Ok(Some(EditPrecondition {
         signature: signature?,
         replaced,
+        cover_changed,
+        cover_replaced,
     }))
 }
 
@@ -383,6 +441,13 @@ struct Change {
 impl Change {
     fn keys(&self) -> &'static [ItemKey] {
         match self.field {
+            EditField::Genre => &[ItemKey::Genre],
+            EditField::Composer => &[ItemKey::Composer],
+            EditField::Lyricist => &[ItemKey::Lyricist],
+            EditField::Conductor => &[ItemKey::Conductor],
+            EditField::Isrc => &[ItemKey::Isrc],
+            EditField::Publisher => &[ItemKey::Label, ItemKey::Publisher],
+            EditField::Copyright => &[ItemKey::CopyrightMessage],
             EditField::Title => &[ItemKey::TrackTitle],
             EditField::Artist => &[ItemKey::TrackArtist, ItemKey::TrackArtists],
             EditField::Album => &[ItemKey::AlbumTitle],
@@ -409,7 +474,14 @@ impl Change {
             EditField::Date => &["YEAR", "DATE", "RELEASEDATE", "TYER", "TDAT", "TIME"],
             EditField::RecordingId => &["MUSICBRAINZ_TRACKID", "MusicBrainz Track Id"],
             EditField::ReleaseId => &["MUSICBRAINZ_ALBUMID", "MusicBrainz Album Id"],
-            EditField::Lyrics => &["LYRICS", "UNSYNCEDLYRICS", "SYNCEDLYRICS", "USLT", "SYLT"],
+            EditField::Lyrics => &[
+                "LYRICS",
+                "UNSYNCEDLYRICS",
+                "UNSYNCLYRICS",
+                "SYNCEDLYRICS",
+                "USLT",
+                "SYLT",
+            ],
             _ => &[],
         };
         aliases.iter().any(|alias| key.eq_ignore_ascii_case(alias))
@@ -450,7 +522,8 @@ impl Change {
     }
 
     fn matches_mp4_text_atom(&self, ident: &AtomIdent<'_>) -> bool {
-        matches!(ident, AtomIdent::Freeform { name, .. } if self.matches_key(TagType::Mp4Ilst, name))
+        (self.field == EditField::Genre && ident == &AtomIdent::Fourcc(*b"gnre"))
+            || matches!(ident, AtomIdent::Freeform { name, .. } if self.matches_key(TagType::Mp4Ilst, name))
             || self
                 .keys()
                 .iter()
@@ -605,6 +678,13 @@ impl Change {
 fn changes(patch: &TagPatch) -> Vec<Change> {
     let set = &patch.set;
     [
+        (EditField::Genre, set.genre.clone()),
+        (EditField::Composer, set.composer.clone()),
+        (EditField::Lyricist, set.lyricist.clone()),
+        (EditField::Conductor, set.conductor.clone()),
+        (EditField::Isrc, set.isrc.clone()),
+        (EditField::Publisher, set.publisher.clone()),
+        (EditField::Copyright, set.copyright.clone()),
         (EditField::Title, set.title.clone()),
         (EditField::Artist, set.artist.clone()),
         (EditField::Album, set.album.clone()),
@@ -712,6 +792,9 @@ fn edit_signature(
         // The native signature covers primary ID3 timed lyrics as decoded values.
         hash.update(field_signature(file, field, read, false)?.as_bytes());
         hash.update(native.field_signature(field)?.as_bytes());
+    }
+    if patch.cover.is_some() {
+        artwork::hash_cover(&mut hash, file);
     }
     Ok(format!(
         "{EDIT_SIGNATURE_VERSION}{}",
@@ -1044,33 +1127,49 @@ impl ManualEdit {
         Ok(hash.finalize())
     }
 
-    fn build(self, original: &TaggedFile, patch: &TagPatch) -> Result<Option<Self>> {
+    fn build(mut self, original: &TaggedFile, patch: &TagPatch) -> Result<Option<Self>> {
         let changes = validated_changes(original, patch)?;
+        let cover = CoverChange::prepare(original, patch)?;
         lyrics::ensure_writable(
             original,
             patch.set.lyrics.as_deref().is_some_and(lyrics_have_body),
         )?;
+        let mut lyrics_changed = false;
+        if !patch.lyric_edits.is_empty() {
+            let before = self.field_signature(EditField::Lyrics)?;
+            versions::apply(&mut self, &patch.lyric_edits)?;
+            lyrics_changed = before != self.field_signature(EditField::Lyrics)?;
+        }
         let edit = match self {
             Self::Id3(mut tag) => {
                 let before = id3_bytes(&tag)?;
                 for change in changes {
                     change.apply_id3(&mut tag)?;
                 }
-                (before != id3_bytes(&tag)?).then_some(Self::Id3(tag))
+                if let Some(cover) = cover {
+                    cover.apply_id3(&mut tag)?;
+                }
+                (lyrics_changed || before != id3_bytes(&tag)?).then_some(Self::Id3(tag))
             }
             Self::Vorbis(mut tag) => {
                 let before = tag.clone();
                 for change in changes {
                     change.apply_vorbis(&mut tag)?;
                 }
-                (before != tag).then_some(Self::Vorbis(tag))
+                if let Some(cover) = cover {
+                    cover.apply_vorbis(&mut tag)?;
+                }
+                (lyrics_changed || before != tag).then_some(Self::Vorbis(tag))
             }
             Self::Mp4(mut tag) => {
                 let before = tag.clone();
                 for change in changes {
                     change.apply_mp4(&mut tag)?;
                 }
-                (before != tag).then_some(Self::Mp4(tag))
+                if let Some(cover) = cover {
+                    cover.apply_mp4(&mut tag)?;
+                }
+                (lyrics_changed || before != tag).then_some(Self::Mp4(tag))
             }
         };
         if edit.is_none() {
@@ -1088,9 +1187,20 @@ impl ManualEdit {
                 read_id3(temp, kind)
                     .and_then(|written| Ok(id3_bytes(&tag)? == id3_bytes(&written)?))
             }
-            Self::Vorbis(tag) => {
+            Self::Vorbis(mut tag) => {
+                // Lofty 0.24 emits a FLAC comment block only when an item
+                // exists, then skips empty values during encoding. Request a
+                // vendor-only block and verify that no dummy item was stored.
+                let vendor_only =
+                    kind == FileType::Flac && tag.items().len() == 0 && !tag.vendor().is_empty();
+                if vendor_only {
+                    tag.push("COMMENT".into(), String::new());
+                }
                 tag.save_to(temp, options)
                     .context("save native Vorbis comments")?;
+                if vendor_only {
+                    let _ = tag.take_items();
+                }
                 read_vorbis(temp, kind).map(|written| tag == written)
             }
             Self::Mp4(tag) => {
@@ -1202,6 +1312,9 @@ fn verify_stage(
         {
             changed.push(TagField::from(field));
         }
+    }
+    if patch.cover.is_some() && artwork::verify_cover(original, &written, patch)? {
+        changed.push(TagField::Artwork);
     }
     Ok(changed)
 }

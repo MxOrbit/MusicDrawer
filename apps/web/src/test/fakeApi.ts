@@ -538,19 +538,21 @@ export function createFakeApi(state: FakeApiState) {
     return job;
   }
 
+  const locks = new Map<string, ApiRefinementFile['locked_fields']>();
+
   function editorFile(fileId: string): ApiRefinementFile {
     const files = state.refinement?.files ?? {};
     const byId = Object.values(files).find((file) => file.file_id === fileId) ?? files[fileId];
     const record = recordById(fileId);
     const found = byId ?? (record === undefined ? undefined : files[record.path]);
     if (found === undefined) throw new ApiError(404, 'refinement_file_unavailable', 'unavailable');
-    return { ...found, file_id: fileId };
+    return { ...found, file_id: fileId, locked_fields: locks.get(fileId) ?? found.locked_fields };
   }
 
-  function validPatch(patch: { set?: EditableTags; clear?: EditField[] }): boolean {
+  function validPatch(patch: Extract<RefinementRequest, { kind: 'single_file' }>['patch']): boolean {
     const set = Object.values(patch.set ?? {}).filter((value) => value !== null && value !== undefined);
     const blank = set.some((value) => value === '' || value === 0);
-    return !blank && (set.length > 0 || (patch.clear ?? []).length > 0);
+    return !blank && (set.length > 0 || (patch.clear ?? []).length > 0 || patch.cover != null || !!patch.lyric_edits?.length);
   }
 
   function touchedFields(patch: { set?: EditableTags; clear?: EditField[] }): EditField[] {
@@ -1040,6 +1042,17 @@ export function createFakeApi(state: FakeApiState) {
     async searchReleases(query) {
       releaseSearches.push(query);
       return state.refinement?.releases?.[query.q] ?? [];
+    },
+    async getReleaseLyrics() { return null; },
+    async getReleaseCover() { return null; },
+    async updateTagLocks({ file_id, locked_fields, revision, expected }) {
+      const file = editorFile(file_id);
+      const current = file.locked_fields ?? [];
+      if (file.revision !== revision || current.length !== expected.length || current.some((field) => !expected.includes(field))) {
+        throw new ApiError(409, 'refinement_changed', 'changed');
+      }
+      locks.set(file_id, locked_fields);
+      return locked_fields;
     },
     async getRelease(source, id) {
       const detail = state.refinement?.details?.[`${source}:${id}`];

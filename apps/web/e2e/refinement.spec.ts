@@ -145,3 +145,47 @@ test.describe('on a phone', () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 });
+
+test('combines a catalog field with a local cover and translation while respecting a title lock', async ({ page, request }) => {
+  await scanFolder(request, bench);
+  await openLibrary(page, bench);
+  const panel = await openFile(page, benchFiles[1]);
+  const button = (name: string) => panel.getByRole('button', { name, exact: true });
+  const title = { field: fieldLabel('title') };
+  await button(text('fileEdit.lockField', title)).click();
+  await expect(button(text('fileEdit.unlockField', title))).toBeVisible();
+  await button(text('fileEdit.online')).click();
+  await panel.getByRole('textbox', { name: text('releaseMatch.searchTerms') }).fill(FIXTURE_ALBUM);
+  await button(text('releaseMatch.search')).click();
+  await panel.getByRole('button', { name: text('releaseMatch.useRelease', { title: FIXTURE_ALBUM }) }).click();
+  await panel.getByRole('combobox', { name: text('releaseMatch.kindTrack') }).selectOption('0');
+  await expect(panel.getByRole('checkbox', { name: fieldLabel('title'), exact: true })).toBeDisabled();
+  await panel.getByRole('checkbox', { name: fieldLabel('album'), exact: true }).check();
+  await button(text('onlineMatch.merge')).click();
+  await button(text('fileEdit.online')).click();
+  await panel.locator('input[accept="image/jpeg,image/png"]').setInputFiles({
+    name: 'front.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABIAAAAaCAIAAAA1/5ttAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAHElEQVR4nGP8w0AOYCFL16i2UW2j2ka1jWojAAChfgFiXdbFvAAAAABJRU5ErkJggg==', 'base64'),
+  });
+  await expect(button(text('fileEdit.coverRestore'))).toBeVisible();
+  await button(text('lyricVersions.add')).click();
+  await panel.locator('input[accept=".lrc,.txt"]').setInputFiles({
+    name: 'zh.lrc', mimeType: 'text/plain', buffer: Buffer.from('[00:02.00]中文歌词'),
+  });
+  await panel.getByLabel(text('lyricVersions.language'), { exact: true }).fill('zho');
+  await panel.getByLabel(text('lyricVersions.kind'), { exact: true }).selectOption('translation');
+  await button(text('lyricVersions.stage')).click();
+  const before = await knownJobIds(request);
+  await button(text('fileEdit.save')).click();
+  await waitForCompletion(request, await newJobSince(request, before, 'refine'));
+  await page.reload();
+  await openLibrary(page, bench);
+  await openFile(page, benchFiles[1]);
+  await expect(button(text('fileEdit.unlockField', title))).toBeVisible();
+  await expect(panel.getByRole('textbox', { name: title.field, exact: true })).toHaveValue('Bench 2');
+  await expect(panel.getByRole('textbox', { name: fieldLabel('album'), exact: true })).toHaveValue(FIXTURE_ALBUM);
+  await expect(panel.getByRole('img', { name: text('fileEdit.coverOf', { name: benchFiles[1] }) })).toBeVisible();
+  await panel.getByText(text('lyricVersions.preview'), { exact: true }).click();
+  await expect(panel.getByText('[00:02.00]中文歌词')).toBeVisible();
+});

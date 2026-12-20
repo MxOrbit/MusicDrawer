@@ -36,6 +36,7 @@ use crate::{
         },
         inventory::{FileVersion, InventoryObservation, ObservationChange, Publish},
         jobs::{Job, JobKind},
+        tagging::TagField,
     },
     infrastructure::{
         discovery,
@@ -372,6 +373,27 @@ impl Application {
             }
         }
 
+        // Cleanup has its own journal, outside file_intents. Share the lock
+        // editor's path lease through exchange, including a resumed private edit.
+        let _edit_lease = if trigger == CleanupTrigger::Automatic
+            && plan.as_ref().is_some_and(|plan| plan.edit)
+        {
+            let lease = self.queue.wait_reserve(operation, &path, &[&path]).await?;
+            if let Some(file) = self.store.inventory_path(&key, &path).await?
+                && self
+                    .store
+                    .locked_fields(&key, &file.id)
+                    .await?
+                    .contains(&TagField::Lyrics)
+            {
+                // Settling discards an unpublished edit but still acknowledges
+                // an exchange that succeeded before its checkpoint was saved.
+                stopped = Some(Rejected::new(CleanupReason::Protected, &path));
+            }
+            Some(lease)
+        } else {
+            None
+        };
         let mut preflight = !checkpointed;
         let ignores = super::cleanup_ignore(job, self.root.clone());
 

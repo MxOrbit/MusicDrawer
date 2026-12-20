@@ -234,6 +234,33 @@ pub(super) struct Report {
 }
 
 impl Report {
+    pub(super) async fn respect_locks(
+        &mut self,
+        app: &Application,
+        job: &Job,
+        original: &str,
+    ) -> Result<()> {
+        let Some(plan) = &mut self.content else {
+            return Ok(());
+        };
+        // register_file_read binds the original job key even if the winner
+        // has since moved and its old path has been reused.
+        let input = app
+            .store
+            .job_inventory_input(&job.id, original)
+            .await?
+            .context("archive winner has no inventory ID")?;
+        let locked = app
+            .store
+            .locked_fields(app.inventory_root_key()?, &input.file.id)
+            .await?;
+        plan.respect_locks(&locked);
+        if let Some(selection) = &mut self.selection {
+            selection.contributions.clone_from(plan.contributions());
+        }
+        Ok(())
+    }
+
     pub(super) fn annotate(self, item: &mut JobItem) {
         if let Some(mut selection) = self.selection {
             if matches!(item.status, ItemStatus::Skipped | ItemStatus::Failed) {

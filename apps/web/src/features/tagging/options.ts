@@ -1,5 +1,5 @@
 import type { Catalog } from '../../api/refinement';
-import type { MatchMode } from '../../api/types';
+import type { MatchMode, TagField as ApiTagField } from '../../api/types';
 import { DEFAULT_CATALOG } from './catalogs';
 
 export const MATCH_MODES: readonly MatchMode[] = ['strict', 'relaxed'];
@@ -25,7 +25,7 @@ export function defaultTaggingOptions(available: readonly Catalog[] = []): Taggi
 }
 
 export function normalizeTagging(
-  options: Partial<TaggingOptions> | null | undefined,
+  options: Partial<Omit<TaggingOptions, 'fields'>> & { fields?: ApiTagField[] } | null | undefined,
   available?: readonly Catalog[],
 ): TaggingOptions {
   const defaults = defaultTaggingOptions(available);
@@ -34,7 +34,7 @@ export function normalizeTagging(
     overwrite: options?.overwrite ?? defaults.overwrite,
     prefer_cache: options?.prefer_cache ?? defaults.prefer_cache,
     catalogs: options?.catalogs ?? defaults.catalogs,
-    fields: options?.fields ?? defaults.fields,
+    fields: options?.fields?.filter((field): field is TagField => TAG_FIELDS.some((supported) => supported === field)) ?? defaults.fields,
   };
 }
 

@@ -43,6 +43,8 @@ struct Candidate {
 struct SavedEdit {
     patch: Option<TagPatch>,
     expected: String,
+    #[serde(default)]
+    direct_edit: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_link: Option<MatchedSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -113,6 +115,12 @@ struct Confirmation {
     targets: Vec<Target>,
 }
 
+fn touches_locked(patch: &TagPatch, locked: &[TagField]) -> bool {
+    EditField::ALL
+        .into_iter()
+        .any(|field| patch.touches(field) && locked.contains(&field.into()))
+}
+
 fn valid_ids(ids: &[String]) -> bool {
     let unique: HashSet<_> = ids.iter().collect();
     !ids.is_empty() && unique.len() == ids.len() && ids.iter().all(|id| valid_id(id))
@@ -123,7 +131,10 @@ impl Application {
         match request {
             RefinementRequest::BulkPatch { file_ids, patch } => {
                 ensure!(
-                    valid_ids(&file_ids) && patch.valid(),
+                    valid_ids(&file_ids)
+                        && patch.cover.is_none()
+                        && patch.lyric_edits.is_empty()
+                        && patch.valid(),
                     RefinementError::Invalid
                 );
                 Ok(PreviewPlan {
@@ -149,6 +160,19 @@ impl Application {
                     valid_id(&file_id) && valid_revision(&revision) && patch.valid(),
                     RefinementError::Invalid
                 );
+                if let Some(artwork) = patch.cover_artwork()? {
+                    let permit = self.refinement_reads.clone().acquire_owned().await?;
+                    let valid = spawn_blocking(move || {
+                        let _permit = permit;
+                        crate::infrastructure::filesystem::image_quality::pixels(
+                            &artwork.data,
+                            &artwork.mime,
+                        )
+                        .is_ok_and(|pixels| pixels.is_some())
+                    })
+                    .await?;
+                    ensure!(valid, RefinementError::Invalid);
+                }
                 Ok(PreviewPlan {
                     candidates: vec![Candidate {
                         id: file_id,
@@ -258,6 +282,8 @@ impl Application {
             matched_count: 0,
             unavailable_file_ids: Vec::new(),
             field_counts: Vec::new(),
+            cover_changed: false,
+            cover_replaced: false,
         };
         let observed = stream::iter(candidates)
             .map(|candidate| {
@@ -287,6 +313,8 @@ impl Application {
                 preview.matched_count += 1;
             }
             if let Some((input, expected)) = observation {
+                preview.cover_changed |= expected.cover_changed;
+                preview.cover_replaced |= expected.cover_replaced;
                 let patch = candidate
                     .patch
                     .as_ref()
@@ -306,6 +334,7 @@ impl Application {
                     edit: SavedEdit {
                         patch: candidate.patch,
                         expected: expected.signature,
+                        direct_edit: single_edit,
                         source_link: candidate.source_link,
                         release_catalog: None,
                     },
@@ -351,7 +380,7 @@ impl Application {
     async fn inspect_refinement_candidate(
         &self,
         key: &str,
-        candidate: Candidate,
+        mut candidate: Candidate,
         revision: &Option<String>,
         common_patch: &Option<Arc<TagPatch>>,
     ) -> (
@@ -364,6 +393,22 @@ impl Application {
                 .inventory_input(key, &candidate.id)
                 .await?
                 .ok_or(RefinementError::FileUnavailable)?;
+            if revision.is_none() {
+                let locked = self.store.locked_fields(key, &candidate.id).await?;
+                if let Some(original) = candidate.patch.as_ref().or(common_patch.as_deref())
+                    && touches_locked(original, &locked)
+                {
+                    let mut filtered = original.clone();
+                    filtered.set = original.set.select(|field| !locked.contains(&field.into()));
+                    filtered
+                        .clear
+                        .retain(|field| !locked.contains(&(*field).into()));
+                    if !filtered.valid() {
+                        return Ok(None);
+                    }
+                    candidate.patch = Some(filtered);
+                }
+            }
             let patch = candidate.patch.clone();
             let common_patch = common_patch.clone();
             let revision = revision.clone();
@@ -543,6 +588,24 @@ impl Application {
                 .with_context(|| format!("decode shared tag edit for {path:?}"))?
                 .with_context(|| format!("no shared tag edit for {path:?}"))?,
         };
+        // A newly locked field invalidates the reviewed patch and its native signature.
+        if !edit.direct_edit
+            && touches_locked(
+                &patch,
+                &self.store.locked_fields(&root_key, &file_id).await?,
+            )
+        {
+            return self
+                .fail_refinement_item(
+                    job,
+                    &path,
+                    &input.path,
+                    ("refinement_changed", FileErrorStage::Verify),
+                    anyhow::anyhow!("a reviewed field was locked after preview"),
+                    source,
+                )
+                .await;
+        }
         let root = self.root.clone();
         let inventory = input.file.clone();
         let current_path = input.path.clone();

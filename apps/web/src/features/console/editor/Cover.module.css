@@ -1,3 +1,47 @@
+.editor {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mantine-spacing-md);
+  align-items: flex-start;
+}
+
+.editor[data-changed]::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: -11px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--md-accent);
+  pointer-events: none;
+}
+
+.side {
+  display: flex;
+  flex: 1 1 12rem;
+  flex-direction: column;
+  gap: var(--mantine-spacing-xs);
+  min-width: 0;
+}
+
+.heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mantine-spacing-xs);
+}
+
+.state {
+  color: var(--md-accent);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mantine-spacing-xs);
+}
+
 .cover,
 .empty {
   width: 6.5rem;

@@ -1,12 +1,11 @@
-import { ActionIcon, Badge, Button, Loader, Text, TextInput, Textarea } from '@mantine/core';
+import { ActionIcon, Alert, Badge, Button, Loader, Text, TextInput } from '@mantine/core';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { IconArrowBackUp, IconEraser } from '@tabler/icons-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../../api/errors';
 import { isJobActive } from '../../../api/types';
-import { useFormatters } from '../../../i18n/format';
-import { Cover } from './Cover';
+import { CoverEditor, LockToggle, type LockToggleProps } from './Cover';
 import { forgetDraft, recallDraft, rememberDraft } from './draftCache';
 import { EditorFooter } from './EditorFooter';
 import { ErrorNote } from './ErrorNote';
@@ -14,46 +13,55 @@ import { editorErrorCode } from './errors';
 import { fieldKind, FILE_FIELDS, storedValue } from './fields';
 import {
   applyPatch,
-  changedFields,
+  changeCount,
   clearValue,
   draftErrors,
   draftPatch,
-  hasHiddenLyrics,
   isDirty,
+  removeCover,
+  setCover,
   shownText,
   typeValue,
+  undoCover,
   undoValue,
+  withLyricEdits,
   type FileDraft,
 } from './fileDraft';
+import { LyricVersions } from './LyricVersions';
+import { OnlineMatch } from './OnlineMatch';
 import { editorKeys, useEditorApi, useEditorFile, useEditorJob } from './queries';
-import type { EditableTags, EditField, EditorCallbacks, EditorFile, Job, TagPatch } from './types';
+import type { EditableTags, EditField, EditorCallbacks, EditorFile, Job, TagField, TagPatch } from './types';
 import layout from './Layout.module.css';
 import classes from './FileTagsEditor.module.css';
 
+/** Lyrics have their own versions panel. Every other field is a text input. */
+const TEXT_FIELDS = FILE_FIELDS.filter((field) => field !== 'lyrics');
+
 type Phase =
   | { kind: 'idle' }
-  | { kind: 'queued'; job: Job; shown: EditorFile }
+  /** Keep the submitted draft until the job finishes so a failed write can be retried. */
+  | { kind: 'queued'; job: Job; shown: EditorFile; submitted: FileDraft }
   | { kind: 'done'; job: Job }
   | { kind: 'failed'; job: Job };
 
 interface FileTagsEditorProps extends EditorCallbacks {
   fileId: string;
-  /** Shows the embedded cover above the fields. The shell's file view may show its own. */
-  showCover?: boolean;
 }
 
 /**
- * Edits the tags of one file. Saving previews the change against the file revision that was opened,
- * then queues one edit job. The fields keep the saved values while the job writes them.
+ * Edits the tags, cover and lyrics of one file. Saving previews the change against the file revision that
+ * was opened, then queues one edit job. The fields keep the saved values while the job writes them. Locks
+ * are saved at once and apart from the draft. They keep online imports and automatic tasks off a field.
  */
-export function FileTagsEditor({ fileId, showCover = false, onJobCreated, onViewJob, onDirtyChange, footerHost }: FileTagsEditorProps) {
+export function FileTagsEditor({ fileId, onJobCreated, onViewJob, onDirtyChange, footerHost }: FileTagsEditorProps) {
   const { t } = useTranslation();
-  const format = useFormatters();
   const api = useEditorApi();
   const queryClient = useQueryClient();
   const query = useEditorFile(fileId);
   const [draft, setDraft] = useState<FileDraft>({});
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
+  const [readingCover, setReadingCover] = useState(false);
+  const [online, setOnline] = useState(false);
   const [unchanged, setUnchanged] = useState(false);
   const [outdatedDraft, setOutdatedDraft] = useState(false);
   const restoredFor = useRef<string | null>(null);
@@ -98,8 +106,14 @@ export function FileTagsEditor({ fileId, showCover = false, onJobCreated, onView
     }
     finishedJob.current = job.id;
     const saved = job.result === 'succeeded' && job.failed === 0 && job.skipped === 0;
-    void refetchFile().then(() => setPhase({ kind: saved ? 'done' : 'failed', job }));
-  }, [jobQuery.data, phase.kind, refetchFile]);
+    void refetchFile().then(({ data }) => {
+      if (!saved && data?.revision === phase.shown.revision && !recallDraft(fileId)) {
+        rememberDraft(fileId, data.revision, phase.submitted);
+        setDraft(phase.submitted);
+      }
+      setPhase({ kind: saved ? 'done' : 'failed', job });
+    });
+  }, [fileId, jobQuery.data, phase, refetchFile]);
 
   const dirty = isDirty(draft) && phase.kind !== 'queued';
   useEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange]);
@@ -107,7 +121,8 @@ export function FileTagsEditor({ fileId, showCover = false, onJobCreated, onView
   const save = useMutation({
     mutationFn: async ({ patch }: { patch: TagPatch; draft: FileDraft }) => {
       const file = query.data as EditorFile;
-      const preview = await api.previewRefinement({ kind: 'single_file', file_id: file.file_id, revision: file.revision, patch });
+      const revision = recallDraft(fileId)?.revision ?? file.revision;
+      const preview = await api.previewRefinement({ kind: 'single_file', file_id: file.file_id, revision, patch });
       if (preview.confirmation_id === null || preview.confirmation_id === undefined) {
         return null;
       }
@@ -121,8 +136,22 @@ export function FileTagsEditor({ fileId, showCover = false, onJobCreated, onView
       const file = query.data as EditorFile;
       if (recallDraft(fileId)?.draft === submittedDraft) forgetDraft(fileId);
       setDraft({});
-      setPhase({ kind: 'queued', job, shown: { ...file, tags: applyPatch(file.tags, patch) } });
+      const hasCover = patch.cover === undefined || patch.cover === null ? file.has_cover : patch.cover !== '';
+      setPhase({
+        kind: 'queued',
+        job,
+        shown: { ...file, tags: applyPatch(file.tags, patch), has_cover: hasCover },
+        submitted: submittedDraft,
+      });
       onJobCreated(job);
+    },
+  });
+
+  const lockSave = useMutation({
+    mutationFn: ({ file, next }: { file: EditorFile; next: TagField[] }) =>
+      api.updateTagLocks({ file_id: file.file_id, revision: file.revision, expected: file.locked_fields ?? [], locked_fields: next }),
+    onSuccess: (lockedFields) => {
+      queryClient.setQueryData<EditorFile>(editorKeys.file(fileId), (current) => current && { ...current, locked_fields: lockedFields });
     },
   });
 
@@ -145,10 +174,25 @@ export function FileTagsEditor({ fileId, showCover = false, onJobCreated, onView
     );
   }
 
-  const file = phase.kind === 'queued' ? phase.shown : query.data;
-  const locked = phase.kind === 'queued' || save.isPending;
-  const changed = changedFields(draft);
+  const file = phase.kind === 'queued' ? { ...phase.shown, locked_fields: query.data.locked_fields } : query.data;
+  const locked = readingCover || phase.kind === 'queued' || save.isPending || lockSave.isPending || query.isFetching;
+  const changes = changeCount(draft);
   const conflict = editorErrorCode(save.error) === 'refinement_changed';
+  const lockedFields = file.locked_fields ?? [];
+  const lyricsLocked = lockedFields.includes('lyrics');
+
+  function lockFor(field: TagField) {
+    const isLocked = lockedFields.includes(field);
+    return {
+      locked: isLocked,
+      pending: lockSave.isPending && lockSave.variables?.next.includes(field) !== isLocked,
+      disabled: locked || lockSave.isPending,
+      onToggle: () => {
+        const next = isLocked ? lockedFields.filter((entry) => entry !== field) : [...lockedFields, field];
+        lockSave.mutate({ file: query.data as EditorFile, next });
+      },
+    };
+  }
 
   function changeDraft(next: FileDraft) {
     const revision = recallDraft(fileId)?.revision ?? query.data?.revision;
@@ -168,9 +212,20 @@ export function FileTagsEditor({ fileId, showCover = false, onJobCreated, onView
     void queryClient.invalidateQueries({ queryKey: editorKeys.file(fileId) });
   }
 
+  function reloadLocks() {
+    lockSave.reset();
+    void query.refetch().then(({ data }) => {
+      if (data && data.revision !== file.revision) {
+        discard();
+        setOutdatedDraft(true);
+      }
+    });
+  }
+
   function edit(next: FileDraft) {
     changeDraft(next);
     setUnchanged(false);
+    if (save.isError && !conflict) save.reset();
     if (phase.kind === 'done' || phase.kind === 'failed') setPhase({ kind: 'idle' });
   }
 
@@ -188,14 +243,30 @@ export function FileTagsEditor({ fileId, showCover = false, onJobCreated, onView
               retryLabel={t('fileEdit.reload')}
             />
           ) : null}
-          {showCover ? (
-            <div className={classes.top}>
-              <Cover file={file} />
-              <p className={classes.coverNote}>{t('fileEdit.coverReadOnly')}</p>
-            </div>
+          {lockSave.isError ? (
+            <Alert color="red" variant="light" role="alert" p="xs">
+              <div>{editorErrorCode(lockSave.error) === 'refinement_changed' ? t('fileEdit.locksChanged') : t('fileEdit.locksFailed')}</div>
+              <Button mt={6} size="compact-xs" variant="default" onClick={reloadLocks}>
+                {t('fileEdit.reload')}
+              </Button>
+            </Alert>
           ) : null}
+          <CoverEditor
+            file={file}
+            cover={phase.kind === 'queued' ? phase.submitted.cover : draft.cover}
+            disabled={locked}
+            lock={lockFor('artwork')}
+            onReading={setReadingCover}
+            onReplace={(base64) => edit(setCover(draft, base64))}
+            onRemove={() => edit(removeCover(file, draft))}
+            onRestore={() => edit(undoCover(draft))}
+          />
+          <Button variant="light" size="sm" aria-expanded={online} onClick={() => setOnline(!online)}>
+            {t('fileEdit.online')}
+          </Button>
+          {online && <OnlineMatch file={file} draft={draft} onChange={edit} disabled={locked} />}
           <ul className={classes.fields} aria-label={t('fileEdit.tagList')}>
-            {FILE_FIELDS.map((field) => (
+            {TEXT_FIELDS.map((field) => (
               <FieldRow
                 key={field}
                 file={file}
@@ -203,17 +274,29 @@ export function FileTagsEditor({ fileId, showCover = false, onJobCreated, onView
                 field={field}
                 disabled={locked}
                 error={errors[field]}
-                lyricsSize={hasHiddenLyrics(file) ? format.bytes(file.lyrics_bytes ?? 0) : null}
+                lock={lockFor(field)}
                 onChange={edit}
               />
             ))}
           </ul>
+          <div className={classes.lyrics}>
+            <div className={classes.lyricsLock}>
+              <Text size="xs" c="dimmed">{lyricsLocked ? t('fileEdit.lyricsLocked') : t('fileEdit.lyricsUnlocked')}</Text>
+              <LockToggle label={t('editorCommon.fields.lyrics')} {...lockFor('lyrics')} />
+            </div>
+            <LyricVersions
+              file={file}
+              edits={(phase.kind === 'queued' ? phase.submitted : draft).lyric_edits ?? []}
+              onChange={(edits) => edit(withLyricEdits(draft, edits))}
+              disabled={locked}
+            />
+          </div>
         </div>
       </div>
 
       <EditorFooter host={footerHost}>
         <div className={layout.footerNote} role="status">
-          <FooterStatus phase={phase} saving={save.isPending} unchanged={unchanged} changes={changed.length} onViewJob={onViewJob} />
+          <FooterStatus phase={phase} saving={save.isPending} unchanged={unchanged} changes={changes} onViewJob={onViewJob} />
           {save.isError ? (
             <ErrorNote error={save.error} onRetry={conflict ? reload : undefined} retryLabel={t('fileEdit.reload')} />
           ) : null}
@@ -285,51 +368,42 @@ interface FieldRowProps {
   field: EditField;
   disabled: boolean;
   error: 'required' | 'number' | 'id' | undefined;
-  lyricsSize: string | null;
+  lock: Omit<LockToggleProps, 'label'>;
   onChange: (draft: FileDraft) => void;
 }
 
-function FieldRow({ file, draft, field, disabled, error, lyricsSize, onChange }: FieldRowProps) {
+function FieldRow({ file, draft, field, disabled, error, lock, onChange }: FieldRowProps) {
   const { t } = useTranslation();
   const label = t(`editorCommon.fields.${field}`);
   const edit = draft[field];
-  const kind = fieldKind(field);
   const stored = storedValue(file.tags as EditableTags, field);
-  const text = shownText(file, draft, field);
-  const placeholder = field === 'lyrics' && lyricsSize !== null && edit === undefined ? t('fileEdit.lyricsKept', { size: lyricsSize }) : t('fileEdit.empty');
   const state =
     edit === undefined ? null : (
       <>
         {edit.kind === 'clear' ? t('fileEdit.willBeRemoved') : t('fileEdit.edited')}
-        {stored !== null && field !== 'lyrics' ? ` · ${t('fileEdit.was', { value: String(stored) })}` : null}
+        {stored !== null ? ` · ${t('fileEdit.was', { value: String(stored) })}` : null}
       </>
     );
-  const common = {
-    label,
-    value: text,
-    placeholder,
-    disabled,
-    error: error === undefined ? undefined : t(`editorCommon.fieldError.${error}`),
-    description: state,
-    classNames: { description: classes.changeNote },
-  };
   return (
     <li className={classes.field} data-changed={edit === undefined ? undefined : true}>
-      {kind === 'multiline' ? (
-        <Textarea {...common} autosize minRows={3} maxRows={10} onChange={(event) => onChange(typeValue(file, draft, field, event.currentTarget.value))} />
-      ) : (
-        <TextInput
-          {...common}
-          inputMode={kind === 'number' ? 'numeric' : undefined}
-          onChange={(event) => onChange(typeValue(file, draft, field, event.currentTarget.value))}
-        />
-      )}
+      <TextInput
+        label={label}
+        value={shownText(file, draft, field)}
+        placeholder={t('fileEdit.empty')}
+        disabled={disabled}
+        error={error === undefined ? undefined : t(`editorCommon.fieldError.${error}`)}
+        description={state}
+        classNames={{ description: classes.changeNote }}
+        inputMode={fieldKind(field) === 'number' ? 'numeric' : undefined}
+        onChange={(event) => onChange(typeValue(file, draft, field, event.currentTarget.value))}
+      />
       <div className={classes.actions}>
         {edit?.kind === 'clear' ? (
           <Badge variant="light" color="red" size="sm">
             {t('fileEdit.removed')}
           </Badge>
         ) : null}
+        <LockToggle label={label} {...lock} />
         <ActionIcon
           variant="subtle"
           color="gray"

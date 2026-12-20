@@ -5,6 +5,8 @@ use lofty::id3::v2::{ExtendedTextFrame, TextInformationFrame, UniqueFileIdentifi
 use lofty::mp4::{Atom, AtomData, AtomIdent, Mp4File};
 use lofty::ogg::VorbisComments;
 
+mod artwork;
+
 fn edit(root: &Path, path: &str, patch: TagPatch) -> Result<JobItem> {
     let snapshot = inspect_edit(root, path)?;
     let Plan::Write(intent) = plan_edit(root, path, &snapshot.revision, &patch)? else {
@@ -19,6 +21,79 @@ fn edit(root: &Path, path: &str, patch: TagPatch) -> Result<JobItem> {
 fn file_identity(path: &Path) -> Result<String> {
     let file = File::open(path)?;
     physical_identity(&file, &FileIdentity::from_file(&file)?)
+}
+
+#[test]
+fn music_credits_roundtrip() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    for path in ["audio.mp3", "audio.flac"] {
+        disk::write(root.join(path), fixture(path).0)?;
+        check_credits(&root, path)?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires existing ffmpeg with an AAC encoder"]
+fn mp4_music_credits_roundtrip() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    write_m4a(&root.join("credits.m4a"))?;
+    check_credits(&root, "credits.m4a")
+}
+
+fn check_credits(root: &Path, path: &str) -> Result<()> {
+    let set = EditableTags {
+        genre: Some("Jazz".into()),
+        composer: Some("Composer".into()),
+        conductor: Some("Conductor".into()),
+        lyricist: Some("Lyricist".into()),
+        isrc: Some("USABC2600001".into()),
+        publisher: Some("Publisher".into()),
+        copyright: Some("© 2026".into()),
+        ..Default::default()
+    };
+    let fields = EditField::ALL
+        .into_iter()
+        .filter(|field| field.supplied_by(&set))
+        .collect::<Vec<_>>();
+    let patch = TagPatch {
+        set: set.clone(),
+        ..Default::default()
+    };
+    let identity = file_identity(&root.join(path))?;
+    let review = inspect_edit_precondition(root, path, &identity, None, Some(&patch))?
+        .context("credit preview")?;
+    let Plan::Write(intent) =
+        plan_inventory_edit(root, path, &identity, &review.signature, &patch)?
+    else {
+        anyhow::bail!("expected credit write");
+    };
+    let ready = checkpoint(root, &checkpoint(root, &intent)?)?;
+    let result = done(root, &ready)?;
+    assert_eq!(result.updated_fields.len(), fields.len(), "{result:?}");
+    assert_eq!(
+        inspect_edit(root, path)?
+            .tags
+            .select(|field| fields.contains(&field)),
+        set
+    );
+    edit(
+        root,
+        path,
+        TagPatch {
+            clear: fields.clone(),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(
+        inspect_edit(root, path)?
+            .tags
+            .select(|field| fields.contains(&field)),
+        EditableTags::default()
+    );
+    Ok(())
 }
 
 #[test]
@@ -117,6 +192,7 @@ fn wav_edit_preserves_omitted_native_frames_and_sidecar_then_clears_lyrics_and_i
             ..Default::default()
         },
         clear: vec![EditField::Track],
+        ..Default::default()
     };
     assert_eq!(edit(&root, path, patch)?.status, ItemStatus::Updated);
     let native = read_id3(&File::open(&disk_path)?, FileType::Wav)?;
@@ -206,6 +282,7 @@ fn flac_clears_aliases_and_preserves_repeated_comments_and_frames() -> Result<()
             ..Default::default()
         },
         clear: vec![EditField::Date],
+        ..Default::default()
     };
     assert_eq!(
         edit(&root, path, patch.clone())?.status,
@@ -357,13 +434,7 @@ fn id3_track_edit_preserves_a_changed_total_and_unselected_title() -> Result<()>
     Ok(())
 }
 
-#[test]
-#[ignore = "requires existing ffmpeg with an AAC encoder"]
-fn mp4_keeps_repeated_data_and_totals_when_editing_another_field() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let root = dir.path().canonicalize()?;
-    let path = "audio.m4a";
-    let disk_path = root.join(path);
+pub(super) fn write_m4a(disk_path: &Path) -> Result<()> {
     let output = std::process::Command::new("ffmpeg")
         .args([
             "-nostdin",
@@ -376,13 +447,24 @@ fn mp4_keeps_repeated_data_and_totals_when_editing_another_field() -> Result<()>
             "-c:a",
             "aac",
         ])
-        .arg(&disk_path)
+        .arg(disk_path)
         .output()?;
     ensure!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires existing ffmpeg with an AAC encoder"]
+fn mp4_keeps_repeated_data_and_totals_when_editing_another_field() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let path = "audio.m4a";
+    let disk_path = root.join(path);
+    write_m4a(&disk_path)?;
     let mut file = File::open(&disk_path)?;
     let mut tag = Mp4File::read_from(&mut file, ParseOptions::new())?
         .remove_ilst()
@@ -428,6 +510,7 @@ fn mp4_keeps_repeated_data_and_totals_when_editing_another_field() -> Result<()>
             ..Default::default()
         },
         clear: vec![EditField::Track],
+        ..Default::default()
     };
     let identity = file_identity(&disk_path)?;
     let reviewed = inspect_edit_precondition(&root, path, &identity, None, Some(&patch))?
@@ -596,7 +679,13 @@ fn cover_filters_format_and_size_and_prefers_front() -> Result<()> {
     tag.save_to_path(&disk_path, WriteOptions::default())?;
     let jpeg_snapshot = inspect_edit(&root, path)?;
     assert!(jpeg_snapshot.has_cover);
-    let cover = read_cover(&root, path, &jpeg_snapshot.revision)?.context("missing JPEG cover")?;
+    assert!(jpeg_snapshot.has_front_cover && jpeg_snapshot.front_cover_unavailable);
+    assert!(read_cover(&root, path, &jpeg_snapshot.revision)?.is_none());
+    tag.remove_picture_type(PictureType::CoverFront);
+    tag.save_to_path(&disk_path, WriteOptions::default())?;
+    let fallback = inspect_edit(&root, path)?;
+    assert!(!fallback.has_front_cover && fallback.has_cover);
+    let cover = read_cover(&root, path, &fallback.revision)?.context("missing JPEG cover")?;
     assert_eq!(cover.mime, "image/jpeg");
     assert_eq!(cover.data, jpeg);
 

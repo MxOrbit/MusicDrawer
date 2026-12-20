@@ -153,6 +153,106 @@ async fn event_scope_archive_writes_external_output_without_enrolling_its_neighb
 }
 
 #[tokio::test]
+async fn lyrics_lock_moves_originals_and_keeps_skipped_merge_donors() -> Result<()> {
+    use crate::domain::tagging::TagField;
+    use lofty::{
+        config::WriteOptions,
+        id3::v2::Id3v2Tag,
+        prelude::{Accessor, TagExt},
+    };
+
+    for locked in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let key = root_key(&root)?;
+        let app = application(root.clone(), Store::connect("sqlite::memory:").await?)?;
+        fs::create_dir(root.join("Inbox"))?;
+        fs::create_dir(root.join("Library"))?;
+        let winner = "Inbox/raw.wav";
+        let donor = "Inbox/donor.wav";
+        write_wav(&root.join(winner), 1)?;
+        let mut tags = Id3v2Tag::new();
+        tags.set_title("Song".into());
+        tags.set_artist("Artist".into());
+        tags.save_to_path(root.join(winner), WriteOptions::default())?;
+        fs::copy(root.join(winner), root.join(donor))?;
+        fs::File::open(root.join(donor))?
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000))?;
+        let original = "手工校对";
+        let timed = "[00:00.00]在线版本";
+        let translation = "[00:00.00]Translation";
+        fs::write(root.join("Inbox/raw.zh.lrc"), original)?;
+        let lyric_id = filesystem::identity(&root, "Inbox/raw.zh.lrc")?;
+        fs::write(root.join("Inbox/donor.zh.lrc"), timed)?;
+        fs::write(root.join("Inbox/donor.en.lrc"), translation)?;
+
+        let scan = queued(JobKind::Scan, "Inbox".into())?;
+        app.store.create_scoped(&scan, &key).await?;
+        app.run_library_scan(&scan, None).await?;
+        let file = app.store.inventory_path(&key, winner).await?.unwrap();
+        if locked {
+            let input = app.store.inventory_input(&key, &file.id).await?.unwrap();
+            assert!(
+                app.store
+                    .update_tag_locks(&key, &input, &[], &[TagField::Lyrics])
+                    .await?
+            );
+        }
+        let mut job = queued(JobKind::ArchiveMusic, "Inbox".into())?;
+        job.archive_music = Some(serde_json::from_str(
+            r#"{"mode":"full","tracks":{"destination":"Library","directory_template":"",
+            "filename_template":"{title}","output":"move",
+            "unit_selection":{"strategy":"merge","disposition":"delete"}}}"#,
+        )?);
+        job.status = JobStatus::Running;
+        app.store.create_scoped(&job, &key).await?;
+        app.run_music_archive(&job).await?;
+
+        let rows = app.store.job_records(&key, &job.id, &[file.id]).await?;
+        let row = rows.first().context("missing winner")?;
+        assert_eq!(row.result.actual_path, "Library/Song.wav", "{rows:?}");
+        let selection = app
+            .store
+            .job_file_details(&key, &job.id, &row.id)
+            .await?
+            .and_then(|details| details.archive_selection)
+            .context("missing merge report")?;
+        assert!(!root.join("Inbox/raw.zh.lrc").exists());
+        assert_eq!(root.join(donor).exists(), locked);
+        let output = fs::read_to_string(root.join("Library/Song.zh.lrc"))?;
+        if locked {
+            assert_eq!(output, original);
+            assert_eq!(
+                filesystem::identity(&root, "Library/Song.zh.lrc")?,
+                lyric_id
+            );
+            assert!(!root.join("Library/Song.en.lrc").exists());
+            assert_eq!(fs::read_to_string(root.join("Inbox/donor.zh.lrc"))?, timed);
+            assert_eq!(
+                fs::read_to_string(root.join("Inbox/donor.en.lrc"))?,
+                translation
+            );
+            assert!(selection.contributions.is_empty());
+        } else {
+            assert_eq!(output, timed);
+            assert_eq!(
+                fs::read_to_string(root.join("Library/Song.en.lrc"))?,
+                translation
+            );
+            assert_eq!(
+                selection.contributions["sidecar/.zh.lrc"],
+                "Inbox/donor.zh.lrc"
+            );
+            assert_eq!(
+                selection.contributions["sidecar/.en.lrc"],
+                "Inbox/donor.en.lrc"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn event_scope_bound_input_cannot_follow_a_move_out_of_its_folder() -> Result<()> {
     use crate::domain::inventory::{InventoryObservation, ObservationChange};
     let temp = tempfile::tempdir()?;
@@ -287,6 +387,7 @@ impl Archive {
             &item,
             &receipt,
             assembled.then_some(&identity),
+            None,
         )
         .await?;
         self.app.store.put_item(&self.job.id, &item).await
