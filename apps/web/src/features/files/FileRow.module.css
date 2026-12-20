@@ -66,6 +66,10 @@
 }
 
 .check {
+  justify-self: center;
+}
+
+.row:not([data-header]) .check {
   padding-top: 2px;
 }
 
