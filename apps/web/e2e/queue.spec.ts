@@ -102,7 +102,10 @@ test('keeps stages mounted as partial waits become a full wait', async ({ page }
   await expect(known).toHaveAttribute('aria-valuenow', '1246');
   await expect(known).toHaveAttribute('aria-valuemax', '3280');
   await expect(known.locator('..')).toHaveAttribute('data-state', 'waiting');
-  await expect(known.locator('> *')).toHaveCount(0);
+  const fill = known.locator('> *');
+  await expect(fill).toBeVisible();
+  const fillRatio = await fill.evaluate((el) => el.getBoundingClientRect().width / el.parentElement!.getBoundingClientRect().width);
+  expect(fillRatio).toBeCloseTo(execution.completed / execution.total, 3);
   await expect(known.locator('..')).toContainText(text('runProgress.elapsed', { time: '01:00' }));
   await expect(known.locator('..')).toContainText(text('runProgress.rate', { rate: 20.77 }));
   await expect(unknown.locator('..')).toHaveAttribute('data-state', 'active');
