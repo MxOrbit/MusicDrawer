@@ -42,6 +42,32 @@
   overflow-wrap: anywhere;
 }
 
+.activeRun {
+  container-type: inline-size;
+}
+
+.noticeSlot {
+  font-size: var(--mantine-font-size-sm);
+  line-height: var(--mantine-line-height-sm);
+  min-height: 1lh;
+}
+
+@container (max-width: 34rem) {
+  .noticeSlot {
+    min-height: 2lh;
+  }
+}
+
+/* Skip brief retries without delaying updates to an already visible notice. */
+.noticeSlot [data-retry] {
+  animation: revealRetry 500ms step-end;
+}
+
+@keyframes revealRetry {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
 .runBadge {
   max-width: 100%;
   height: auto;

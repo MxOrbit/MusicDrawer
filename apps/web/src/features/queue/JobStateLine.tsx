@@ -1,7 +1,8 @@
 import { Stack, Text } from '@mantine/core';
 import { useTranslation } from 'react-i18next';
-import { isJobActive, isJobInterrupted, type Job, type QueueNode } from '../../api/types';
+import { isJobActive, isJobInProgress, isJobInterrupted, type Job, type QueueNode } from '../../api/types';
 import { RunWaitNotice } from '../jobs/JobRunStatus';
+import classes from '../jobs/JobRunStatus.module.css';
 import { progressLabel, reasonLabel } from '../jobs/labels';
 import { RunProgress } from '../jobs/RunProgress';
 
@@ -22,12 +23,16 @@ export function JobStateLine({ job, node, compact = false }: JobStateLineProps) 
     && job.kind !== 'cleanup_scan' && job.kind !== 'library_delete' && job.kind !== 'workflow') {
     note = progressLabel(t, job, compact);
   }
-  if (stages.length === 0 && retry == null && wait == null && note === undefined) return null;
+  const reserveNotice = !compact && isJobInProgress(run);
+  if (!reserveNotice && stages.length === 0 && retry == null && wait == null && note === undefined) return null;
+  const notices = <>
+    <RunWaitNotice run={run} compact={compact} />
+    {note === undefined ? null : <Text size={compact ? 'xs' : 'sm'} c="dimmed">{note}</Text>}
+  </>;
   return (
-    <Stack gap={compact ? 4 : 'xs'}>
+    <Stack gap={compact ? 4 : 'xs'} className={reserveNotice ? classes.activeRun : undefined}>
       <RunProgress stages={stages} compact={compact} />
-      <RunWaitNotice run={run} compact={compact} />
-      {note === undefined ? null : <Text size={compact ? 'xs' : 'sm'} c="dimmed">{note}</Text>}
+      {reserveNotice ? <Stack gap="xs" className={classes.noticeSlot}>{notices}</Stack> : notices}
     </Stack>
   );
 }

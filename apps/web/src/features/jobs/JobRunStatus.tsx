@@ -53,7 +53,7 @@ export function RunWaitNotice({ run, compact = false }: { run: Pick<JobRun, 'ret
   const size = compact ? 'xs' : 'sm';
   return <>
     {retry == null ? null : (
-      <Text size={size} c="dimmed" className={classes.waitNotice}>{retryNoticeText(t, format, retry)}</Text>
+      <Text size={size} c="dimmed" className={classes.waitNotice} data-retry>{retryNoticeText(t, format, retry)}</Text>
     )}
     {wait == null ? null : (
       <Text size={size} c="dimmed" className={classes.waitNotice}>{resourceWaitText(t, format, wait)}</Text>
