@@ -36,7 +36,6 @@ const server = spawn(serverBinary || 'cargo', serverArgs, {
     ACOUSTID_API_KEY: '',
     ACOUSTID_USER_KEY: '',
     DATABASE_URL: `sqlite://${join(workDirectory, 'musicdrawer.db')}?mode=rwc`,
-    CLEANUP_GRACE_HOURS: '0',
     BIND_ADDR: process.env.E2E_BIND_ADDR ?? '127.0.0.1:3100',
     STATIC_DIR: join(repositoryRoot, 'apps/web/dist'),
   },

@@ -36,12 +36,11 @@ impl Fixture {
         fs::create_dir_all(root.join("Inbox/Nested"))?;
         let store = Store::connect("sqlite::memory:").await?;
         let router = router(
-            Application::start_with_timeouts(
+            Application::start_with_file_busy_timeout(
                 root.clone(),
                 store.clone(),
                 Providers::new()?,
                 Duration::from_secs(2),
-                0,
             ),
             root.join("web"),
         );
@@ -308,7 +307,7 @@ async fn plan_cleanup_preserves_ignored_files_and_groups_with_incomplete_coverag
             &["#recycle/**", "**/Scans/**", "private.lrc", "*.wav"],
             json!({"kind": "inline", "config": {
                 "kind": "cleanup_scan",
-                "cleanup_scan": {"categories": categories, "auto_clean": categories}
+                "cleanup_scan": {"categories": categories, "grace_hours": 0, "auto_clean": categories}
             }}),
         )
         .await?;

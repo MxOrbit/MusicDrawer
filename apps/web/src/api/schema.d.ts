@@ -1316,6 +1316,11 @@ export interface components {
             categories?: components["schemas"]["CleanupCategory"][];
             /** @description Allow automatic removal of broken links whose parent target is missing. */
             force_invalid_symlinks?: boolean;
+            /**
+             * Format: int64
+             * @description Minimum age in hours since the last change for automatic cleanup. Defaults to 24. Zero disables the grace period.
+             */
+            grace_hours?: number;
         };
         /** @enum {string} */
         CleanupOutcome: "cleaned" | "deferred" | "invalidated" | "failed";

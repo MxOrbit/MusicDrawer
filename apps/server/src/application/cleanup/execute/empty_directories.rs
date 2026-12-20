@@ -90,14 +90,7 @@ impl Application {
             queue::check_cancelled()?;
             let ordinal = target.ordinal;
             let path = target.entry.entry.path.clone();
-            let plan = match Plan::build(
-                "",
-                target,
-                job,
-                CleanupTrigger::Automatic,
-                self.cleanup_grace_ms,
-                false,
-            ) {
+            let plan = match Plan::build("", target, job, CleanupTrigger::Automatic, false) {
                 Ok(plan) if plan.plain_root_empty_directory() => plan,
                 _ => return Ok(false),
             };

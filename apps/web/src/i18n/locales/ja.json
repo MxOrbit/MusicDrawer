@@ -236,6 +236,8 @@
     "scanCategory": "{{category}}をスキャン",
     "autoCleanCategory": "{{category}}を自動クリーンアップ",
     "autoCleanColumn": "自動クリーンアップ",
+    "graceHours": "自動クリーンアップの猶予期間（時間）",
+    "graceHint": "ダウンロード中や同期中のファイルを誤って削除しないよう、自動クリーンアップでは猶予期間内に変更された項目をスキップします。0 で猶予期間を無効にします。",
     "forceInvalidSymlinks": "無効なシンボリックリンクを強制削除",
     "forceInvalidSymlinksWarning": "ネットワークストレージの切断やマウントの異常があると、必要なリンクまで削除されることがあります。",
     "scanAndClean": "スキャンしてクリーンアップ",

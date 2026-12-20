@@ -237,6 +237,8 @@
     "scanCategory": "Escanear {{category}}",
     "autoCleanCategory": "Limpiar automáticamente {{category}}",
     "autoCleanColumn": "Limpieza automática",
+    "graceHours": "Período de gracia de la limpieza automática (horas)",
+    "graceHint": "La limpieza automática omite los elementos modificados recientemente para evitar borrar archivos que aún se están descargando o sincronizando. Usa 0 para desactivar el período de gracia.",
     "forceInvalidSymlinks": "Forzar la limpieza de enlaces simbólicos no válidos",
     "forceInvalidSymlinksWarning": "Si el almacenamiento en red se desconecta o un punto de montaje deja de estar disponible, se podrían eliminar enlaces que aún necesitas.",
     "scanAndClean": "Escanear y limpiar",

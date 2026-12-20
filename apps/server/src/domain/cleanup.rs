@@ -36,9 +36,17 @@ pub struct CleanupOptions {
     /// A category may be cleaned automatically only when it is also scanned.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auto_clean: Vec<CleanupCategory>,
+    /// Minimum age in hours since the last change for automatic cleanup. Defaults to 24. Zero disables the grace period.
+    #[serde(default = "default_grace_hours")]
+    #[schema(minimum = 0, maximum = 2_562_047_788_015_i64)]
+    pub grace_hours: i64,
     /// Allow automatic removal of broken links whose parent target is missing.
     #[serde(default, skip_serializing_if = "is_false")]
     pub force_invalid_symlinks: bool,
+}
+
+fn default_grace_hours() -> i64 {
+    24
 }
 
 fn is_false(value: &bool) -> bool {
@@ -54,12 +62,17 @@ impl Default for CleanupOptions {
         Self {
             categories: all_categories(),
             auto_clean: Vec::new(),
+            grace_hours: default_grace_hours(),
             force_invalid_symlinks: false,
         }
     }
 }
 
 impl CleanupOptions {
+    pub(crate) fn grace_ms(&self) -> i64 {
+        self.grace_hours.saturating_mul(3_600_000)
+    }
+
     pub(crate) fn normalize(&mut self) {
         self.categories = CleanupCategory::ALL
             .into_iter()
@@ -73,6 +86,7 @@ impl CleanupOptions {
 
     pub(crate) fn valid(&self) -> bool {
         !self.categories.is_empty()
+            && (0..=i64::MAX / 3_600_000).contains(&self.grace_hours)
             && self
                 .auto_clean
                 .iter()

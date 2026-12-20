@@ -24,7 +24,11 @@ export function cleanupCategories(saved?: readonly CleanupCategory[] | null): Cl
   return CLEANUP_CATEGORIES.filter((category) => saved == null || saved.includes(category));
 }
 
+export const DEFAULT_GRACE_HOURS = 24;
+export const MAX_GRACE_HOURS = 2_562_047_788_015;
+
 export interface CleanupForm {
+  graceHours: number | string;
   categories: CleanupCategory[];
   autoClean: CleanupCategory[];
   forceInvalidSymlinks: boolean;
@@ -32,16 +36,26 @@ export interface CleanupForm {
 
 export function newCleanupForm(saved?: CleanupOptions): CleanupForm {
   return {
+    graceHours: saved?.grace_hours ?? DEFAULT_GRACE_HOURS,
     categories: cleanupCategories(saved?.categories),
     autoClean: saved?.auto_clean ?? [],
     forceInvalidSymlinks: saved?.force_invalid_symlinks ?? false,
   };
 }
 
+export function isCleanupValid(form: CleanupForm): boolean {
+  const hours = form.graceHours;
+  return form.categories.length > 0 && (!form.autoClean.length
+    || (typeof hours === 'number' && Number.isInteger(hours) && hours >= 0 && hours <= MAX_GRACE_HOURS));
+}
+
 export function cleanupOptions(form: CleanupForm): CleanupOptions {
   return {
     categories: form.categories,
-    ...(form.autoClean.length > 0 ? { auto_clean: form.autoClean } : {}),
+    ...(form.autoClean.length > 0 ? {
+      auto_clean: form.autoClean,
+      grace_hours: typeof form.graceHours === 'number' ? form.graceHours : undefined,
+    } : {}),
     ...(form.forceInvalidSymlinks ? { force_invalid_symlinks: true } : {}),
   };
 }

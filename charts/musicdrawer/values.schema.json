@@ -46,7 +46,7 @@
     "server": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["bindHost", "port", "staticDir", "jobHistoryRetentionDays", "fileBusyTimeoutMinutes", "cleanupGraceHours", "sourceCacheTtlDays"],
+      "required": ["bindHost", "port", "staticDir", "jobHistoryRetentionDays", "fileBusyTimeoutMinutes", "sourceCacheTtlDays"],
       "properties": {
         "bindHost": { "$ref": "#/definitions/nonEmptyString" },
         "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
@@ -54,7 +54,6 @@
         "logFilter": { "$ref": "#/definitions/string" },
         "jobHistoryRetentionDays": { "type": "integer", "minimum": 1 },
         "fileBusyTimeoutMinutes": { "type": "integer", "minimum": 0 },
-        "cleanupGraceHours": { "type": "integer", "minimum": 0, "maximum": 2562047788015 },
         "sourceCacheTtlDays": { "type": "integer", "minimum": 0 }
       }
     },

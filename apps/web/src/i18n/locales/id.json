@@ -236,6 +236,8 @@
     "scanCategory": "Pindai {{category}}",
     "autoCleanCategory": "Bersihkan {{category}} secara otomatis",
     "autoCleanColumn": "Bersihkan otomatis",
+    "graceHours": "Masa tenggang pembersihan otomatis (jam)",
+    "graceHint": "Pembersihan otomatis melewati item yang baru diubah agar file yang masih diunduh atau disinkronkan tidak terhapus. Atur ke 0 untuk menonaktifkan masa tenggang.",
     "forceInvalidSymlinks": "Paksa pembersihan tautan simbolik yang tidak valid",
     "forceInvalidSymlinksWarning": "Jika penyimpanan jaringan terputus atau titik kait tidak tersedia, tautan yang masih diperlukan dapat terhapus.",
     "scanAndClean": "Pindai dan bersihkan",

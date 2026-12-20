@@ -98,6 +98,7 @@ async fn automatic_empty_directories(app: &Application, paths: &[&str]) -> Resul
     let mut job = queued(JobKind::CleanupScan, String::new())?;
     job.status = JobStatus::Running;
     job.cleanup_scan = Some(CleanupOptions {
+        grace_hours: 0,
         auto_clean: vec![CleanupCategory::EmptyDirectory],
         ..Default::default()
     });
@@ -124,8 +125,7 @@ async fn automatic_empty_directories(app: &Application, paths: &[&str]) -> Resul
 #[tokio::test]
 async fn automatic_lyric_cleanup_rechecks_locks_after_the_scan() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let mut app = isolated_app(temp.path()).await?;
-    app.cleanup_grace_ms = 0;
+    let app = isolated_app(temp.path()).await?;
     let key = app.inventory_root_key()?;
     let path = "locked.wav";
     disk::write(app.root.join(path), b"audio")?;
@@ -135,6 +135,7 @@ async fn automatic_lyric_cleanup_rechecks_locks_after_the_scan() -> Result<()> {
     let mut job = queued(JobKind::CleanupScan, String::new())?;
     job.status = JobStatus::Running;
     job.cleanup_scan = Some(CleanupOptions {
+        grace_hours: 0,
         auto_clean: vec![category],
         ..Default::default()
     });
@@ -168,8 +169,7 @@ async fn automatic_lyric_cleanup_rechecks_locks_after_the_scan() -> Result<()> {
 #[tokio::test]
 async fn root_empty_directory_batch_commits_the_results_together() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let mut app = isolated_app(temp.path()).await?;
-    app.cleanup_grace_ms = 0;
+    let app = isolated_app(temp.path()).await?;
     let key = app.inventory_root_key()?;
     let job = automatic_empty_directories(&app, &["a", "b", "c"]).await?;
     let revision = app.store.get(&job.id).await?.unwrap().revision;
@@ -948,6 +948,7 @@ async fn startup_retires_only_the_already_restored_automatic_cleanup_directory()
     let mut job = queued(JobKind::CleanupScan, String::new())?;
     job.status = JobStatus::Running;
     job.cleanup_scan = Some(CleanupOptions {
+        grace_hours: 0,
         auto_clean: vec![category],
         ..Default::default()
     });
@@ -1070,8 +1071,7 @@ async fn startup_retires_only_the_already_restored_automatic_cleanup_directory()
 #[tokio::test]
 async fn resumed_album_rechecks_outer_protection_before_authorized_unlink() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let mut app = isolated_app(temp.path()).await?;
-    app.cleanup_grace_ms = 0;
+    let app = isolated_app(temp.path()).await?;
     let album = "Inbox/Outer/Inner";
     let path = "Inbox/Outer/Inner/rip.log";
     let bytes = b"Exact Audio Copy V1.6\n";
@@ -1088,6 +1088,7 @@ async fn resumed_album_rechecks_outer_protection_before_authorized_unlink() -> R
     let mut job = queued(JobKind::CleanupScan, "Inbox".into())?;
     job.status = JobStatus::Running;
     job.cleanup_scan = Some(CleanupOptions {
+        grace_hours: 0,
         auto_clean: vec![category],
         ..Default::default()
     });

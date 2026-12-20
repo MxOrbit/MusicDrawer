@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import type { Job } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
-import { cleanupCategories } from '../cleanup/options';
+import { cleanupCategories, DEFAULT_GRACE_HOURS } from '../cleanup/options';
 import { FileEventSummary } from '../listeners/ListenerPage';
 import { MusicArchiveSettings } from '../musicArchive/MusicArchiveSettings';
 import { ScheduleDescription } from '../sources/ScheduleDescription';
@@ -97,6 +97,12 @@ export function JobSettings({ job }: { job: Job }) {
           <div>
             <dt>{t('cleanup.automaticStage')}</dt>
             <dd>{formatList.format(autoClean.map((category) => t(`cleanup.category.${category}`)))}</dd>
+          </div>
+        ) : null}
+        {autoClean.length > 0 ? (
+          <div>
+            <dt>{t('cleanup.graceHours')}</dt>
+            <dd>{job.cleanup_scan?.grace_hours ?? DEFAULT_GRACE_HOURS}</dd>
           </div>
         ) : null}
         {job.cleanup_scan?.force_invalid_symlinks ? (

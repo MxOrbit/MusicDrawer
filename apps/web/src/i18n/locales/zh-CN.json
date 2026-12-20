@@ -236,6 +236,8 @@
     "scanCategory": "扫描{{category}}",
     "autoCleanCategory": "自动清理{{category}}",
     "autoCleanColumn": "自动清理",
+    "graceHours": "自动清理宽限期（小时）",
+    "graceHint": "自动清理会跳过宽限期内有变更的项目，避免误删仍在下载或同步的文件。设为 0 可关闭宽限期。",
     "forceInvalidSymlinks": "强制清理失效软链接",
     "forceInvalidSymlinksWarning": "网络存储断开或挂载异常时，此选项可能移除仍有用途的链接。",
     "scanAndClean": "扫描并清理",

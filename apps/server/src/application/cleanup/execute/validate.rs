@@ -104,7 +104,6 @@ impl Plan {
         target: CleanupWork,
         job: &Job,
         trigger: CleanupTrigger,
-        grace_ms: i64,
         library_delete: bool,
     ) -> Result<Self> {
         let options = job.cleanup_scan.as_ref();
@@ -303,7 +302,7 @@ impl Plan {
             categories,
             trigger,
             force,
-            grace_ms,
+            grace_ms: options.map_or(0, |options| options.grace_ms()),
             library_delete,
         })
     }

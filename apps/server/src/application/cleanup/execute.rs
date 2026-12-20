@@ -291,14 +291,7 @@ impl Application {
         let plan = if stopped.is_some() {
             None
         } else {
-            match Plan::build(
-                scope,
-                target,
-                job,
-                trigger,
-                self.cleanup_grace_ms,
-                library_delete,
-            ) {
+            match Plan::build(scope, target, job, trigger, library_delete) {
                 Ok(plan) => {
                     if !checkpointed {
                         journal.planned = plan.paths.len();

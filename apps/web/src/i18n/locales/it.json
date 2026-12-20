@@ -237,6 +237,8 @@
     "scanCategory": "Scansiona {{category}}",
     "autoCleanCategory": "Pulisci automaticamente {{category}}",
     "autoCleanColumn": "Pulizia automatica",
+    "graceHours": "Periodo di tolleranza per la pulizia automatica (ore)",
+    "graceHint": "La pulizia automatica ignora gli elementi modificati di recente per evitare di eliminare file ancora in fase di download o sincronizzazione. Imposta 0 per disattivare il periodo di tolleranza.",
     "forceInvalidSymlinks": "Forza la pulizia dei collegamenti simbolici non validi",
     "forceInvalidSymlinksWarning": "Se l’archiviazione di rete si disconnette o un punto di montaggio non è disponibile, potrebbero essere rimossi collegamenti ancora utili.",
     "scanAndClean": "Scansiona e pulisci",

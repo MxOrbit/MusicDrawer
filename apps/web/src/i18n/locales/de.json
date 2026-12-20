@@ -236,6 +236,8 @@
     "scanCategory": "{{category}} scannen",
     "autoCleanCategory": "{{category}} automatisch bereinigen",
     "autoCleanColumn": "Automatisch bereinigen",
+    "graceHours": "Schonfrist für die automatische Bereinigung (Stunden)",
+    "graceHint": "Die automatische Bereinigung überspringt kürzlich geänderte Einträge, damit Dateien während des Downloads oder der Synchronisierung nicht gelöscht werden. 0 deaktiviert die Schonfrist.",
     "forceInvalidSymlinks": "Bereinigung ungültiger symbolischer Links erzwingen",
     "forceInvalidSymlinksWarning": "Wenn der Netzwerkspeicher getrennt oder ein Einhängepunkt nicht verfügbar ist, können noch benötigte Links entfernt werden.",
     "scanAndClean": "Scannen und bereinigen",

@@ -43,7 +43,7 @@ import {
 import { isUnresolvedTimeout, pairQualifies } from '../features/duplicates/groups';
 import { resultReasons } from '../features/jobs/labels';
 import { JOB_OUTCOMES } from '../features/jobs/outcomes';
-import { cleanupCategories } from '../features/cleanup/options';
+import { cleanupCategories, DEFAULT_GRACE_HOURS } from '../features/cleanup/options';
 import { commonDirectory } from '../features/library/paths';
 import { defaultTaggingOptions, normalizeTagging } from '../features/tagging/options';
 
@@ -453,7 +453,7 @@ export function createFakeApi(state: FakeApiState) {
           kind: 'cleanup_scan',
           cleanup_scan: {
             categories: cleanupCategories(cleanup?.categories),
-            ...(autoClean.length ? { auto_clean: autoClean } : {}),
+            ...(autoClean.length ? { auto_clean: autoClean, grace_hours: cleanup?.grace_hours ?? DEFAULT_GRACE_HOURS } : {}),
             ...(cleanup?.force_invalid_symlinks ? { force_invalid_symlinks: true } : {}),
           },
         };

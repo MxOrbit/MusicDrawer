@@ -199,11 +199,15 @@ test('runs automatic cleanup and records two confirmations under the original sc
   await scanClutter.check();
   await expect(autoClutter).not.toBeChecked();
   await autoClutter.check();
+  const grace = panel.getByLabel(text('cleanup.graceHours'));
+  await expect(grace).toHaveValue('24');
+  await grace.fill('0');
   const [created] = await Promise.all([
     page.waitForResponse((response) => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/jobs'),
     panel.getByRole('button', { name: text('cleanup.scanAndClean'), exact: true }).click(),
   ]);
   expect(created.status()).toBe(202);
+  expect(created.request().postDataJSON().cleanup_scan.grace_hours).toBe(0);
   expect(created.request().postDataJSON().cleanup_scan.auto_clean).toEqual(['system_clutter']);
   const jobId = (await created.json()).id as string;
   await waitForCompletion(request, jobId);
@@ -263,6 +267,7 @@ test('runs automatic cleanup and records two confirmations under the original sc
 
   await page.getByRole('button', { name: text('cleanup.scanAgain'), exact: true }).click();
   await page.setViewportSize({ width: 320, height: 740 });
+  await expect(grace).toHaveValue('0');
   for (const category of CLEANUP_CATEGORIES) {
     await expect(field('autoCleanCategory', category)).toBeChecked({ checked: category === 'system_clutter' });
   }

@@ -568,16 +568,17 @@ impl Application {
                     && retained.is_empty()
                 {
                     let now = SystemClock.now();
+                    let grace_ms = job
+                        .cleanup_scan
+                        .as_ref()
+                        .context("cleanup scan lacks options")?
+                        .grace_ms();
                     let batch: Vec<_> = pending
                         .iter()
                         .take(EMPTY_DIRECTORY_BATCH)
                         .take_while(|(_, target)| {
                             target.ordinal > retry_individually_through
-                                && empty_directory_batch_candidate(
-                                    target,
-                                    now,
-                                    self.cleanup_grace_ms,
-                                )
+                                && empty_directory_batch_candidate(target, now, grace_ms)
                         })
                         .map(|(_, target)| target.clone())
                         .collect();

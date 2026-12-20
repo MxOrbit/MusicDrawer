@@ -88,6 +88,8 @@ export const en = {
     scanCategory: 'Scan {{category}}',
     autoCleanCategory: 'Automatically clean {{category}}',
     autoCleanColumn: 'Auto clean',
+    graceHours: 'Automatic cleanup grace period (hours)',
+    graceHint: 'Automatic cleanup skips recently changed items to avoid deleting files still downloading or syncing. Set to 0 to disable the grace period.',
     forceInvalidSymlinks: 'Force cleanup of invalid symlinks',
     forceInvalidSymlinksWarning: 'If network storage disconnects or a mount is unavailable, this can remove links you still need.',
     scanAndClean: 'Scan and clean',

@@ -52,7 +52,6 @@ fn application(root: PathBuf, store: Store) -> Result<Application> {
         providers: Arc::new(Providers::new()?),
         album_lookups: Default::default(),
         refinement_reads: Arc::new(tokio::sync::Semaphore::new(1)),
-        cleanup_grace_ms: 0,
         reload_sources: mpsc::channel(1).0,
         reload_listeners: mpsc::channel(1).0,
         mutation: Default::default(),

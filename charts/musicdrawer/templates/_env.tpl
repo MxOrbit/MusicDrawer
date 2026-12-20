@@ -13,8 +13,6 @@
   value: {{ .Values.server.jobHistoryRetentionDays | quote }}
 - name: FILE_BUSY_TIMEOUT_MINUTES
   value: {{ .Values.server.fileBusyTimeoutMinutes | quote }}
-- name: CLEANUP_GRACE_HOURS
-  value: {{ .Values.server.cleanupGraceHours | quote }}
 - name: SOURCE_CACHE_TTL_DAYS
   value: {{ .Values.server.sourceCacheTtlDays | quote }}
 - name: DATABASE_URL

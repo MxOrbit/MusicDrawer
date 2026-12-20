@@ -5909,6 +5909,13 @@
           "force_invalid_symlinks": {
             "type": "boolean",
             "description": "Allow automatic removal of broken links whose parent target is missing."
+          },
+          "grace_hours": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Minimum age in hours since the last change for automatic cleanup. Defaults to 24. Zero disables the grace period.",
+            "maximum": 2562047788015,
+            "minimum": 0
           }
         },
         "additionalProperties": false

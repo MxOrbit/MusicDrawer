@@ -237,6 +237,8 @@
     "scanCategory": "Verificar {{category}}",
     "autoCleanCategory": "Limpar automaticamente {{category}}",
     "autoCleanColumn": "Limpeza automática",
+    "graceHours": "Período de carência da limpeza automática (horas)",
+    "graceHint": "A limpeza automática ignora itens alterados recentemente para evitar excluir arquivos que ainda estão sendo baixados ou sincronizados. Use 0 para desativar a carência.",
     "forceInvalidSymlinks": "Forçar a limpeza de links simbólicos inválidos",
     "forceInvalidSymlinksWarning": "Se o armazenamento de rede for desconectado ou um ponto de montagem ficar indisponível, links ainda necessários poderão ser removidos.",
     "scanAndClean": "Verificar e limpar",

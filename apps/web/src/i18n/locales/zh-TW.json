@@ -236,6 +236,8 @@
     "scanCategory": "掃描{{category}}",
     "autoCleanCategory": "自動清理{{category}}",
     "autoCleanColumn": "自動清理",
+    "graceHours": "自動清理寬限期（小時）",
+    "graceHint": "自動清理會略過寬限期內有變更的項目，避免誤刪仍在下載或同步的檔案。設為 0 可停用寬限期。",
     "forceInvalidSymlinks": "強制清理失效符號連結",
     "forceInvalidSymlinksWarning": "網路儲存中斷或掛載異常時，此選項可能移除仍有用途的連結。",
     "scanAndClean": "掃描並清理",

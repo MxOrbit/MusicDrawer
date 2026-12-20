@@ -107,12 +107,6 @@ async fn initialize() -> Result<(Application, TcpListener, PathBuf)> {
             .checked_mul(60)
             .context("FILE_BUSY_TIMEOUT_MINUTES is too large")?,
     );
-    let cleanup_grace_ms = service_origin("CLEANUP_GRACE_HOURS", "24")?
-        .parse::<i64>()
-        .ok()
-        .filter(|hours| *hours >= 0)
-        .and_then(|hours| hours.checked_mul(3_600_000))
-        .context("CLEANUP_GRACE_HOURS must be a supported non-negative integer")?;
     let address = env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:3000".into());
     let listener = TcpListener::bind(&address).await?;
     let url = env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://musicdrawer.db".into());
@@ -148,8 +142,7 @@ async fn initialize() -> Result<(Application, TcpListener, PathBuf)> {
             "AcoustID disabled because both ACOUSTID_API_KEY and ACOUSTID_USER_KEY are required"
         ),
     }
-    let app =
-        Application::start_with_timeouts(root, store, providers, busy_timeout, cleanup_grace_ms);
+    let app = Application::start_with_file_busy_timeout(root, store, providers, busy_timeout);
     app.spawn_history_cleanup(retention_days);
     let assets = env::var_os("STATIC_DIR")
         .map(PathBuf::from)

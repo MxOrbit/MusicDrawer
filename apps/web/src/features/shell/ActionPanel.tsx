@@ -6,7 +6,7 @@ import { ApiError } from '../../api/errors';
 import type { Catalog } from '../../api/refinement';
 import type { ConsoleJobKind, Job, JobPreferenceScope, ManualJobConfig, RuleConfig } from '../../api/types';
 import { AutomaticCleanupNotice, CleanupFields } from '../cleanup/CleanupFields';
-import { cleanupOptions, newCleanupForm, type CleanupForm } from '../cleanup/options';
+import { cleanupOptions, isCleanupValid, newCleanupForm, type CleanupForm } from '../cleanup/options';
 import { DuplicateFields } from '../duplicates/DuplicateFields';
 import { FILES_JOB_DIRECTORY, RetryScopeSummary, ScopeSummary } from '../files/ScopeSummary';
 import { useJobConfiguration } from '../jobs/jobConfiguration';
@@ -125,7 +125,7 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
   const archiveSettings = archive && toMusicArchiveOptions(archive, catalogs.data, sourceDirectory);
   const extrasUnavailable = archive !== undefined && archiveExtrasUnavailable(archive, sourceDirectory);
   const noRule = archive !== undefined && !archive.albums.enabled && !archive.tracks.enabled;
-  const invalidCleanup = cleanup !== undefined && (!folder || cleanup.categories.length === 0);
+  const invalidCleanup = cleanup !== undefined && (!folder || !isCleanupValid(cleanup));
   const emptySelection = (target.kind === 'files' && target.scope.ids.length === 0)
     || (target.kind === 'retry_items' && target.files.length === 0);
   const config: RuleConfig | undefined = archiveSettings

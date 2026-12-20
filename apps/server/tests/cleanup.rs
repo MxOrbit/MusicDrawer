@@ -56,7 +56,7 @@ const CUE: &[u8] =
 
 #[tokio::test]
 async fn exhausted_cleanup_finalization_can_continue_from_its_confirmed_targets() -> Result<()> {
-    let fixture = Fixture::with_timeouts(Duration::from_secs(2), 0).await?;
+    let fixture = Fixture::new().await?;
     let orphan = "Inbox/orphan.lrc";
     fixture.write(orphan, ACTUAL_LYRIC.as_bytes())?;
     let database = fixture
@@ -79,7 +79,7 @@ async fn exhausted_cleanup_finalization_can_continue_from_its_confirmed_targets(
             Some(json!({
                 "kind": "cleanup_scan",
                 "directory": "Inbox",
-                "cleanup_scan": {"categories": ["orphan_lyrics"], "auto_clean": ["orphan_lyrics"]}
+                "cleanup_scan": {"categories": ["orphan_lyrics"], "grace_hours": 0, "auto_clean": ["orphan_lyrics"]}
             })),
         )
         .await?;
@@ -135,7 +135,7 @@ async fn exhausted_cleanup_finalization_can_continue_from_its_confirmed_targets(
 
 #[tokio::test]
 async fn cleanup_removes_proven_empty_embedded_lyrics_with_an_unreadable_sibling() -> Result<()> {
-    let fixture = Fixture::with_timeouts(Duration::from_secs(2), 0).await?;
+    let fixture = Fixture::new().await?;
     let path = "Inbox/Mixed.wav";
     fixture.wav(path)?;
     let audio = fixture.root.join(path);
@@ -162,7 +162,7 @@ async fn cleanup_removes_proven_empty_embedded_lyrics_with_an_unreadable_sibling
             "Inbox",
             Some(json!({
                 "categories": ["empty_embedded_lyrics"],
-                "auto_clean": ["empty_embedded_lyrics"]
+                "grace_hours": 0, "auto_clean": ["empty_embedded_lyrics"]
             })),
         )
         .await?;
@@ -236,7 +236,7 @@ async fn cleanup_refreshes_group_members_and_filters_their_results() -> Result<(
 
 #[tokio::test]
 async fn cleanup_queues_disjoint_confirmations_on_the_same_scan() -> Result<()> {
-    let fixture = Fixture::with_timeouts(Duration::from_secs(3), 0).await?;
+    let fixture = Fixture::with_busy_timeout(Duration::from_secs(3)).await?;
     let first = "Inbox/One.lrc";
     let second = "Inbox/Two.lrc";
     for path in [first, second] {
@@ -371,39 +371,30 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Result<Self> {
-        Self::with_timeouts(Duration::from_secs(2), 86_400_000).await
+        Self::with_busy_timeout(Duration::from_secs(2)).await
     }
 
-    async fn with_timeouts(busy_timeout: Duration, cleanup_grace_ms: i64) -> Result<Self> {
-        Self::with_database_url(busy_timeout, cleanup_grace_ms, None).await
+    async fn with_busy_timeout(busy_timeout: Duration) -> Result<Self> {
+        Self::with_database_url(busy_timeout, None).await
     }
 
-    async fn with_database_url(
-        busy_timeout: Duration,
-        cleanup_grace_ms: i64,
-        database_url: Option<&str>,
-    ) -> Result<Self> {
+    async fn with_database_url(busy_timeout: Duration, database_url: Option<&str>) -> Result<Self> {
         let temp = tempfile::tempdir()?;
         let base = temp.path().canonicalize()?;
         let root = base.join("Music");
         let sqlite_url = format!("sqlite://{}", base.join("jobs.db").display());
         let url = database_url.unwrap_or(&sqlite_url);
-        let mut fixture = Self::open_url(root, &base, url, busy_timeout, cleanup_grace_ms).await?;
+        let mut fixture = Self::open_url(root, &base, url, busy_timeout).await?;
         fixture._temp = Some(temp);
         Ok(fixture)
     }
 
-    async fn open(
-        root: PathBuf,
-        database: PathBuf,
-        busy_timeout: Duration,
-        cleanup_grace_ms: i64,
-    ) -> Result<Self> {
+    async fn open(root: PathBuf, database: PathBuf, busy_timeout: Duration) -> Result<Self> {
         let base = database
             .parent()
             .context("missing fixture database directory")?;
         let url = format!("sqlite://{}", database.display());
-        Self::open_url(root, base, &url, busy_timeout, cleanup_grace_ms).await
+        Self::open_url(root, base, &url, busy_timeout).await
     }
 
     async fn open_url(
@@ -411,7 +402,6 @@ impl Fixture {
         base: &Path,
         url: &str,
         busy_timeout: Duration,
-        cleanup_grace_ms: i64,
     ) -> Result<Self> {
         fs::create_dir_all(root.join("Inbox"))?;
         let store = Store::connect(url).await?;
@@ -423,13 +413,7 @@ impl Fixture {
             .with_migu(loopback)?
             .with_kuwo(loopback)?;
         let app = router(
-            Application::start_with_timeouts(
-                root.clone(),
-                store,
-                providers,
-                busy_timeout,
-                cleanup_grace_ms,
-            ),
+            Application::start_with_file_busy_timeout(root.clone(), store, providers, busy_timeout),
             base.join("web"),
         );
         Ok(Self {
@@ -1135,6 +1119,14 @@ async fn cleanup_scan_rejects_invalid_categories_and_query_ranges() -> Result<()
     for body in [
         json!({
             "kind":"cleanup_scan", "directory":"Inbox",
+            "cleanup_scan":{"grace_hours":-1}
+        }),
+        json!({
+            "kind":"cleanup_scan", "directory":"Inbox",
+            "cleanup_scan":{"grace_hours":2562047788016_i64}
+        }),
+        json!({
+            "kind":"cleanup_scan", "directory":"Inbox",
             "cleanup_scan":{"categories":[]}
         }),
         json!({
@@ -1425,7 +1417,7 @@ async fn cleanup_scan_reports_the_lock_while_returning_independent_candidates() 
 
 #[tokio::test]
 async fn cleanup_discovery_unlock_completes_automatic_directory_dependencies() -> Result<()> {
-    let f = Fixture::with_timeouts(Duration::from_secs(20), 0).await?;
+    let f = Fixture::with_busy_timeout(Duration::from_secs(20)).await?;
     let deferred = "Inbox/A/Nested/.DS_Store";
     let free = "Inbox/Z/.DS_Store";
     f.write(deferred, b"locked clutter")?;
@@ -1435,7 +1427,7 @@ async fn cleanup_discovery_unlock_completes_automatic_directory_dependencies() -
         &locked,
         rustix::fs::FlockOperation::NonBlockingLockExclusive,
     )?;
-    let job = submit_clutter_cleanup(&f).await?;
+    let job = submit_clutter_cleanup(&f, 0).await?;
 
     wait_for_cleanup_read(&f, &job, free).await?;
     let during = f.page(&job.id, "").await?;
@@ -1458,7 +1450,7 @@ async fn cleanup_discovery_unlock_completes_automatic_directory_dependencies() -
 #[tokio::test]
 async fn cleanup_discovery_cancellation_preserves_results_and_stops_automatic_cleanup() -> Result<()>
 {
-    let f = Fixture::with_timeouts(Duration::from_secs(30), 0).await?;
+    let f = Fixture::with_busy_timeout(Duration::from_secs(30)).await?;
     let deferred = "Inbox/A/.DS_Store";
     let free = "Inbox/Z/.DS_Store";
     f.write(deferred, b"locked clutter")?;
@@ -1468,7 +1460,7 @@ async fn cleanup_discovery_cancellation_preserves_results_and_stops_automatic_cl
         &locked,
         rustix::fs::FlockOperation::NonBlockingLockExclusive,
     )?;
-    let job = submit_clutter_cleanup(&f).await?;
+    let job = submit_clutter_cleanup(&f, 0).await?;
     wait_for_cleanup_read(&f, &job, "Inbox/Z").await?;
 
     let (status, preview) = f
@@ -1507,7 +1499,7 @@ async fn cleanup_discovery_cancellation_preserves_results_and_stops_automatic_cl
 
 #[tokio::test]
 async fn cleanup_discovery_wait_revalidates_file_and_preserves_affected_directory() -> Result<()> {
-    let f = Fixture::with_timeouts(Duration::from_secs(20), 0).await?;
+    let f = Fixture::with_busy_timeout(Duration::from_secs(20)).await?;
     let changed = "Inbox/A/.DS_Store";
     let free = "Inbox/Z/.DS_Store";
     f.write(changed, b"locked clutter")?;
@@ -1517,7 +1509,7 @@ async fn cleanup_discovery_wait_revalidates_file_and_preserves_affected_director
         &locked,
         rustix::fs::FlockOperation::NonBlockingLockExclusive,
     )?;
-    let job = submit_clutter_cleanup(&f).await?;
+    let job = submit_clutter_cleanup(&f, 0).await?;
     wait_for_cleanup_read(&f, &job, free).await?;
 
     let updated = b"the content was modified while cleanup was waiting";
@@ -1548,7 +1540,7 @@ fn cleanup_discovery_reopen_rechecks_lyric_ownership_with_a_saved_wait() -> Resu
 
     let first = Builder::new_multi_thread().enable_all().build()?;
     let (id, locked) = first.block_on(async {
-        let f = Fixture::open(root.clone(), database.clone(), busy_timeout, 0).await?;
+        let f = Fixture::open(root.clone(), database.clone(), busy_timeout).await?;
         f.write(pending, ACTUAL_LYRIC.as_bytes())?;
         f.write(free, ACTUAL_LYRIC.as_bytes())?;
         f.wav("Incoming.wav")?;
@@ -1566,7 +1558,7 @@ fn cleanup_discovery_reopen_rechecks_lyric_ownership_with_a_saved_wait() -> Resu
                     "directory": "Inbox",
                     "cleanup_scan": {
                         "categories": ["orphan_lyrics"],
-                        "auto_clean": ["orphan_lyrics"]
+                        "grace_hours": 0, "auto_clean": ["orphan_lyrics"]
                     }
                 })),
             )
@@ -1582,7 +1574,7 @@ fn cleanup_discovery_reopen_rechecks_lyric_ownership_with_a_saved_wait() -> Resu
     fs::rename(root.join("Incoming.wav"), root.join("Inbox/A/Owned.wav"))?;
     let reopened = Builder::new_multi_thread().enable_all().build()?;
     reopened.block_on(async {
-        let f = Fixture::open(root.clone(), database, busy_timeout, 0).await?;
+        let f = Fixture::open(root.clone(), database, busy_timeout).await?;
         tokio::time::timeout(Duration::from_secs(5), f.finish(&id)).await??;
         let page = f.page(&id, "").await?;
         let issue = candidate(&page, pending);
@@ -1611,7 +1603,7 @@ fn cleanup_discovery_reopen_preserves_replaced_clutter_and_its_parent() -> Resul
 
     let first = Builder::new_multi_thread().enable_all().build()?;
     let (id, locked) = first.block_on(async {
-        let f = Fixture::open(root.clone(), database.clone(), busy_timeout, 0).await?;
+        let f = Fixture::open(root.clone(), database.clone(), busy_timeout).await?;
         f.write(deferred, bytes)?;
         f.write("Inbox/Z/.DS_Store", b"independent clutter")?;
         let locked = fs::File::open(root.join(deferred))?;
@@ -1619,7 +1611,7 @@ fn cleanup_discovery_reopen_preserves_replaced_clutter_and_its_parent() -> Resul
             &locked,
             rustix::fs::FlockOperation::NonBlockingLockExclusive,
         )?;
-        let job = submit_clutter_cleanup(&f).await?;
+        let job = submit_clutter_cleanup(&f, 0).await?;
         wait_for_saved_cleanup_read(&database, &job, deferred).await?;
         Ok::<_, anyhow::Error>((job.id, locked))
     })?;
@@ -1631,7 +1623,7 @@ fn cleanup_discovery_reopen_preserves_replaced_clutter_and_its_parent() -> Resul
 
     let reopened = Builder::new_multi_thread().enable_all().build()?;
     reopened.block_on(async {
-        let f = Fixture::open(root.clone(), database.clone(), busy_timeout, 0).await?;
+        let f = Fixture::open(root.clone(), database.clone(), busy_timeout).await?;
         tokio::time::timeout(Duration::from_secs(5), f.finish(&id)).await??;
         let page = f.page(&id, "").await?;
         let issue = candidate(&page, deferred);
@@ -1681,7 +1673,7 @@ async fn wait_for_saved_cleanup_read(database: &Path, job: &Job, path: &str) -> 
     .context("persisted cleanup lock wait")?
 }
 
-async fn submit_clutter_cleanup(f: &Fixture) -> Result<Job> {
+async fn submit_clutter_cleanup(f: &Fixture, grace_hours: i64) -> Result<Job> {
     let (status, body) = f
         .request(
             Method::POST,
@@ -1691,7 +1683,7 @@ async fn submit_clutter_cleanup(f: &Fixture) -> Result<Job> {
                 "directory": "Inbox",
                 "cleanup_scan": {
                     "categories": ["system_clutter", "empty_directory"],
-                    "auto_clean": ["system_clutter", "empty_directory"]
+                    "grace_hours": grace_hours, "auto_clean": ["system_clutter", "empty_directory"]
                 }
             })),
         )
@@ -1921,7 +1913,7 @@ async fn cleanup_selection_spans_over_500_and_enforces_member_and_job_scope() ->
 async fn cleanup_automatic_and_two_manual_operations_share_one_scan_and_exact_totals() -> Result<()>
 {
     let postgres = std::env::var("MUSICDRAWER_TEST_POSTGRES_URL").ok();
-    let f = Fixture::with_database_url(Duration::from_secs(2), 0, postgres.as_deref()).await?;
+    let f = Fixture::with_database_url(Duration::from_secs(2), postgres.as_deref()).await?;
     let history_path = "/api/jobs?limit=500";
     let (status, value) = f.get(history_path).await?;
     assert_eq!(status, StatusCode::OK, "{value}");
@@ -1969,7 +1961,7 @@ async fn cleanup_automatic_and_two_manual_operations_share_one_scan_and_exact_to
                     "empty_sidecar_lyrics",
                     "orphan_album_attachments"
                 ],
-                "auto_clean": [
+                "grace_hours": 0, "auto_clean": [
                     "empty_directory",
                     "system_clutter",
                     "empty_sidecar_lyrics",
@@ -2333,7 +2325,7 @@ async fn cleanup_automatic_and_two_manual_operations_share_one_scan_and_exact_to
 
 #[tokio::test]
 async fn cleanup_dual_category_candidate_is_removed_and_counted_once() -> Result<()> {
-    let f = Fixture::with_timeouts(Duration::from_secs(2), 0).await?;
+    let f = Fixture::new().await?;
     f.write("Inbox/Lonely.lrc", EMPTY_LYRIC.as_bytes())?;
     let freed = allocated(&f.root.join("Inbox/Lonely.lrc"))?;
     let job = f
@@ -2341,7 +2333,7 @@ async fn cleanup_dual_category_candidate_is_removed_and_counted_once() -> Result
             "Inbox",
             Some(json!({
                 "categories": ["orphan_lyrics", "empty_sidecar_lyrics"],
-                "auto_clean": ["orphan_lyrics", "empty_sidecar_lyrics"]
+                "grace_hours": 0, "auto_clean": ["orphan_lyrics", "empty_sidecar_lyrics"]
             })),
         )
         .await?;
@@ -2384,7 +2376,7 @@ async fn cleanup_dual_category_candidate_is_removed_and_counted_once() -> Result
 
 #[tokio::test]
 async fn cleanup_layout_selection_preserves_the_entire_nested_album() -> Result<()> {
-    let fixture = Fixture::with_timeouts(Duration::from_secs(2), 0).await?;
+    let fixture = Fixture::new().await?;
     let cover = png_bytes()?;
     for layout in ["CD1", "Scans"] {
         let album = format!("{layout}/Weak");
@@ -2396,7 +2388,7 @@ async fn cleanup_layout_selection_preserves_the_entire_nested_album() -> Result<
     fixture.wav("Inbox/Track.wav")?;
     let options = json!({
         "categories": ["orphan_album_attachments", "empty_directory", "system_clutter"],
-        "auto_clean": ["empty_directory"]
+        "grace_hours": 0, "auto_clean": ["empty_directory"]
     });
     let wide = fixture.cleanup("", Some(options.clone())).await?;
     let groups = fixture.page(&wide.id, "").await?;
@@ -2428,7 +2420,7 @@ async fn cleanup_layout_selection_preserves_the_entire_nested_album() -> Result<
         let only_empty = fixture
             .cleanup(
                 layout,
-                Some(json!({"categories": ["empty_directory"], "auto_clean": ["empty_directory"]})),
+                Some(json!({"categories": ["empty_directory"], "grace_hours": 0, "auto_clean": ["empty_directory"]})),
             )
             .await?;
         assert_eq!(fixture.page(&only_empty.id, "").await?.total, 0);
@@ -2446,7 +2438,7 @@ async fn cleanup_layout_selection_preserves_the_entire_nested_album() -> Result<
 
 #[tokio::test]
 async fn cleanup_confirmed_members_under_an_existing_album_keep_their_scope() -> Result<()> {
-    let fixture = Fixture::with_timeouts(Duration::from_secs(2), 0).await?;
+    let fixture = Fixture::new().await?;
     let scope = "Top/Chosen/ordinary";
     let clutter = "Top/Chosen/ordinary/.DS_Store";
     let lyric = "Top/Chosen/ordinary/stale.lrc";
@@ -2458,7 +2450,7 @@ async fn cleanup_confirmed_members_under_an_existing_album_keep_their_scope() ->
     let job = fixture
         .cleanup(
             scope,
-            Some(json!({"auto_clean": ["system_clutter", "orphan_lyrics"]})),
+            Some(json!({"grace_hours": 0, "auto_clean": ["system_clutter", "orphan_lyrics"]})),
         )
         .await?;
     let page = fixture.page(&job.id, "").await?;
@@ -2595,7 +2587,7 @@ async fn cleanup_manual_groups_and_members_recheck_new_outer_protection() -> Res
 
 #[tokio::test]
 async fn cleanup_automatic_group_rechecks_ancestors_after_scan_wait() -> Result<()> {
-    let fixture = Fixture::with_timeouts(Duration::from_secs(10), 0).await?;
+    let fixture = Fixture::with_busy_timeout(Duration::from_secs(10)).await?;
     let album = "Auto/Parent/Inner";
     fixture.write("Auto/Parent/Inner/rip.log", b"Exact Audio Copy V1.6\n")?;
     fixture.write("Auto/Parent/Inner/cover.jpg", &[1; 4096])?;
@@ -2614,7 +2606,7 @@ async fn cleanup_automatic_group_rechecks_ancestors_after_scan_wait() -> Result<
                 "directory": "Auto",
                 "cleanup_scan": {
                     "categories": ["orphan_lyrics", "orphan_album_attachments"],
-                    "auto_clean": ["orphan_album_attachments"]
+                    "grace_hours": 0, "auto_clean": ["orphan_album_attachments"]
                 }
             })),
         )
@@ -2653,7 +2645,7 @@ async fn cleanup_automatic_group_rechecks_ancestors_after_scan_wait() -> Result<
 
 #[tokio::test]
 async fn cleanup_large_selection_limits_only_external_ancestor_context() -> Result<()> {
-    let fixture = Fixture::with_timeouts(Duration::from_secs(2), 0).await?;
+    let fixture = Fixture::new().await?;
     let lyrics = json!({"categories": ["orphan_lyrics"]});
     fixture.write("Scale/Part/nested.lrc", b"nested")?;
     let narrow = fixture.cleanup("Scale/Part", Some(lyrics.clone())).await?;
@@ -2682,7 +2674,7 @@ async fn cleanup_large_selection_limits_only_external_ancestor_context() -> Resu
     let automatic = fixture
         .cleanup(
             "Scale",
-            Some(json!({"categories": ["orphan_lyrics"], "auto_clean": ["orphan_lyrics"]})),
+            Some(json!({"categories": ["orphan_lyrics"], "grace_hours": 0, "auto_clean": ["orphan_lyrics"]})),
         )
         .await?;
     let page = fixture.page(&automatic.id, "").await?;
@@ -2814,7 +2806,7 @@ async fn cleanup_manual_revalidation_invalidates_new_contents_association_and_re
 }
 
 async fn invalid_link_fixture() -> Result<(Fixture, [i64; 2], [i64; 2])> {
-    let f = Fixture::with_timeouts(Duration::from_secs(2), 0).await?;
+    let f = Fixture::new().await?;
     f.dir("Inbox/Targets")?;
     f.write("Blocked/Track.wav", b"permission-blocked target")?;
     f.symlink("../Targets/Missing.wav", "Inbox/Links/Missing.wav")?;
@@ -2839,7 +2831,7 @@ async fn cleanup_force_invalid_symlinks_only_expands_missing_parent_targets() ->
             "Inbox",
             Some(json!({
                 "categories": ["invalid_symlink"],
-                "auto_clean": ["invalid_symlink"]
+                "grace_hours": 0, "auto_clean": ["invalid_symlink"]
             })),
         )
         .await?;
@@ -2913,7 +2905,7 @@ async fn cleanup_force_invalid_symlinks_only_expands_missing_parent_targets() ->
             "Inbox",
             Some(json!({
                 "categories": ["invalid_symlink"],
-                "auto_clean": ["invalid_symlink"],
+                "grace_hours": 0, "auto_clean": ["invalid_symlink"],
                 "force_invalid_symlinks": true
             })),
         )
@@ -2969,7 +2961,7 @@ async fn folders_kept_by_the_cleanup_grace_period_are_not_counted_as_blocked() -
     let f = Fixture::new().await?;
     let path = "Inbox/A/Nested/.DS_Store";
     f.write(path, b"recent clutter")?;
-    let job = submit_clutter_cleanup(&f).await?;
+    let job = submit_clutter_cleanup(&f, 24).await?;
     let job = f.finish(&job.id).await?;
     assert_eq!(job.run_status.reminders.related_incomplete, 0);
     let page = f.page(&job.id, "").await?;
@@ -3056,23 +3048,22 @@ async fn cleanup_grace_defers_recent_automatic_candidates_but_allows_manual_over
         CleanupStatus::Pending
     );
 
-    let zero_grace = Fixture::with_timeouts(Duration::from_secs(2), 0).await?;
-    zero_grace.write("Inbox/Recent.lrc", ACTUAL_LYRIC.as_bytes())?;
-    zero_grace.write("Inbox/.DS_Store", b"recent clutter")?;
-    let zero_freed = allocated(&zero_grace.root.join("Inbox/Recent.lrc"))?
-        + allocated(&zero_grace.root.join("Inbox/.DS_Store"))?;
-    let zero_job = zero_grace
+    f.write("Inbox/Recent.lrc", ACTUAL_LYRIC.as_bytes())?;
+    f.write("Inbox/.DS_Store", b"recent clutter")?;
+    let zero_freed =
+        allocated(&f.root.join("Inbox/Recent.lrc"))? + allocated(&f.root.join("Inbox/.DS_Store"))?;
+    let zero_job = f
         .cleanup(
             "Inbox",
             Some(json!({
                 "categories": ["orphan_lyrics", "system_clutter"],
-                "auto_clean": ["orphan_lyrics", "system_clutter"]
+                "grace_hours": 0, "auto_clean": ["orphan_lyrics", "system_clutter"]
             })),
         )
         .await?;
-    ensure!(fs::symlink_metadata(zero_grace.root.join("Inbox/Recent.lrc")).is_err());
-    ensure!(fs::symlink_metadata(zero_grace.root.join("Inbox/.DS_Store")).is_err());
-    let zero_page = zero_grace.page(&zero_job.id, "limit=500").await?;
+    ensure!(fs::symlink_metadata(f.root.join("Inbox/Recent.lrc")).is_err());
+    ensure!(fs::symlink_metadata(f.root.join("Inbox/.DS_Store")).is_err());
+    let zero_page = f.page(&zero_job.id, "limit=500").await?;
     assert_eq!(zero_page.summary.found, 2);
     assert_eq!(zero_page.summary.pending, 0);
     assert_eq!(zero_page.summary.cleaned_automatically, 2);
@@ -3090,7 +3081,7 @@ async fn cleanup_grace_defers_recent_automatic_candidates_but_allows_manual_over
 
 #[tokio::test]
 async fn cleanup_manual_operation_waits_for_a_busy_file_then_succeeds_after_unlock() -> Result<()> {
-    let f = Fixture::with_timeouts(Duration::from_millis(600), 0).await?;
+    let f = Fixture::with_busy_timeout(Duration::from_millis(600)).await?;
     f.write("Inbox/Locked.lrc", ACTUAL_LYRIC.as_bytes())?;
     let freed = allocated(&f.root.join("Inbox/Locked.lrc"))?;
     let job = f
@@ -3156,7 +3147,7 @@ async fn cleanup_manual_operation_waits_for_a_busy_file_then_succeeds_after_unlo
 
 #[tokio::test]
 async fn cleanup_parks_one_target_while_siblings_and_an_unselected_scan_finish() -> Result<()> {
-    let f = Fixture::with_timeouts(Duration::from_secs(15), 0).await?;
+    let f = Fixture::with_busy_timeout(Duration::from_secs(15)).await?;
     let paths = ["in/a/A.lrc", "in/a/B.lrc", "in/b/C.lrc"];
     for path in paths {
         f.write(path, ACTUAL_LYRIC.as_bytes())?;
@@ -3245,7 +3236,7 @@ async fn cleanup_parks_one_target_while_siblings_and_an_unselected_scan_finish()
 
 #[tokio::test]
 async fn cleanup_mutation_yields_the_claim_and_rejects_a_replacement() -> Result<()> {
-    let f = Fixture::with_timeouts(Duration::from_secs(15), 0).await?;
+    let f = Fixture::with_busy_timeout(Duration::from_secs(15)).await?;
     let blocked = "Inbox/A/Locked.lrc";
     let independent = "Inbox/Z/Disjoint.lrc";
     for path in [blocked, independent] {
@@ -3321,7 +3312,7 @@ async fn cleanup_mutation_yields_the_claim_and_rejects_a_replacement() -> Result
 
 #[tokio::test]
 async fn cleanup_manual_operation_cancels_while_waiting_for_a_busy_file() -> Result<()> {
-    let f = Fixture::with_timeouts(Duration::from_secs(30), 0).await?;
+    let f = Fixture::with_busy_timeout(Duration::from_secs(30)).await?;
     f.write("Inbox/Cancel.lrc", ACTUAL_LYRIC.as_bytes())?;
     let job = f
         .cleanup("Inbox", Some(json!({"categories": ["orphan_lyrics"]})))
@@ -3396,7 +3387,7 @@ fn cleanup_manual_operation_resumes_after_restart_without_a_second_effect() -> R
     let database = base.join("jobs.db");
     let first_runtime = Builder::new_multi_thread().enable_all().build()?;
     let (job_id, operation_id, locked) = first_runtime.block_on(async {
-        let f = Fixture::open(root.clone(), database.clone(), Duration::from_secs(30), 0).await?;
+        let f = Fixture::open(root.clone(), database.clone(), Duration::from_secs(30)).await?;
         f.write("Inbox/Restart.lrc", ACTUAL_LYRIC.as_bytes())?;
         let job = f
             .cleanup("Inbox", Some(json!({"categories": ["orphan_lyrics"]})))
@@ -3423,7 +3414,7 @@ fn cleanup_manual_operation_resumes_after_restart_without_a_second_effect() -> R
 
     let second_runtime = Builder::new_multi_thread().enable_all().build()?;
     second_runtime.block_on(async {
-        let f = Fixture::open(root.clone(), database.clone(), Duration::from_secs(30), 0).await?;
+        let f = Fixture::open(root.clone(), database.clone(), Duration::from_secs(30)).await?;
         f.wait_operation_waiting(&job_id, &operation_id).await?;
         let before = f
             .operation(&job_id, &operation_id)
@@ -3467,7 +3458,7 @@ fn cleanup_reopens_a_published_target_when_its_result_transaction_failed() -> Re
         let url = format!("sqlite://{}", database.display());
         let first = Builder::new_multi_thread().enable_all().build()?;
         let (job, operation) = first.block_on(async {
-            let f = Fixture::open(root.clone(), database.clone(), Duration::from_secs(2), 0)
+            let f = Fixture::open(root.clone(), database.clone(), Duration::from_secs(2))
                 .await?;
             f.write(path, ACTUAL_LYRIC.as_bytes())?;
             let db = sqlx::SqlitePool::connect(&url).await?;
@@ -3479,7 +3470,7 @@ fn cleanup_reopens_a_published_target_when_its_result_transaction_failed() -> Re
             .execute(&db)
             .await?;
             let options = if automatic {
-                json!({"categories": ["orphan_lyrics"], "auto_clean": ["orphan_lyrics"]})
+                json!({"categories": ["orphan_lyrics"], "grace_hours": 0, "auto_clean": ["orphan_lyrics"]})
             } else {
                 json!({"categories": ["orphan_lyrics"]})
             };
@@ -3531,8 +3522,7 @@ fn cleanup_reopens_a_published_target_when_its_result_transaction_failed() -> Re
             sqlx::query("DROP TRIGGER block_cleanup_result")
                 .execute(&db)
                 .await?;
-            let f =
-                Fixture::open(root.clone(), database.clone(), Duration::from_secs(2), 0).await?;
+            let f = Fixture::open(root.clone(), database.clone(), Duration::from_secs(2)).await?;
             let receipt = if automatic {
                 f.finish(&job).await?;
                 f.page(&job, "")

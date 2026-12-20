@@ -48,7 +48,7 @@ export function RuleEditor({ original, reload, onClose, onSaved, onReferenceNavi
   const config = ruleConfig(form, catalogs.data);
   const canSubmit = nameValid && !waitingForCatalogs && !isStaleRuleError(save.error)
     && (!tagging || isTaggingValid(tagging, catalogs.data))
-    && (!cleanup || cleanup.categories.length > 0)
+    && (!cleanup || config !== null)
     && !noArchiveBranches;
   const busy = save.isPending || reload.isPending;
 

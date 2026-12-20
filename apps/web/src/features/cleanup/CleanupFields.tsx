@@ -1,7 +1,7 @@
-import { Stack, Switch, Text } from '@mantine/core';
+import { NumberInput, Stack, Switch, Text } from '@mantine/core';
 import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
-import { CLEANUP_CATEGORIES, type CleanupForm } from './options';
+import { CLEANUP_CATEGORIES, MAX_GRACE_HOURS, type CleanupForm } from './options';
 import classes from './Cleanup.module.css';
 
 export function CleanupFields({ value, onChange }: {
@@ -32,7 +32,7 @@ export function CleanupFields({ value, onChange }: {
                 const scan = event.currentTarget.checked;
                 const nextCategories = CLEANUP_CATEGORIES.filter((entry) => entry === category ? scan : categories.includes(entry));
                 const nextAuto = scanning && !scan ? autoClean.filter((entry) => entry !== category) : autoClean;
-                onChange({ categories: nextCategories, autoClean: nextAuto, forceInvalidSymlinks: forceInvalidSymlinks && nextAuto.includes('invalid_symlink') });
+                onChange({ ...value, categories: nextCategories, autoClean: nextAuto, forceInvalidSymlinks: forceInvalidSymlinks && nextAuto.includes('invalid_symlink') });
               }} />
             <Switch size="xs" aria-label={t('cleanup.autoCleanCategory', { category: label })}
               checked={autoClean.includes(category)} disabled={!scanning}
@@ -44,6 +44,12 @@ export function CleanupFields({ value, onChange }: {
           </div>
         );
       })}
+      {autoClean.length > 0 ? (
+        <NumberInput mt="xs" label={t('cleanup.graceHours')} description={t('cleanup.graceHint')}
+          value={value.graceHours} min={0} max={MAX_GRACE_HOURS} allowNegative={false} allowDecimal={false}
+          clampBehavior="strict" required error={value.graceHours === ''}
+          onChange={(graceHours) => onChange({ ...value, graceHours })} />
+      ) : null}
       {autoClean.includes('invalid_symlink') ? (
         <Stack gap={4} className={classes.forceOption}>
           <Switch size="sm" label={t('cleanup.forceInvalidSymlinks')} checked={forceInvalidSymlinks} aria-describedby={warningId}

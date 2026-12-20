@@ -1,6 +1,6 @@
 import type { Catalog } from '../../api/refinement';
 import type { RuleConfig } from '../../api/types';
-import { cleanupOptions, newCleanupForm, type CleanupForm } from '../cleanup/options';
+import { cleanupOptions, isCleanupValid, newCleanupForm, type CleanupForm } from '../cleanup/options';
 import {
   defaultMusicArchiveForm, isMusicArchiveFormValid, needsCatalogs, toMusicArchiveForm,
   toMusicArchiveOptions, type MusicArchiveForm,
@@ -41,7 +41,7 @@ export function ruleConfig(form: RuleForm, catalogs?: readonly Catalog[], direct
       return { kind: form.kind, archive_music: { albums, tracks, update_cue } };
     }
     case 'cleanup_scan':
-      return form.value.categories.length > 0 ? { kind: form.kind, cleanup_scan: cleanupOptions(form.value) } : null;
+      return isCleanupValid(form.value) ? { kind: form.kind, cleanup_scan: cleanupOptions(form.value) } : null;
   }
 }
 

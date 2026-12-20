@@ -237,6 +237,8 @@
     "scanCategory": "Analyser {{category}}",
     "autoCleanCategory": "Nettoyer automatiquement {{category}}",
     "autoCleanColumn": "Nettoyage automatique",
+    "graceHours": "Délai de grâce du nettoyage automatique (heures)",
+    "graceHint": "Le nettoyage automatique ignore les éléments récemment modifiés pour éviter de supprimer des fichiers en cours de téléchargement ou de synchronisation. Saisissez 0 pour désactiver le délai.",
     "forceInvalidSymlinks": "Forcer le nettoyage des liens symboliques invalides",
     "forceInvalidSymlinksWarning": "Si le stockage réseau se déconnecte ou si un point de montage devient indisponible, des liens encore utiles risquent d’être supprimés.",
     "scanAndClean": "Analyser et nettoyer",

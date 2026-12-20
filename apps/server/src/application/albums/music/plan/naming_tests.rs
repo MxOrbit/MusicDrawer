@@ -38,7 +38,6 @@ async fn restart_naming_requires_the_original_members_and_current_publication() 
         providers: Arc::new(Providers::new()?),
         album_lookups: Default::default(),
         refinement_reads: Arc::new(tokio::sync::Semaphore::new(1)),
-        cleanup_grace_ms: 0,
         reload_sources: tokio::sync::mpsc::channel(1).0,
         reload_listeners: tokio::sync::mpsc::channel(1).0,
         mutation: Default::default(),

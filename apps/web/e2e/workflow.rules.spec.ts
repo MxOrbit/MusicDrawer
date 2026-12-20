@@ -60,6 +60,7 @@ test('keeps cleanup authorization explicit when copying and resetting a rule', a
   await dialog.getByRole('combobox', { name: text('rules.kind') }).selectOption('cleanup_scan');
   const auto = text('cleanup.autoCleanCategory', { category: text('cleanup.category.empty_directory') });
   await dialog.getByRole('switch', { name: auto }).check();
+  await dialog.getByLabel(text('cleanup.graceHours')).fill('12');
   await expect(dialog.getByText(text('cleanup.irreversible'))).toBeVisible();
   await dialog.getByRole('button', { name: text('rules.save') }).click();
   await expect(page.getByText(text('rules.saved'))).toBeVisible();
@@ -71,6 +72,7 @@ test('keeps cleanup authorization explicit when copying and resetting a rule', a
   await select.press('ArrowDown');
   await select.press('Enter');
   await expect(panel.getByRole('switch', { name: auto })).toBeChecked();
+  await expect(panel.getByLabel(text('cleanup.graceHours'))).toHaveValue('12');
   await expect(panel.getByRole('button', { name: text('cleanup.scanAndClean') })).toBeVisible();
   await panel.getByRole('button', { name: text('rules.reset') }).click();
   await expect(panel.getByRole('switch', { name: auto })).not.toBeChecked();

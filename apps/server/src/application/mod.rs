@@ -74,7 +74,6 @@ pub struct Application {
     providers: Arc<Providers>,
     album_lookups: tagging_match::AlbumLookups,
     refinement_reads: Arc<Semaphore>,
-    cleanup_grace_ms: i64,
     reload_sources: mpsc::Sender<oneshot::Sender<()>>,
     reload_listeners: mpsc::Sender<oneshot::Sender<()>>,
     mutation: Arc<Mutex<()>>,
@@ -89,18 +88,8 @@ impl Application {
     pub fn start_with_file_busy_timeout(
         root: PathBuf,
         store: Store,
-        providers: Providers,
-        file_busy_timeout: Duration,
-    ) -> Self {
-        Self::start_with_timeouts(root, store, providers, file_busy_timeout, 86_400_000)
-    }
-
-    pub fn start_with_timeouts(
-        root: PathBuf,
-        store: Store,
         mut providers: Providers,
         file_busy_timeout: Duration,
-        cleanup_grace_ms: i64,
     ) -> Self {
         providers.use_cooldown_store(store.clone());
         providers.use_cache(store.clone(), root.clone());
@@ -117,7 +106,6 @@ impl Application {
             providers: Arc::new(providers),
             album_lookups: Default::default(),
             refinement_reads: Arc::new(Semaphore::new(4)),
-            cleanup_grace_ms: cleanup_grace_ms.max(0),
             reload_sources,
             reload_listeners,
             mutation: Arc::new(Mutex::new(())),

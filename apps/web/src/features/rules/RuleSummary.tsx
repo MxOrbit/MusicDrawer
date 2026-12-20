@@ -90,6 +90,7 @@ export function RuleFormSummary({ form, catalogs, showWarnings = true }: {
           <Text size="xs" c="var(--md-ink-muted)">
             {t('cleanup.scanCategories')} · {list.format(cleanup.categories.map((category) => t(`cleanup.category.${category}`)))}
           </Text>
+          {automatic ? <Text size="xs">{t('cleanup.graceHours')} · {cleanup.graceHours}</Text> : null}
           {showWarnings && automatic ? <AutomaticCleanupNotice categories={cleanup.autoClean} /> : null}
           {showWarnings && cleanup.forceInvalidSymlinks ? <Text size="xs">{t('cleanup.forceInvalidSymlinksWarning')}</Text> : null}
         </Stack>
