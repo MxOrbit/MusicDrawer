@@ -124,7 +124,7 @@ function StageProgress({ stage, compact, cancelling, running }: {
           aria-valuenow={progress?.current}
           aria-valuemax={progress?.total}
         >
-          {state === 'active' ? fill : null}
+          {progress || state === 'active' ? fill : null}
         </div>
       ) : null}
     </li>

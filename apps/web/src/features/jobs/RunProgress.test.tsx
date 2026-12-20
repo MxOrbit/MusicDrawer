@@ -46,6 +46,11 @@ it('keeps phase progress mounted when reordered or made indeterminate and settle
   expect(execution).toHaveAttribute('aria-valuenow', '80');
   expect(fill()).toHaveStyle({ transform: 'scaleX(0.8)' });
 
+  rerender(view([{ ...executing, state: 'waiting' }, enumerating]));
+  expect(fill()).toHaveStyle({ transform: 'scaleX(0.8)' });
+  rerender(view([executing, enumerating]));
+  expect(fill()).toHaveStyle({ transform: 'scaleX(0.8)' });
+
   rerender(view([{ ...executing, completed: 0 }, enumerating]));
   expect(screen.getByRole('progressbar', { name: 'Processing' })).toBe(execution);
   expect(screen.getByRole('progressbar', { name: 'Finding files' })).toBe(enumeration);
