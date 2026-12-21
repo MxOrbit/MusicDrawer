@@ -521,6 +521,8 @@
     "album_attachment_failed": "앨범 첨부 파일을 처리할 수 없음",
     "album_dependency_cycle": "앨범 이동이 서로 의존하므로 건너뜀",
     "album_archive_conflict": "앨범 보관 경로 충돌",
+    "lyrics_no_match": "이 곡에 맞는 가사를 확인할 수 없습니다",
+    "lyrics_lookup_failed": "가사를 다운로드하지 못했습니다. 나중에 다시 시도하세요.",
     "refinement_changed": "편집기에서 연 뒤 파일이 변경됨",
     "duplicate_deleted": "중복 파일로 삭제됨",
     "fingerprint_unavailable": "이 서버에서 오디오 지문을 사용할 수 없음",

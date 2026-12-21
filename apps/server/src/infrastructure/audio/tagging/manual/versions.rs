@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::*;
 use crate::domain::{
-    lyrics::{LyricCarrier, LyricKind, LyricState, LyricTiming, analyze},
+    lyrics::{LyricCarrier, LyricKind, LyricState, LyricTiming, analyze, editor_language},
     refinement::{LyricEdit, LyricVersion},
 };
 
@@ -26,32 +26,6 @@ fn kind_name(kind: LyricKind) -> &'static str {
         LyricKind::Translation => "translation",
         LyricKind::Romanization => "romanization",
         LyricKind::Subtitles => "subtitles",
-    }
-}
-
-// The domain groups equivalent language names together. The editor uses
-// three-letter codes for imports, including on containers without ID3.
-fn editor_language(code: &str) -> &str {
-    match code {
-        "zh" => "zho",
-        "en" => "eng",
-        "ja" => "jpn",
-        "ko" => "kor",
-        "fr" => "fra",
-        "de" => "deu",
-        "es" => "spa",
-        "pt" => "por",
-        "ru" => "rus",
-        "it" => "ita",
-        "nl" => "nld",
-        "pl" => "pol",
-        "tr" => "tur",
-        "hi" => "hin",
-        "th" => "tha",
-        "vi" => "vie",
-        "id" => "ind",
-        "ar" => "ara",
-        _ => code,
     }
 }
 

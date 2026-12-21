@@ -1,3 +1,21 @@
+.lookups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr));
+  gap: var(--mantine-spacing-xs);
+}
+
+.lookups button {
+  min-width: 0;
+  height: auto;
+  min-height: var(--button-height);
+  padding: 6px;
+}
+
+.lookups :global(.mantine-Button-label) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .layout {
   display: flex;
   flex-direction: column;

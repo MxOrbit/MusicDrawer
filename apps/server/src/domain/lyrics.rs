@@ -3,6 +3,7 @@
 
 mod encoding;
 mod parse;
+pub(crate) mod search;
 
 #[cfg(test)]
 mod tests;
@@ -276,6 +277,32 @@ fn language_code(raw: &str) -> Evidence<String> {
         Evidence::Value(canonical.into())
     } else {
         Evidence::Conflict
+    }
+}
+
+// The domain groups equivalent language names together. The editor uses
+// three-letter codes for imports, including on containers without ID3.
+pub(crate) fn editor_language(code: &str) -> &str {
+    match code {
+        "zh" => "zho",
+        "en" => "eng",
+        "ja" => "jpn",
+        "ko" => "kor",
+        "fr" => "fra",
+        "de" => "deu",
+        "es" => "spa",
+        "pt" => "por",
+        "ru" => "rus",
+        "it" => "ita",
+        "nl" => "nld",
+        "pl" => "pol",
+        "tr" => "tur",
+        "hi" => "hin",
+        "th" => "tha",
+        "vi" => "vie",
+        "id" => "ind",
+        "ar" => "ara",
+        _ => code,
     }
 }
 

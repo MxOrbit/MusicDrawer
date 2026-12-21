@@ -3,8 +3,10 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { IconArrowBackUp, IconEraser } from '@tabler/icons-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useApi } from '../../../api/ApiProvider';
 import { ApiError } from '../../../api/errors';
 import { isJobActive } from '../../../api/types';
+import { reasonLabel } from '../../jobs/labels';
 import { CoverEditor, LockToggle, type LockToggleProps } from './Cover';
 import { forgetDraft, recallDraft, rememberDraft } from './draftCache';
 import { EditorFooter } from './EditorFooter';
@@ -28,6 +30,7 @@ import {
   type FileDraft,
 } from './fileDraft';
 import { LyricVersions } from './LyricVersions';
+import { LyricSearch } from './LyricSearch';
 import { OnlineMatch } from './OnlineMatch';
 import { editorKeys, useEditorApi, useEditorFile, useEditorJob } from './queries';
 import type { EditableTags, EditField, EditorCallbacks, EditorFile, Job, TagField, TagPatch } from './types';
@@ -40,9 +43,8 @@ const TEXT_FIELDS = FILE_FIELDS.filter((field) => field !== 'lyrics');
 type Phase =
   | { kind: 'idle' }
   /** Keep the submitted draft until the job finishes so a failed write can be retried. */
-  | { kind: 'queued'; job: Job; shown: EditorFile; submitted: FileDraft }
-  | { kind: 'done'; job: Job }
-  | { kind: 'failed'; job: Job };
+  | { kind: 'queued'; job: Job; shown: EditorFile; submitted: FileDraft; download?: boolean }
+  | { kind: 'done' | 'failed'; job: Job; download?: boolean; reason?: string | null };
 
 interface FileTagsEditorProps extends EditorCallbacks {
   fileId: string;
@@ -61,7 +63,16 @@ export function FileTagsEditor({ fileId, onJobCreated, onViewJob, onDirtyChange,
   const [draft, setDraft] = useState<FileDraft>({});
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
   const [readingCover, setReadingCover] = useState(false);
-  const [online, setOnline] = useState(false);
+  const [online, setOnline] = useState<'tags' | 'lyrics' | null>(null);
+  const { queueLyrics, lookupJobFiles } = useApi();
+  const download = useMutation({
+    mutationFn: queueLyrics,
+    retry: false,
+    onSuccess: (job) => {
+      setPhase({ kind: 'queued', job, shown: query.data!, submitted: {}, download: true });
+      onJobCreated(job);
+    },
+  });
   const [unchanged, setUnchanged] = useState(false);
   const [outdatedDraft, setOutdatedDraft] = useState(false);
   const restoredFor = useRef<string | null>(null);
@@ -106,14 +117,17 @@ export function FileTagsEditor({ fileId, onJobCreated, onViewJob, onDirtyChange,
     }
     finishedJob.current = job.id;
     const saved = job.result === 'succeeded' && job.failed === 0 && job.skipped === 0;
-    void refetchFile().then(({ data }) => {
-      if (!saved && data?.revision === phase.shown.revision && !recallDraft(fileId)) {
+    const outcome = phase.download && !saved
+      ? lookupJobFiles(job.id, [fileId]).then(rows => rows[0]?.result.reason).catch(() => null)
+      : null;
+    void Promise.all([refetchFile(), outcome]).then(([{ data }, reason]) => {
+      if (!phase.download && !saved && data?.revision === phase.shown.revision && !recallDraft(fileId)) {
         rememberDraft(fileId, data.revision, phase.submitted);
         setDraft(phase.submitted);
       }
-      setPhase({ kind: saved ? 'done' : 'failed', job });
+      setPhase({ kind: saved ? 'done' : 'failed', job, download: phase.download, reason });
     });
-  }, [fileId, jobQuery.data, phase, refetchFile]);
+  }, [fileId, jobQuery.data, phase, refetchFile, lookupJobFiles]);
 
   const dirty = isDirty(draft) && phase.kind !== 'queued';
   useEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange]);
@@ -175,7 +189,7 @@ export function FileTagsEditor({ fileId, onJobCreated, onViewJob, onDirtyChange,
   }
 
   const file = phase.kind === 'queued' ? { ...phase.shown, locked_fields: query.data.locked_fields } : query.data;
-  const locked = readingCover || phase.kind === 'queued' || save.isPending || lockSave.isPending || query.isFetching;
+  const locked = readingCover || phase.kind === 'queued' || save.isPending || download.isPending || lockSave.isPending || query.isFetching;
   const changes = changeCount(draft);
   const conflict = editorErrorCode(save.error) === 'refinement_changed';
   const lockedFields = file.locked_fields ?? [];
@@ -251,8 +265,13 @@ export function FileTagsEditor({ fileId, onJobCreated, onViewJob, onDirtyChange,
               </Button>
             </Alert>
           ) : null}
+          <Text size="xs" c="dimmed">
+            {t('onlineMatch.lockTiming')} {t('fileEdit.lockHint')}
+          </Text>
           <CoverEditor
+            key={JSON.stringify([file.file_id, file.revision])}
             file={file}
+            draft={draft}
             cover={phase.kind === 'queued' ? phase.submitted.cover : draft.cover}
             disabled={locked}
             lock={lockFor('artwork')}
@@ -261,10 +280,25 @@ export function FileTagsEditor({ fileId, onJobCreated, onViewJob, onDirtyChange,
             onRemove={() => edit(removeCover(file, draft))}
             onRestore={() => edit(undoCover(draft))}
           />
-          <Button variant="light" size="sm" aria-expanded={online} onClick={() => setOnline(!online)}>
-            {t('fileEdit.online')}
-          </Button>
-          {online && <OnlineMatch file={file} draft={draft} onChange={edit} disabled={locked} />}
+          <div className={classes.lookups}>
+            {(['tags', 'lyrics'] as const).map(mode => (
+              <Button key={mode} variant={online === mode ? 'filled' : 'light'} size="sm" aria-expanded={online === mode}
+                onClick={() => setOnline(online === mode ? null : mode)}>
+                {t(mode === 'tags' ? 'fileEdit.online' : 'lyricSearch.open')}
+              </Button>
+            ))}
+          </div>
+          {online === 'tags' && <OnlineMatch file={file} draft={draft} onChange={edit} disabled={locked} />}
+          {online === 'lyrics' && (
+            <LyricSearch key={file.revision} file={file} draft={draft} disabled={locked}
+              onImport={change => edit(withLyricEdits(draft, [...(draft.lyric_edits ?? []), change]))}
+              onQueue={download.mutate}
+            />
+          )}
+          {download.isError && <ErrorNote error={download.error} onRetry={() => {
+            download.reset();
+            void query.refetch();
+          }} retryLabel={t('fileEdit.reload')} />}
           <ul className={classes.fields} aria-label={t('fileEdit.tagList')}>
             {TEXT_FIELDS.map((field) => (
               <FieldRow
@@ -337,16 +371,21 @@ function FooterStatus({
     return (
       <span className={classes.statusLine}>
         <Loader size={12} />
-        {t('fileEdit.saving')}
+        {t(phase.kind === 'queued' && phase.download ? 'lyricSearch.downloading' : 'fileEdit.saving')}
+        {phase.kind === 'queued' && phase.download && onViewJob && (
+          <Button variant="subtle" size="compact-xs" onClick={() => onViewJob(phase.job)}>{t('fileEdit.viewJob')}</Button>
+        )}
       </span>
     );
   }
   if (phase.kind === 'done' || phase.kind === 'failed') {
     const job = phase.job;
+    let label = phase.kind === 'done' ? 'fileEdit.saved' : 'fileEdit.notSaved';
+    if (phase.download && job.unchanged > 0) label = 'lyricSearch.existing';
     return (
       <span className={classes.statusLine}>
         <Text span size="xs" c={phase.kind === 'done' ? undefined : 'red'}>
-          {phase.kind === 'done' ? t('fileEdit.saved') : t('fileEdit.notSaved')}
+          {phase.reason ? reasonLabel(t, phase.reason) : t(label)}
         </Text>
         {onViewJob === undefined ? null : (
           <Button variant="subtle" size="compact-xs" onClick={() => onViewJob(job)}>

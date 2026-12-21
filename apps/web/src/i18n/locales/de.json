@@ -521,6 +521,8 @@
     "album_attachment_failed": "Albumdatei konnte nicht verarbeitet werden",
     "album_dependency_cycle": "Übersprungen, weil die Albumverschiebungen voneinander abhängen",
     "album_archive_conflict": "Konflikt beim Archivieren des Albums",
+    "lyrics_no_match": "Kein eindeutig passender Liedtext gefunden",
+    "lyrics_lookup_failed": "Liedtext konnte nicht geladen werden. Versuche es später erneut.",
     "refinement_changed": "Datei wurde nach dem Öffnen im Editor geändert",
     "duplicate_deleted": "Als Duplikat gelöscht",
     "fingerprint_unavailable": "Audiofingerabdrücke sind auf diesem Server nicht verfügbar",

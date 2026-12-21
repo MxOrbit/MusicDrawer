@@ -235,7 +235,7 @@ function writeEditorFixture(musicRoot: string): void {
   benchFiles.forEach((file, index) => {
     writeFileSync(
       join(benchFolder, file),
-      wavFile({ artist: benchArtist, title: `Bench ${index + 1}`, album: benchAlbum, track: index + 1 }),
+      wavFile({ artist: benchArtist, title: `Bench ${index + 1}`, album: benchAlbum, track: index + 1 }, 5000),
     );
   });
 }

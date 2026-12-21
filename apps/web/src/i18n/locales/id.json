@@ -521,6 +521,8 @@
     "album_attachment_failed": "Lampiran album tidak dapat diproses",
     "album_dependency_cycle": "Dilewati karena pemindahan album saling bergantung",
     "album_archive_conflict": "Konflik saat mengarsipkan album",
+    "lyrics_no_match": "Tidak ada kecocokan lirik yang meyakinkan",
+    "lyrics_lookup_failed": "Gagal mengunduh lirik. Coba lagi nanti.",
     "refinement_changed": "File berubah setelah dibuka di editor",
     "duplicate_deleted": "Dihapus karena merupakan duplikat",
     "fingerprint_unavailable": "Sidik jari audio tidak tersedia di server ini",

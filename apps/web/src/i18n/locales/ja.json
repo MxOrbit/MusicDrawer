@@ -521,6 +521,8 @@
     "album_attachment_failed": "アルバムの添付ファイルを処理できませんでした",
     "album_dependency_cycle": "アルバムの移動が互いに依存しているためスキップしました",
     "album_archive_conflict": "アルバムの整理中に競合が発生しました",
+    "lyrics_no_match": "この曲に一致する歌詞を確認できませんでした",
+    "lyrics_lookup_failed": "歌詞を取得できません。後で再試行してください。",
     "refinement_changed": "エディターで開いた後にファイルが変更されました",
     "duplicate_deleted": "重複ファイルとして削除しました",
     "fingerprint_unavailable": "このサーバーでは音響指紋を利用できません",

@@ -52,6 +52,33 @@ impl Drop for CatalogFixture {
     }
 }
 
+#[tokio::test]
+async fn release_search_reports_when_the_source_can_be_retried() -> Result<()> {
+    let catalog = CatalogFixture::start(
+        |_| Router::new().fallback(|| async { StatusCode::BAD_GATEWAY }),
+        |providers, _| Ok(providers),
+    )
+    .await?;
+    let uri = "/api/refinement/releases?source=musicbrainz&q=%2317&kind=album";
+    for _ in 0..4 {
+        let response = catalog.fixture.request("GET", uri, Value::Null).await?;
+        if response.status() == StatusCode::SERVICE_UNAVAILABLE {
+            let seconds = response.headers()[header::RETRY_AFTER]
+                .to_str()?
+                .parse::<u64>()?;
+            assert!(seconds > 0);
+            let body = to_bytes(response.into_body(), 1024).await?;
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body)?,
+                json!({"code":"catalog_paused"})
+            );
+            return Ok(());
+        }
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    }
+    anyhow::bail!("search did not surface the provider backoff")
+}
+
 fn seed(fixture: &Fixture, path: &str, artist: &str) -> Result<()> {
     let path = fixture.root.path().join(path);
     write_wav(&path, TITLE, None)?;

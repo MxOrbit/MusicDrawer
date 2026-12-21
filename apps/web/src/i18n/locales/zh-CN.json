@@ -521,6 +521,8 @@
     "album_attachment_failed": "无法处理专辑附件",
     "album_dependency_cycle": "专辑移动互相依赖，已跳过",
     "album_archive_conflict": "专辑归档冲突",
+    "lyrics_no_match": "未找到能确认匹配这首歌的歌词",
+    "lyrics_lookup_failed": "歌词下载失败，请稍后重试。",
     "refinement_changed": "文件在编辑器中打开后发生了变化",
     "duplicate_deleted": "已作为重复文件删除",
     "fingerprint_unavailable": "此服务器不支持音频指纹",

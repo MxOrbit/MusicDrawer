@@ -865,6 +865,8 @@ async fn resume(
         refinement::locks,
         refinement::release_cover,
         refinement::release_lyrics,
+        refinement::search_lyrics,
+        refinement::create_lyrics_job,
         refinement::cover,
         refinement::catalogs,
         refinement::search_releases,

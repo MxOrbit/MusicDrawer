@@ -66,7 +66,7 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
 
   function unwrap<T>(result: { data?: T; error?: unknown; response: Response }): T {
     if (result.data === undefined) {
-      throw apiErrorFrom(result.response.status, result.error);
+      throw apiErrorFrom(result.response.status, result.error, result.response.headers.get('Retry-After'));
     }
     return result.data;
   }
@@ -326,6 +326,14 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       signal?: AbortSignal,
     ): Promise<ReleaseSummary[]> {
       return unwrap(await client.GET('/api/refinement/releases', { params: { query }, signal, cache: 'no-store' }));
+    },
+
+    async searchLyrics(query: { title: string; artist?: string; language?: string }, signal?: AbortSignal) {
+      return unwrap(await client.GET('/api/refinement/lyrics', { params: { query }, signal, cache: 'no-store' }));
+    },
+
+    async queueLyrics(body: { file_id: string; revision: string; title: string; artist: string; language?: string }): Promise<Job> {
+      return unwrap(await client.POST('/api/refinement/lyrics/jobs', { body }));
     },
 
     async getReleaseLyrics(source: Catalog, id: string, query: {

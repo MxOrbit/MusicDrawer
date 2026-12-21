@@ -141,6 +141,14 @@ impl Document {
 }
 
 pub(super) fn analyze(input: &str, extension: &str) -> Parsed<LyricAnalysis> {
+    analyze_with_lines(input, extension, |_| {})
+}
+
+pub(super) fn analyze_with_lines(
+    input: &str,
+    extension: &str,
+    on_line: impl FnMut(&str),
+) -> Parsed<LyricAnalysis> {
     let extension = supported_extension(extension)?;
     if input.chars().any(text::corrupt) || super::encoding::mojibake(input) {
         return Err(LyricIssue::CorruptText);
@@ -149,7 +157,7 @@ pub(super) fn analyze(input: &str, extension: &str) -> Parsed<LyricAnalysis> {
     let input = input.trim_matches(text::blank);
     if !input.is_empty() {
         match extension {
-            "lrc" => lrc(input, &mut document)?,
+            "lrc" => lrc(input, &mut document, on_line)?,
             "srt" => subtitles::srt(input, &mut document)?,
             "ass" => subtitles::ass(input, &mut document)?,
             "vtt" => subtitles::vtt(input, &mut document)?,
@@ -166,7 +174,7 @@ fn lines(input: &str) -> impl Iterator<Item = &str> {
         .map(|line| line.trim_matches(text::blank))
 }
 
-fn lrc(input: &str, document: &mut Document) -> Parsed<()> {
+fn lrc(input: &str, document: &mut Document, mut on_line: impl FnMut(&str)) -> Parsed<()> {
     let mut previous_word_end = None;
     for mut line in lines(input) {
         let mut first = None;
@@ -203,6 +211,7 @@ fn lrc(input: &str, document: &mut Document) -> Parsed<()> {
             line = rest.trim_start_matches(text::blank);
         }
         let body = text::body(line, text::Style::Lrc)?;
+        on_line(line);
         let timed = first.or(body.first_word);
         if document.line(&body, timed.is_some())
             && let Some(start) = timed

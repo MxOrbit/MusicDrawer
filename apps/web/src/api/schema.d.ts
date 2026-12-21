@@ -838,6 +838,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/refinement/lyrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Search by song title and optional artist. Each result includes the complete lyric. */
+        get: operations["search_refinement_lyrics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/refinement/lyrics/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Queue a lookup and append a matching embedded lyric to the inspected file. */
+        post: operations["create_refinement_lyrics_job"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/refinement/preview": {
         parameters: {
             query?: never;
@@ -1498,6 +1532,14 @@ export interface components {
             /** @description Remember the release's cache preference on first acceptance. Defaults to false. */
             remember_configuration?: boolean | null;
         };
+        CreateRefinementLyricsJob: {
+            artist: string;
+            file_id: string;
+            /** @description ISO 639-2/T language (e.g. zho or eng). Omit for all languages. */
+            language?: string | null;
+            revision: string;
+            title: string;
+        };
         CreateRule: {
             config: components["schemas"]["RuleConfig"];
             name: string;
@@ -1954,6 +1996,17 @@ export interface components {
         LookupOutcome: "found" | "no_data" | "no_match" | "failed" | "not_queried";
         /** @enum {string} */
         LoserDisposition: "standard_path" | "move_to_directory" | "keep" | "delete";
+        LyricCandidate: {
+            album?: string | null;
+            artist?: string | null;
+            /** Format: int64 */
+            duration_ms?: number | null;
+            language?: string | null;
+            source: string;
+            text: string;
+            timed: boolean;
+            title: string;
+        };
         LyricEdit: {
             /** @description Omit to add a version. */
             id?: string | null;
@@ -4784,6 +4837,109 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TagField"][];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    search_refinement_lyrics: {
+        parameters: {
+            query: {
+                title: string;
+                artist?: string;
+                /** @description ISO 639-2/T language (e.g. zho or eng). Omit for all languages, including unknown. */
+                language?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LyricCandidate"][];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_refinement_lyrics_job: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateRefinementLyricsJob"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
                 };
             };
             400: {

@@ -44,7 +44,7 @@ mod provider_mp4;
 pub(super) use manual::cover as supported_cover;
 pub(crate) use manual::{
     EditPrecondition, InvalidLyricEdit, RefinementRead, inspect_edit_precondition,
-    inspect_inventory_edit, plan_inventory_edit, read_inventory_cover,
+    inspect_inventory_edit, plan_inventory_edit, plan_inventory_lyrics, read_inventory_cover,
 };
 pub use manual::{inspect_edit, plan_edit, read_cover};
 mod selection;

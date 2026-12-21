@@ -522,6 +522,8 @@
     "album_attachment_failed": "Impossibile elaborare l’allegato dell’album",
     "album_dependency_cycle": "Saltato perché gli spostamenti degli album dipendono l’uno dall’altro",
     "album_archive_conflict": "Conflitto durante l’archiviazione dell’album",
+    "lyrics_no_match": "Nessuna corrispondenza affidabile per il testo",
+    "lyrics_lookup_failed": "Download del testo non riuscito. Riprova più tardi.",
     "refinement_changed": "Il file è cambiato dopo l’apertura nell’editor",
     "duplicate_deleted": "Eliminato come duplicato",
     "fingerprint_unavailable": "Le impronte audio non sono disponibili su questo server",

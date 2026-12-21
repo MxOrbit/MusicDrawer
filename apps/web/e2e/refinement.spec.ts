@@ -3,7 +3,7 @@ import { expect, type Page } from '@playwright/test';
 import { fileBrowser, inspector, knownJobIds, newJobSince, openLibrary, rowCheckbox, runSelectionAction } from './support/console.ts';
 import { EDITOR_FIXTURE, FIXTURE_ALBUM, FIXTURE_ARTIST } from './support/fixture.ts';
 import { allItems, readFolder, scanFolder, waitForCompletion } from './support/jobs.ts';
-import { text } from './support/text.ts';
+import { text, useLocale } from './support/text.ts';
 
 const { studio, studioFiles, bench, benchFiles, benchArtist, benchAlbum } = EDITOR_FIXTURE;
 
@@ -188,4 +188,92 @@ test('combines a catalog field with a local cover and translation while respecti
   await expect(panel.getByRole('img', { name: text('fileEdit.coverOf', { name: benchFiles[1] }) })).toBeVisible();
   await panel.getByText(text('lyricVersions.preview'), { exact: true }).click();
   await expect(panel.getByText('[00:02.00]中文歌词')).toBeVisible();
+});
+
+test('keeps long release titles and cover selection inside narrow inspectors, including after a source outage', async ({ page, request }) => {
+  await scanFolder(request, bench);
+  const title = 'VeryLongUnbrokenReleaseTitle'.repeat(16);
+  await page.addInitScript(() => localStorage.setItem('musicdrawer.language', 'zh-CN'));
+  useLocale('zh-CN');
+  let paused = true;
+  await page.route('**/api/refinement/releases?*', route => {
+    if (paused) {
+      paused = false;
+      return route.fulfill({ status: 503, headers: { 'Retry-After': '60' }, json: { code: 'catalog_paused' } });
+    }
+    return route.fulfill({ json: [{
+      source: 'musicbrainz', id: '2b3c4d5e-6f70-4a81-9b92-a3b4c5d6e7f8', title, artist: FIXTURE_ARTIST, date: '2020', format: 'CD',
+    }] });
+  });
+  await page.route('**/api/refinement/releases/*/*/cover', route => route.fulfill({
+    contentType: 'image/png',
+    body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABIAAAAaCAIAAAA1/5ttAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAHElEQVR4nGP8w0AOYCFL16i2UW2j2ka1jWojAAChfgFiXdbFvAAAAABJRU5ErkJggg==', 'base64'),
+  }));
+  try {
+    for (const width of [1280, 360]) {
+      await page.setViewportSize({ width, height: 820 });
+      await openLibrary(page, bench);
+      const panel = await openFile(page, benchFiles[0]);
+      const button = (name: string) => panel.getByRole('button', { name, exact: true });
+      for (const mode of ['fileEdit.online', 'onlineMatch.findCover']) {
+        await button(text(mode)).click();
+        const search = button(text('releaseMatch.search'));
+        await search.click();
+        if (width === 1280 && mode === 'fileEdit.online') {
+          const alert = panel.getByRole('alert');
+          await expect(alert).toContainText('MusicBrainz');
+          await expect(alert).toContainText(text('editorCommon.errors.catalog_paused'));
+          await expect(alert).toContainText(/\d+:\d+/);
+          await expect(alert.getByRole('button')).toHaveCount(0);
+          await search.click();
+        }
+        const list = panel.getByRole('list', { name: text('releaseMatch.results') });
+        const pick = list.getByRole('button');
+        await expect(pick).toBeVisible();
+        await pick.scrollIntoViewIfNeeded();
+        await expect(pick).toBeInViewport({ ratio: 1 });
+        expect(await list.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+        await expect.poll(() => list.locator('img').evaluateAll(images => images.some(image =>
+          image instanceof HTMLImageElement && image.naturalWidth > 0))).toBe(true);
+        await pick.click();
+        await expect(button(text('fileEdit.save'))).toBeDisabled();
+        if (mode === 'onlineMatch.findCover') {
+          await button(text('onlineMatch.useCover')).click();
+          await expect(button(text('fileEdit.save'))).toBeEnabled();
+          await button(text('fileEdit.discard')).click();
+        }
+        await button(text(mode)).click();
+      }
+    }
+  } finally {
+    useLocale('en');
+  }
+});
+
+test('filters lyrics independently and downloads a new language through the job queue', async ({ page, request }) => {
+  await scanFolder(request, bench);
+  await openLibrary(page, bench);
+  const panel = await openFile(page, benchFiles[1]);
+  const button = (name: string) => panel.getByRole('button', { name, exact: true });
+  await button(text('lyricSearch.open')).click();
+  const search = panel.getByRole('search', { name: text('lyricSearch.open') });
+  const language = search.getByRole('combobox');
+  await language.selectOption('zho');
+  await search.getByRole('button', { name: text('releaseMatch.search') }).click();
+  const results = panel.getByRole('list', { name: text('releaseMatch.results') });
+  await expect(results.getByRole('button')).toHaveCount(1);
+  await expect(results).toContainText('微风吹过');
+  await results.getByRole('button').click();
+  await button(text('lyricVersions.stage')).click();
+  await expect(button(text('lyricSearch.queue'))).toBeDisabled();
+  await button(text('fileEdit.discard')).click();
+  await language.selectOption('jpn');
+  await expect(results).toHaveCount(0);
+  const before = await knownJobIds(request);
+  await button(text('lyricSearch.queue')).click();
+  await waitForCompletion(request, await newJobSince(request, before, 'refine'));
+  await openLibrary(page, bench);
+  await openFile(page, benchFiles[1]);
+  await expect(panel.getByText(/あしたもここで/)).toHaveCount(1);
+  await expect(panel.getByText(/微风吹过/)).toHaveCount(0);
 });

@@ -37,6 +37,7 @@ unicode-normalization = "0.1"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 walkdir = "2"
+whatlang = "0.18"
 zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
 
 # Keep ARMv5TE portable across toolchains with different C atomic helpers.

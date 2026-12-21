@@ -1,37 +1,62 @@
-.form {
-  display: grid;
-  grid-template-columns: minmax(9rem, 14rem) auto minmax(10rem, 1fr) auto;
-  align-items: end;
-  gap: var(--mantine-spacing-sm);
+.panel {
+  container-type: inline-size;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
-@media (max-width: 48em) {
+.form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: end;
+  gap: var(--mantine-spacing-xs);
+}
+
+.form > * {
+  min-width: 0;
+}
+
+@container (min-width: 22rem) {
   .form {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr) auto;
   }
 }
 
+@container (min-width: 46rem) {
+  .form {
+    grid-template-columns: minmax(9rem, 14rem) auto minmax(0, 1fr) auto;
+  }
+}
+
+.hint {
+  padding-inline-start: var(--mantine-spacing-xs);
+  border-inline-start: 2px solid var(--md-accent);
+}
+
 .results {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--mantine-spacing-xs);
+  max-height: clamp(16rem, 45dvh, 28rem);
+  overflow-y: auto;
   margin: 0;
   padding: 0;
   list-style: none;
-  border: 1px solid var(--md-rule);
-  border-radius: var(--mantine-radius-md);
 }
 
 .result {
-  display: flex;
+  display: grid;
+  grid-template-columns: clamp(3.5rem, 18cqi, 5rem) minmax(0, 1fr) max-content;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--mantine-spacing-sm);
-  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
-  border-bottom: 1px solid var(--md-rule);
+  gap: var(--mantine-spacing-xs);
+  padding: var(--mantine-spacing-xs);
+  border: 1px solid var(--md-rule);
+  border-radius: var(--mantine-radius-md);
+  background: var(--md-surface);
 }
 
-.result:last-child {
-  border-bottom: 0;
+.result:focus-within,
+.result[data-selected] {
+  border-color: var(--md-accent);
 }
 
 .result[data-selected] {
@@ -40,6 +65,19 @@
 
 .resultText {
   min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+}
+
+@container (max-width: 24rem) {
+  .result {
+    grid-template-columns: 3.5rem minmax(0, 1fr);
+  }
+
+  .choose {
+    grid-column: 1 / -1;
+  }
 }
 
 .detail {

@@ -51,6 +51,19 @@ impl std::fmt::Display for ProviderRequestError {
 
 impl std::error::Error for ProviderRequestError {}
 
+#[derive(Debug)]
+pub(crate) struct ProviderBackoff(pub i64);
+
+impl fmt::Display for ProviderBackoff {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            out,
+            "provider is backing off after repeated upstream failures until {}",
+            self.0
+        )
+    }
+}
+
 pub(crate) struct ProviderCooldown {
     pub at: i64,
     pub wait: RateWait,
@@ -567,7 +580,7 @@ impl Http {
                             return Err(ProviderRequestError::Upstream(
                                 StatusCode::SERVICE_UNAVAILABLE,
                             ))
-                            .context("provider is backing off after repeated upstream failures");
+                            .context(ProviderBackoff(deadline.unix_ms));
                         }
                         // An archive lookup can park its live request instead
                         // of spending a file retry on an open endpoint gate.

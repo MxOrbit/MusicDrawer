@@ -7,6 +7,7 @@ use lofty::picture::PictureInformation;
 use lofty::tag::items::Timestamp;
 
 use super::*;
+use crate::domain::lyrics::search::{LyricCandidate, LyricSearch, select};
 use crate::domain::refinement::{
     EditField, EditableTags, RefinementFile, RevisionChanged, TagPatch,
 };
@@ -380,6 +381,48 @@ pub(crate) fn plan_inventory_edit(
         anyhow::Error::new(RevisionChanged).context("requested tag fields changed after review")
     );
     plan_from_input(input, &tagged, native, patch, Some(Report::new(&[], &[])))
+}
+
+pub(crate) fn plan_inventory_lyrics(
+    root: &Path,
+    path: &str,
+    identity: &str,
+    revision: &str,
+    query: &LyricSearch,
+    candidates: Vec<LyricCandidate>,
+) -> Result<Plan> {
+    let input = Input::open_inventory(root, path, identity)
+        .map_err(stale_path)
+        .context(RefinementRead)?;
+    ensure!(input.revision()? == revision, RevisionChanged);
+    let tagged = input.tagged().context(RefinementRead)?;
+    let duration = u64::try_from(tagged.properties().duration().as_millis()).ok();
+    let candidate = duration.filter(|&ms| ms > 0).and_then(|ms| {
+        let album = local(&tagged, &[ItemKey::AlbumTitle]);
+        select(candidates, query, album.as_deref(), ms)
+    });
+    let done = |status, reason| {
+        let item = result(root, path, &input.identity, status, reason)?;
+        input.check()?;
+        Ok(Plan::Done(item))
+    };
+    let Some(candidate) = candidate else {
+        return done(ItemStatus::Skipped, Some("lyrics_no_match"));
+    };
+    let native = input.native_tag(&tagged).context(RefinementRead)?;
+    let mut versions = versions::list(&native)?;
+    sidecars::append(&input, &mut versions)?;
+    if versions
+        .iter()
+        .any(|existing| candidate.already_present(existing))
+    {
+        return done(ItemStatus::Unchanged, None);
+    }
+    let patch = TagPatch {
+        lyric_edits: vec![candidate.into_edit()],
+        ..Default::default()
+    };
+    plan_from_input(input, &tagged, native, &patch, Some(Report::new(&[], &[])))
 }
 
 fn plan_from_input(

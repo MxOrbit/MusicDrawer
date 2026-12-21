@@ -7,7 +7,7 @@ import { editorMessages } from './messages';
 import type { Catalog, EditorApi, EditorFile, EditorRelease, FileRecord, Job, RefinementPreview, RefinementRequest } from './types';
 import type { ReactElement } from 'react';
 
-type TestEditorApi = EditorApi & Pick<Api, 'getJobConfiguration' | 'getReleaseLyrics'>;
+type TestEditorApi = EditorApi & Pick<Api, 'getJobConfiguration' | 'getReleaseLyrics' | 'searchLyrics' | 'queueLyrics' | 'lookupJobFiles'>;
 
 /** Makes the editor's own English messages available to tests before the shell merges them. */
 export function loadEditorMessages(): void {
@@ -74,6 +74,9 @@ export function createFakeEditor(state: FakeEditorState = {}): FakeEditor {
     },
     refinementCoverUrl: (fileId, revision) => `/api/refinement/cover?file_id=${fileId}&revision=${revision}`,
     async getReleaseLyrics() { return null; },
+    async searchLyrics() { return []; },
+    async lookupJobFiles() { return []; },
+    async queueLyrics() { throw new Error('Unexpected lyrics job'); },
     async getReleaseCover() { return null; },
     async updateTagLocks({ file_id, locked_fields }) {
       const file = state.files?.[file_id];

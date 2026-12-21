@@ -10,6 +10,8 @@ const KNOWN_CODES = [
   'catalog_verification_required',
   'catalog_unavailable',
   'catalog_failed',
+  'catalog_paused',
+  'lyrics_locked',
   'release_not_found',
 ] as const;
 

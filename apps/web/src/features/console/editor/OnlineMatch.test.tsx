@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react';
+import { fireEvent, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
@@ -75,6 +75,8 @@ describe('OnlineMatch', () => {
     await user.click(screen.getByRole('checkbox', { name: 'Title' }));
     await user.click(screen.getByRole('checkbox', { name: 'Composer' }));
     await user.click(screen.getByRole('checkbox', { name: 'Track number' }));
+    expect(screen.getByText(/Fields to merge/)).toHaveTextContent('Title');
+    expect(screen.getByText(/Fields to merge/)).not.toHaveTextContent('Artist');
     expect(onChange).not.toHaveBeenCalled();
     await user.click(merge);
     expect(onChange).toHaveBeenCalledWith({
@@ -117,7 +119,9 @@ describe('OnlineMatch', () => {
     const image = new Blob([Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0))], { type: 'image/png' });
     const { user, chooseRelease, getReleaseCover, getReleaseLyrics, onChange } = setup([], image);
     const picker = await chooseRelease();
-    expect(await screen.findByRole('img', { name: 'Cover art' })).toHaveAttribute('src', `data:image/png;base64,${base64}`);
+    const preview = await screen.findByRole('img', { name: 'Cover art' });
+    expect(preview).toHaveAttribute('src', `data:image/png;base64,${base64}`);
+    fireEvent.load(preview);
     expect(getReleaseCover).toHaveBeenCalledWith('musicbrainz', RELEASE_ID, expect.any(AbortSignal));
     expect(onChange).not.toHaveBeenCalled();
     await user.click(screen.getByRole('button', { name: 'Use cover' }));

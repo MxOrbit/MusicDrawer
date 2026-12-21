@@ -1,15 +1,14 @@
-import { Button, Checkbox, Group, Loader, NativeSelect, Text } from '@mantine/core';
+import { Button, Checkbox, NativeSelect, Text } from '@mantine/core';
 import { IconLock } from '@tabler/icons-react';
-import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { catalogName } from '../../tagging/catalogs';
-import { ErrorNote } from './ErrorNote';
+import { CoverPreview } from './CoverPreview';
 import { FILE_FIELDS, parseValue, storedValue } from './fields';
-import { coverMime, MAX_COVER_BYTES, setCover, shownText, typeValue, withLyricEdits, type FileDraft } from './fileDraft';
-import { FindRelease } from './FindRelease';
+import { setCover, shownText, typeValue, withLyricEdits, type FileDraft } from './fileDraft';
+import { fileSearchTerms, FindRelease } from './FindRelease';
 import { OnlineLyrics } from './OnlineLyrics';
-import { useEditorApi, useEditorRelease } from './queries';
+import { useEditorRelease } from './queries';
 import { releaseValue } from './reach';
 import type { EditField, EditorFile, EditorRelease, ReleaseSummary } from './types';
 import classes from './OnlineMatch.module.css';
@@ -31,36 +30,28 @@ function Search(props: Props) {
   const [preferCache, setPreferCache] = useState(true);
   const [attempt, setAttempt] = useState(0);
   const query = useEditorRelease(chosen?.source ?? null, chosen?.id ?? null, preferCache, attempt);
-  const current = (field: EditField) => shownText(file, draft, field);
-  const local = {
-    album: current('album'),
-    artist: current('album_artist') || current('artist'),
-    year: current('date').slice(0, 4),
-    fileCount: 1,
-  };
 
   return (
     <fieldset className={classes.panel} disabled={disabled}>
-      <div className={classes.search} onSubmitCapture={() => setChosen(null)}>
-        <FindRelease
-          local={local}
-          firstTitle={current('title') || file.path.split('/').pop()?.replace(/\.[^.]+$/, '') || ''}
-          chosen={chosen}
-          preferCache={preferCache}
-          onPreferCacheChange={setPreferCache}
-          onChoose={(release) => {
-            setChosen(release);
-            setAttempt((value) => value + 1);
-          }}
-          release={{
-            loading: query.isPending,
-            error: query.error,
-            retry: () => void query.refetch(),
-            // This editor shows a track picker in place of the batch file count comparison.
-            data: undefined,
-          }}
-        />
-      </div>
+      <FindRelease
+        mode="single"
+        {...fileSearchTerms(file, draft)}
+        onSearch={() => setChosen(null)}
+        chosen={chosen}
+        preferCache={preferCache}
+        onPreferCacheChange={setPreferCache}
+        onChoose={(release) => {
+          setChosen(release);
+          setAttempt((value) => value + 1);
+        }}
+        release={{
+          loading: query.isPending,
+          error: query.error,
+          retry: () => void query.refetch(),
+          // This editor shows a track picker in place of the batch file count comparison.
+          data: undefined,
+        }}
+      />
       {query.data && <Release key={attempt} {...props} detail={query.data} />}
     </fieldset>
   );
@@ -85,7 +76,12 @@ function Release(props: Props & { detail: EditorRelease }) {
         {file.locked_fields?.includes('artwork') ? (
           <Text size="xs" c="dimmed">{t('tagging.artwork')} · {t('onlineMatch.locked')}</Text>
         ) : (
-          <ReleaseCover {...props} />
+          <CoverPreview
+            release={release}
+            current={draft.cover}
+            disabled={disabled}
+            onReplace={(base64) => onChange(setCover(draft, base64))}
+          />
         )}
       </div>
       {tracks.length > 0 && (
@@ -174,61 +170,20 @@ function Compare({ detail, index, file, draft, disabled, onChange }: Props & { d
           />
           <span>
             {t(`editorCommon.fields.${field}`)}
-            {locked && <IconLock size={14} role="img" aria-label={t('onlineMatch.locked')} />}
+            {locked && <span className={classes.locked}><IconLock size={13} aria-hidden />{t('onlineMatch.locked')}</span>}
           </span>
           <Text size="xs" c="dimmed">{current || t('fileEdit.empty')}</Text>
           <span>{candidate}</span>
         </div>
       ))}
+      {checked.length > 0 && (
+        <Text size="xs" mt="xs" fw={500} role="status">
+          {t('onlineMatch.toMerge', { fields: checked.map(({ field }) => t(`editorCommon.fields.${field}`)).join(' · ') })}
+        </Text>
+      )}
       <Button size="compact-sm" mt="xs" disabled={disabled || !checked.length} onClick={merge}>
         {t('onlineMatch.merge')}
       </Button>
     </div>
-  );
-}
-
-function readCover(blob: Blob) {
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(blob);
-  });
-}
-
-function ReleaseCover({ detail, draft, disabled, onChange }: Props & { detail: EditorRelease }) {
-  const { t } = useTranslation();
-  const api = useEditorApi();
-  const [failed, setFailed] = useState(false);
-  const { source, id } = detail.release;
-  const query = useQuery({
-    queryKey: ['refinement', 'cover', source, id, detail.revision],
-    queryFn: async ({ signal }) => {
-      const blob = await api.getReleaseCover(source, id, signal);
-      if (!blob) return null;
-      if (blob.size > MAX_COVER_BYTES) return { error: 'onlineMatch.tooLarge' };
-      const base64 = await readCover(blob);
-      const mime = coverMime(base64);
-      if (!mime) return { error: 'onlineMatch.invalidCover' };
-      return { base64, mime };
-    },
-    enabled: !disabled,
-    staleTime: Infinity,
-    gcTime: 0,
-    retry: false,
-  });
-  if (query.isFetching) return <Loader size="xs" />;
-  if (query.isError) return <ErrorNote error={query.error} onRetry={() => void query.refetch()} />;
-  const cover = query.data;
-  if (!cover) return null;
-  if (failed || !cover.base64) return <Text size="xs" c="red" role="alert">{t(cover.error ?? 'onlineMatch.invalidCover')}</Text>;
-  const { base64, mime } = cover;
-  return (
-    <Group gap="xs">
-      <img className={classes.cover} src={`data:${mime};base64,${base64}`} alt={t('tagging.artwork')} onError={() => setFailed(true)} />
-      <Button size="compact-xs" variant="light" disabled={disabled || draft.cover === base64} onClick={() => onChange(setCover(draft, base64))}>
-        {t('onlineMatch.useCover')}
-      </Button>
-    </Group>
   );
 }

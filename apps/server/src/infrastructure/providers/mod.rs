@@ -12,6 +12,7 @@ mod enrichment;
 mod http;
 mod kugou;
 mod kuwo;
+mod lyrics;
 mod migu;
 mod musicbrainz;
 mod netease;
@@ -29,7 +30,7 @@ use crate::domain::tagging::{
 };
 
 use self::http::{Http, Service, endpoint};
-pub(crate) use self::http::{ProviderCooldown, ProviderRequestError};
+pub(crate) use self::http::{ProviderBackoff, ProviderCooldown, ProviderRequestError};
 pub use self::kugou::DEFAULT_KUGOU;
 pub use self::kuwo::DEFAULT_KUWO;
 pub use self::migu::DEFAULT_MIGU;

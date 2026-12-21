@@ -522,6 +522,8 @@
     "album_attachment_failed": "Impossible de traiter une pièce jointe de l’album",
     "album_dependency_cycle": "Ignoré car les déplacements d’albums dépendent les uns des autres",
     "album_archive_conflict": "Conflit lors de l’archivage de l’album",
+    "lyrics_no_match": "Aucune correspondance fiable pour les paroles",
+    "lyrics_lookup_failed": "Échec du téléchargement des paroles. Réessayez plus tard.",
     "refinement_changed": "Le fichier a changé depuis son ouverture dans l’éditeur",
     "duplicate_deleted": "Supprimé en tant que doublon",
     "fingerprint_unavailable": "Les empreintes audio sont indisponibles sur ce serveur",

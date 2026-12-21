@@ -1,8 +1,9 @@
 import { ActionIcon, Button, FileButton, Text } from '@mantine/core';
-import { IconArrowBackUp, IconLock, IconLockOpen, IconPhotoUp, IconTrash } from '@tabler/icons-react';
+import { IconArrowBackUp, IconLock, IconLockOpen, IconPhotoSearch, IconPhotoUp, IconTrash } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { coverMime, MAX_COVER_BYTES } from './fileDraft';
+import { CoverSearch } from './CoverSearch';
+import { coverMime, MAX_COVER_BYTES, type FileDraft } from './fileDraft';
 import { useEditorApi } from './queries';
 import type { EditorFile } from './types';
 import classes from './Cover.module.css';
@@ -54,7 +55,7 @@ export function LockToggle({ label, locked, pending, disabled, onToggle }: LockT
       color={locked ? undefined : 'gray'}
       aria-label={name}
       aria-pressed={locked}
-      title={`${name}. ${t('fileEdit.lockHint')}`}
+      title={`${name}. ${t('onlineMatch.lockTiming')} ${t('fileEdit.lockHint')}`}
       loading={pending}
       disabled={disabled}
       onClick={onToggle}
@@ -66,6 +67,7 @@ export function LockToggle({ label, locked, pending, disabled, onToggle }: LockT
 
 interface CoverEditorProps {
   file: EditorFile;
+  draft: FileDraft;
   /** The unsaved cover. Base64 replaces the cover, the empty string removes it, undefined keeps it. */
   cover: string | undefined;
   disabled: boolean;
@@ -77,12 +79,13 @@ interface CoverEditorProps {
 }
 
 /** Shows the cover the file will have and lets the user replace, remove or restore it. */
-export function CoverEditor({ file, cover, disabled, lock, onReading, onReplace, onRemove, onRestore }: CoverEditorProps) {
+export function CoverEditor({ file, draft, cover, disabled, lock, onReading, onReplace, onRemove, onRestore }: CoverEditorProps) {
   const { t } = useTranslation();
   const api = useEditorApi();
   const [failed, setFailed] = useState(false);
   const [problem, setProblem] = useState<CoverProblem | null>(null);
   const [reading, setReading] = useState(false);
+  const [searching, setSearching] = useState(false);
   const storedUrl = api.refinementCoverUrl(file.file_id, file.revision);
   const label = t('fileEdit.cover');
   const replaced = cover !== undefined && cover !== '';
@@ -144,6 +147,16 @@ export function CoverEditor({ file, cover, disabled, lock, onReading, onReplace,
               </Button>
             )}
           </FileButton>
+          <Button
+            size="compact-sm"
+            variant="light"
+            leftSection={<IconPhotoSearch size={14} aria-hidden />}
+            disabled={disabled || lock.locked}
+            aria-expanded={searching && !lock.locked}
+            onClick={() => setSearching(!searching)}
+          >
+            {t('onlineMatch.findCover')}
+          </Button>
           {removed || (!replaced && !hasFront) ? null : (
             <Button size="compact-sm" variant="subtle" color="red" disabled={disabled} leftSection={<IconTrash size={14} aria-hidden />} onClick={onRemove}>
               {t('fileEdit.coverRemove')}
@@ -155,10 +168,23 @@ export function CoverEditor({ file, cover, disabled, lock, onReading, onReplace,
             </Button>
           )}
         </div>
+        {lock.locked && <Text size="xs" fw={500}>{t('onlineMatch.coverLocked')}</Text>}
         <Text size="xs" c={problem === null ? 'dimmed' : 'red'} role={problem === null ? undefined : 'alert'}>
           {problem === null ? t('fileEdit.coverHint') : t(`fileEdit.coverProblem.${problem}`)}
         </Text>
       </div>
+      {searching && !lock.locked && (
+        <CoverSearch
+          file={file}
+          draft={draft}
+          disabled={disabled}
+          onReplace={(base64) => {
+            setProblem(null);
+            onReplace(base64);
+            setSearching(false);
+          }}
+        />
+      )}
     </section>
   );
 }

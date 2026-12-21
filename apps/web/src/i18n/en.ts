@@ -366,6 +366,8 @@ export const en = {
     album_attachment_failed: 'Album attachment could not be processed',
     album_dependency_cycle: 'Skipped because album moves depend on each other',
     album_archive_conflict: 'Album archive conflict',
+    lyrics_no_match: 'No reliable lyric match for this song',
+    lyrics_lookup_failed: 'Lyrics download failed. Try again later.',
     refinement_changed: 'File changed after it was opened in the editor',
     duplicate_deleted: 'Deleted as a duplicate',
     fingerprint_unavailable: 'Audio fingerprints are unavailable on this server',

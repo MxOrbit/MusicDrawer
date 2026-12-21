@@ -521,6 +521,8 @@
     "album_attachment_failed": "無法處理專輯附件",
     "album_dependency_cycle": "專輯移動互相依賴，已略過",
     "album_archive_conflict": "專輯歸檔時發生衝突",
+    "lyrics_no_match": "找不到能確認符合這首歌的歌詞",
+    "lyrics_lookup_failed": "歌詞下載失敗，請稍後重試。",
     "refinement_changed": "檔案在編輯器開啟後已變更",
     "duplicate_deleted": "已刪除重複檔案",
     "fingerprint_unavailable": "此伺服器不支援音訊指紋",

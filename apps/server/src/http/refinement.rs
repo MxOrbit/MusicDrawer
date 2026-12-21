@@ -15,6 +15,7 @@ use crate::{
     application::{Application, RefinementError},
     domain::{
         jobs::Job,
+        lyrics::search::{LyricCandidate, LyricSearch},
         refinement::{
             Catalog, CatalogAccessError, RefinementFileView, RefinementPreview, RefinementRequest,
             ReleaseSummary, SearchKind, VersionedRelease, prefer_cache_default,
@@ -66,6 +67,17 @@ pub(super) struct CreateRefinementJob {
     remember_configuration: Option<bool>,
 }
 
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CreateRefinementLyricsJob {
+    file_id: String,
+    revision: String,
+    title: String,
+    artist: String,
+    /// ISO 639-2/T language (e.g. zho or eng). Omit for all languages.
+    language: Option<String>,
+}
+
 #[derive(ToSchema)]
 #[schema(value_type = String, format = Binary)]
 struct CoverImage(Vec<u8>);
@@ -81,6 +93,8 @@ pub(super) fn routes() -> Router<Application> {
         .route("/refinement/files", get(file))
         .route("/refinement/cover", get(cover))
         .route("/refinement/locks", post(locks))
+        .route("/refinement/lyrics", get(search_lyrics))
+        .route("/refinement/lyrics/jobs", post(create_lyrics_job))
         .route(
             "/refinement/releases/{source}/{id}/cover",
             get(release_cover),
@@ -207,12 +221,26 @@ pub(super) async fn catalogs(State(app): State<Application>) -> Json<Vec<Catalog
 pub(super) async fn search_releases(
     State(app): State<Application>,
     query: Result<Query<SearchQuery>, QueryRejection>,
-) -> Result<Json<Vec<ReleaseSummary>>, ApiError> {
-    let Query(query) = query.map_err(|_| invalid())?;
+) -> Result<Json<Vec<ReleaseSummary>>, axum::response::Response> {
+    let Query(query) = query.map_err(|_| invalid().into_response())?;
     app.search_releases(query.source, query.kind, &query.q)
         .await
         .map(Json)
-        .map_err(error)
+        .map_err(search_error)
+}
+
+fn search_error(err: anyhow::Error) -> axum::response::Response {
+    let Some(RefinementError::CatalogPaused(at)) = err.downcast_ref::<RefinementError>() else {
+        return error(err).into_response();
+    };
+    let remaining = at
+        .saturating_sub(crate::application::telemetry::now_ms())
+        .max(0) as u64;
+    let mut response = error(err).into_response();
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, remaining.div_ceil(1000).into());
+    response
 }
 
 #[utoipa::path(get, path="/api/refinement/releases/{source}/{id}", operation_id="get_refinement_release",
@@ -264,6 +292,45 @@ pub(super) async fn release_lyrics(
     .map_err(error)
 }
 
+/// Search by song title and optional artist. Each result includes the complete lyric.
+#[utoipa::path(get, path="/api/refinement/lyrics", operation_id="search_refinement_lyrics",
+    params(LyricSearch), responses(
+    (status=200, body=Vec<LyricCandidate>), (status=400, body=ErrorBody),
+    (status=429, body=ErrorBody), (status=502, body=ErrorBody), (status=503, body=ErrorBody)))]
+pub(super) async fn search_lyrics(
+    State(app): State<Application>,
+    query: Result<Query<LyricSearch>, QueryRejection>,
+) -> Result<Json<Vec<LyricCandidate>>, axum::response::Response> {
+    let Query(query) = query.map_err(|_| invalid().into_response())?;
+    app.search_lyrics(&query)
+        .await
+        .map(Json)
+        .map_err(search_error)
+}
+
+/// Queue a lookup and append a matching embedded lyric to the inspected file.
+#[utoipa::path(post, path="/api/refinement/lyrics/jobs", operation_id="create_refinement_lyrics_job",
+    request_body=CreateRefinementLyricsJob, responses(
+    (status=202, body=Job), (status=400, body=ErrorBody),
+    (status=404, body=ErrorBody), (status=409, body=ErrorBody)))]
+pub(super) async fn create_lyrics_job(
+    State(app): State<Application>,
+    input: Result<Json<CreateRefinementLyricsJob>, JsonRejection>,
+) -> Result<(StatusCode, Json<Job>), ApiError> {
+    let Json(input) = input.map_err(|_| invalid())?;
+    let search = LyricSearch {
+        title: input.title,
+        artist: Some(input.artist),
+        language: input.language,
+    };
+    let mut job = app
+        .submit_lyrics(&input.file_id, input.revision, search)
+        .await
+        .map_err(error)?;
+    app.decorate_job(&mut job).await.map_err(internal)?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
 /// Freeze the selected files, selected fields, and current values for review.
 #[utoipa::path(post, path="/api/refinement/preview", operation_id="preview_refinement",
     request_body=RefinementRequest, responses(
@@ -309,6 +376,7 @@ fn error(err: anyhow::Error) -> ApiError {
             ApiError(StatusCode::NOT_FOUND, "refinement_file_unavailable")
         }
         Some(RefinementError::Changed) => ApiError(StatusCode::CONFLICT, "refinement_changed"),
+        Some(RefinementError::LyricsLocked) => ApiError(StatusCode::CONFLICT, "lyrics_locked"),
         Some(RefinementError::ConfirmationUnavailable) => {
             ApiError(StatusCode::NOT_FOUND, "refinement_confirmation_unavailable")
         }
@@ -319,6 +387,9 @@ fn error(err: anyhow::Error) -> ApiError {
             ApiError(StatusCode::SERVICE_UNAVAILABLE, "catalog_unavailable")
         }
         Some(RefinementError::CatalogFailed) => ApiError(StatusCode::BAD_GATEWAY, "catalog_failed"),
+        Some(RefinementError::CatalogPaused(_)) => {
+            ApiError(StatusCode::SERVICE_UNAVAILABLE, "catalog_paused")
+        }
         Some(RefinementError::CatalogAccess(error)) => ApiError(
             match error {
                 CatalogAccessError::VerificationRequired => StatusCode::SERVICE_UNAVAILABLE,

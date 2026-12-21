@@ -131,6 +131,8 @@ const TAG_REASONS = [
 
 const REFINE_REASONS = [
   'refinement_changed',
+  'lyrics_no_match',
+  'lyrics_lookup_failed',
   'tag_failed',
   'tag_unverified',
   'tag_conflict',

@@ -33,6 +33,8 @@ use tower::ServiceExt;
 
 #[path = "refinement/catalogs.rs"]
 mod catalogs;
+#[path = "refinement/lyrics.rs"]
+mod lyrics;
 #[path = "refinement/release.rs"]
 mod release;
 
@@ -196,6 +198,18 @@ impl Fixture {
     }
 
     async fn wait_job_status(&self, id: &str, expected: JobStatus) -> Result<Job> {
+        let job = self.wait_terminal(id).await?;
+        let expected_run = RunStatus::from(expected);
+        ensure!(
+            job.run_status.state == expected_run.state
+                && (expected == JobStatus::Cancelled
+                    || job.run_status.result == expected_run.result),
+            "expected {expected:?}, got {job:?}"
+        );
+        Ok(job)
+    }
+
+    async fn wait_terminal(&self, id: &str) -> Result<Job> {
         let uri = format!("/api/jobs/{id}");
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
@@ -203,13 +217,6 @@ impl Fixture {
                 ensure!(status == StatusCode::OK, "job: {status} {body}");
                 let job: Job = serde_json::from_value(body)?;
                 if job.run_status.state.is_terminal() {
-                    let expected_run = RunStatus::from(expected);
-                    ensure!(
-                        job.run_status.state == expected_run.state
-                            && (expected == JobStatus::Cancelled
-                                || job.run_status.result == expected_run.result),
-                        "expected {expected:?}, got {job:?}"
-                    );
                     return Ok(job);
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;

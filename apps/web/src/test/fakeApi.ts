@@ -1050,6 +1050,8 @@ export function createFakeApi(state: FakeApiState) {
       return state.refinement?.releases?.[query.q] ?? [];
     },
     async getReleaseLyrics() { return null; },
+    async searchLyrics() { return []; },
+    async queueLyrics() { throw new Error('Unexpected lyrics job'); },
     async getReleaseCover() { return null; },
     async updateTagLocks({ file_id, locked_fields, revision, expected }) {
       const file = editorFile(file_id);

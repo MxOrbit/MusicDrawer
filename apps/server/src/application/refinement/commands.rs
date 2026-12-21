@@ -15,6 +15,7 @@ use crate::{
         diagnostics::{FileErrorStage, JobFileDetails, LookupOutcome, SourceLookup},
         inventory::{FileAvailability, FileVersion, InventoryInput},
         jobs::{ItemStatus, Job, JobItem, JobKind},
+        lyrics::search::{LyricCandidate, LyricSearch},
         media::Media,
         refinement::{
             Catalog, EditField, RefinementFieldCount, RefinementPreview, RefinementRequest,
@@ -42,13 +43,22 @@ struct Candidate {
 #[derive(Serialize, Deserialize)]
 struct SavedEdit {
     patch: Option<TagPatch>,
+    // Automatic lookups pin the entire file revision. Reviewed patches use
+    // the native signature of the fields selected in the preview.
     expected: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lyrics_search: Option<LyricSearch>,
     #[serde(default)]
     direct_edit: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_link: Option<MatchedSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     release_catalog: Option<Catalog>,
+}
+
+enum Change {
+    Reviewed(Box<TagPatch>),
+    Lyrics(LyricSearch, Vec<LyricCandidate>),
 }
 
 impl SavedEdit {
@@ -333,6 +343,7 @@ impl Application {
                     input,
                     edit: SavedEdit {
                         patch: candidate.patch,
+                        lyrics_search: None,
                         expected: expected.signature,
                         direct_edit: single_edit,
                         source_link: candidate.source_link,
@@ -355,26 +366,85 @@ impl Application {
             })
             .collect();
         if !targets.is_empty() {
-            let confirmation = Uuid::new_v4().to_string();
-            let now = jiff::Timestamp::now().as_millisecond();
             let payload = Confirmation {
                 single_edit,
                 release,
                 common_patch: common_patch.as_deref().cloned(),
                 targets,
             };
-            self.store
-                .save_refinement_confirmation(
-                    &confirmation,
-                    &key,
-                    &serde_json::to_string(&payload)?,
-                    now + CONFIRMATION_TTL_MS,
-                    now,
-                )
-                .await?;
-            preview.confirmation_id = Some(confirmation);
+            preview.confirmation_id = Some(self.save_confirmation(&key, payload).await?);
         }
         Ok(preview)
+    }
+
+    async fn save_confirmation(&self, key: &str, payload: Confirmation) -> Result<String> {
+        let confirmation = Uuid::new_v4().to_string();
+        let now = jiff::Timestamp::now().as_millisecond();
+        self.store
+            .save_refinement_confirmation(
+                &confirmation,
+                key,
+                &serde_json::to_string(&payload)?,
+                now + CONFIRMATION_TTL_MS,
+                now,
+            )
+            .await?;
+        Ok(confirmation)
+    }
+
+    pub(crate) async fn submit_lyrics(
+        &self,
+        file_id: &str,
+        revision: String,
+        search: LyricSearch,
+    ) -> Result<Job> {
+        ensure!(
+            valid_id(file_id)
+                && valid_revision(&revision)
+                && search.artist.is_some()
+                && search.valid(),
+            RefinementError::Invalid
+        );
+        let key = self.inventory_root_key()?;
+        let input = self
+            .store
+            .inventory_input(key, file_id)
+            .await?
+            .ok_or(RefinementError::FileUnavailable)?;
+        ensure!(
+            !self
+                .store
+                .locked_fields(key, file_id)
+                .await?
+                .contains(&TagField::Lyrics),
+            RefinementError::LyricsLocked
+        );
+        let identity = input.file.identity.clone();
+        let expected = revision.clone();
+        self.read_refinement(
+            input.path.clone(),
+            "verify lyric target",
+            move |root, path| {
+                tagging::inspect_edit_precondition(root, path, &identity, Some(&expected), None)
+            },
+        )
+        .await?;
+        let edit = SavedEdit {
+            expected: revision,
+            lyrics_search: Some(search),
+            direct_edit: false,
+            patch: None,
+            source_link: None,
+            release_catalog: None,
+        };
+        let payload = Confirmation {
+            single_edit: true,
+            release: None,
+            common_patch: None,
+            targets: vec![Target { input, edit }],
+        };
+        let confirmation = self.save_confirmation(key, payload).await?;
+        self.submit_refinement(&confirmation, false).await
     }
 
     async fn inspect_refinement_candidate(
@@ -539,7 +609,12 @@ impl Application {
         .await
     }
 
-    pub(in crate::application) async fn refine(&self, job: &Job, path: String) -> Result<()> {
+    pub(in crate::application) async fn refine(
+        &self,
+        job: &Job,
+        path: String,
+        lease: queue::Lease,
+    ) -> Result<()> {
         let (file_id, payload, common_patch) =
             self.store
                 .refinement_input(&job.id, &path)
@@ -572,29 +647,58 @@ impl Application {
                 )
                 .await;
         };
+        // A network wait must not block sibling edits or changes to field locks.
+        let (_original, change) = if let Some(search) = edit.lyrics_search {
+            drop(lease);
+            let lookup = self
+                .providers
+                .lookup_scope(true, self.providers.search_lyrics(&search));
+            let track = self.telemetry.track(&job.id, &path);
+            let (result, _) = queue::interruptible(track.scope(Box::pin(lookup))).await?;
+            match result {
+                Ok(candidates) => (
+                    self.queue.wait_reserve(&job.id, &path, &[&path]).await?,
+                    Change::Lyrics(search, candidates),
+                ),
+                Err(error) => {
+                    return self
+                        .fail_refinement_item(
+                            job,
+                            &path,
+                            &input.path,
+                            ("lyrics_lookup_failed", FileErrorStage::Read),
+                            error.context("search LRCLIB for matching lyrics"),
+                            None,
+                        )
+                        .await;
+                }
+            }
+        } else {
+            let patch = match edit.patch {
+                Some(patch) => patch,
+                None => serde_json::from_str::<Option<TagPatch>>(&common_patch)
+                    .with_context(|| format!("decode shared tag edit for {path:?}"))?
+                    .with_context(|| format!("no shared tag edit for {path:?}"))?,
+            };
+            (lease, Change::Reviewed(Box::new(patch)))
+        };
         let _lease = self.queue.reserve(&job.id, &path, &[&input.path])?;
         // Tag staging and publication take an exclusive flock on the parent.
         // Let sibling edits queue here before their read or write can hit it.
         let _directory = self.queue.lock_refinement_directory(&input.path).await?;
-        let SavedEdit {
-            patch,
-            expected,
-            source_link,
-            ..
-        } = edit;
-        let patch = match patch {
-            Some(patch) => patch,
-            None => serde_json::from_str::<Option<TagPatch>>(&common_patch)
-                .with_context(|| format!("decode shared tag edit for {path:?}"))?
-                .with_context(|| format!("no shared tag edit for {path:?}"))?,
-        };
+        let expected = edit.expected;
+        let source_link = edit.source_link;
         // A newly locked field invalidates the reviewed patch and its native signature.
-        if !edit.direct_edit
-            && touches_locked(
-                &patch,
-                &self.store.locked_fields(&root_key, &file_id).await?,
-            )
-        {
+        let locked = if edit.direct_edit {
+            Vec::new()
+        } else {
+            self.store.locked_fields(&root_key, &file_id).await?
+        };
+        let blocked = match &change {
+            Change::Reviewed(patch) => touches_locked(patch, &locked),
+            Change::Lyrics(..) => locked.contains(&TagField::Lyrics),
+        };
+        if blocked {
             return self
                 .fail_refinement_item(
                     job,
@@ -614,14 +718,22 @@ impl Application {
             .track(&job.id, &path)
             .stage(
                 Stage::Read,
-                spawn_blocking(move || {
-                    tagging::plan_inventory_edit(
+                spawn_blocking(move || match change {
+                    Change::Lyrics(search, candidates) => tagging::plan_inventory_lyrics(
+                        &root,
+                        &input.path,
+                        &input.file.identity,
+                        &expected,
+                        &search,
+                        candidates,
+                    ),
+                    Change::Reviewed(patch) => tagging::plan_inventory_edit(
                         &root,
                         &input.path,
                         &input.file.identity,
                         &expected,
                         &patch,
-                    )
+                    ),
                 }),
             )
             .await

@@ -8,6 +8,7 @@ use super::{Application, diagnostics::error_message, root_key};
 use crate::{
     domain::{
         jobs::{ItemStatus, JobItem},
+        lyrics::search::{LyricCandidate, LyricSearch, deduplicate},
         refinement::{
             Catalog, CatalogAccessError, RefinementFileView, ReleaseSummary, RevisionChanged,
             SearchKind, VersionedRelease,
@@ -41,10 +42,12 @@ pub(crate) enum RefinementError {
     Invalid,
     FileUnavailable,
     Changed,
+    LyricsLocked,
     ConfirmationUnavailable,
     ReleaseChanged,
     CatalogUnavailable,
     CatalogFailed,
+    CatalogPaused(i64),
     CatalogAccess(CatalogAccessError),
     ReleaseNotFound,
     CoverNotFound,
@@ -56,10 +59,12 @@ impl std::fmt::Display for RefinementError {
             Self::Invalid => "invalid tag edit or release query",
             Self::FileUnavailable => "music file unavailable",
             Self::Changed => "file changed since inspection",
+            Self::LyricsLocked => "lyrics are locked",
             Self::ConfirmationUnavailable => "edit confirmation missing or expired",
             Self::ReleaseChanged => "release changed since inspection",
             Self::CatalogUnavailable => "catalog is not configured",
             Self::CatalogFailed => "catalog request failed",
+            Self::CatalogPaused(_) => "catalog temporarily unavailable",
             Self::CatalogAccess(error) => error.code(),
             Self::ReleaseNotFound => "release not found",
             Self::CoverNotFound => "no supported embedded cover",
@@ -77,9 +82,16 @@ fn valid_revision(revision: &str) -> bool {
     blake3::Hash::from_hex(revision).is_ok()
 }
 
-fn catalog_failure(source: Catalog, operation: &str, err: anyhow::Error) -> RefinementError {
+fn catalog_failure(
+    source: impl std::fmt::Debug,
+    operation: &str,
+    err: anyhow::Error,
+) -> RefinementError {
     let detail = error_message(&err);
     tracing::warn!(?source, %operation, error=%detail, "could not read release catalog");
+    if let Some(backoff) = err.downcast_ref::<crate::infrastructure::providers::ProviderBackoff>() {
+        return RefinementError::CatalogPaused(backoff.0);
+    }
     err.downcast_ref::<CatalogAccessError>().copied().map_or(
         RefinementError::CatalogFailed,
         RefinementError::CatalogAccess,
@@ -273,6 +285,18 @@ impl Application {
             .0
             .map_err(|error| catalog_failure(source, "read release cover", error))?
             .ok_or_else(|| RefinementError::CoverNotFound.into())
+    }
+
+    pub(crate) async fn search_lyrics(&self, query: &LyricSearch) -> Result<Vec<LyricCandidate>> {
+        ensure!(query.valid(), RefinementError::Invalid);
+        let mut candidates = self
+            .providers
+            .lookup_scope(true, self.providers.search_lyrics(query))
+            .await
+            .0
+            .map_err(|error| catalog_failure("lrclib", "search lyrics", error))?;
+        deduplicate(&mut candidates);
+        Ok(candidates)
     }
 
     pub(crate) async fn release_lyrics(

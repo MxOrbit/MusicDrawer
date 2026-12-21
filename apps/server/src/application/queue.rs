@@ -852,7 +852,7 @@ impl Application {
             {
                 return Ok(());
             }
-            let _lease = self.queue.reserve(&job.id, path, &[path])?;
+            let lease = self.queue.reserve(&job.id, path, &[path])?;
             // A verified primary can already have a result while some
             // secondary lyric copies still need their saved checkpoint.
             if let Some(payload) = self.store.file_intent(&job.id, path).await? {
@@ -886,7 +886,7 @@ impl Application {
                 return self.put_rejected_input(job, path.to_owned(), issue).await;
             }
             if job.kind == JobKind::Refine {
-                return self.refine(job, path.to_owned()).boxed().await;
+                return self.refine(job, path.to_owned(), lease).boxed().await;
             }
             let resolved = match self.resolve_job_path(job, path).await {
                 Ok(Ok(resolved)) => resolved,

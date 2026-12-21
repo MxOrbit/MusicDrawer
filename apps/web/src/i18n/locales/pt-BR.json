@@ -522,6 +522,8 @@
     "album_attachment_failed": "Não foi possível processar o anexo do álbum",
     "album_dependency_cycle": "Ignorado porque as movimentações dos álbuns dependem umas das outras",
     "album_archive_conflict": "Conflito ao arquivar o álbum",
+    "lyrics_no_match": "Nenhuma letra corresponde com segurança",
+    "lyrics_lookup_failed": "Falha ao baixar a letra. Tente novamente mais tarde.",
     "refinement_changed": "O arquivo mudou depois de ser aberto no editor",
     "duplicate_deleted": "Excluído por ser uma duplicata",
     "fingerprint_unavailable": "As impressões digitais de áudio não estão disponíveis neste servidor",

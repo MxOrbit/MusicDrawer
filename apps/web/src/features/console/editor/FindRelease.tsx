@@ -4,10 +4,13 @@ import { useId, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { catalogName, DEFAULT_CATALOG, orderCatalogs } from '../../tagging/catalogs';
 import { PreferSourceCache } from '../../tagging/PreferSourceCache';
+import { CatalogSearchError } from './CatalogSearchError';
+import { CoverThumbnail } from './CoverPreview';
 import { ErrorNote } from './ErrorNote';
+import { shownText, type FileDraft } from './fileDraft';
 import { releaseEvidence, type LocalAlbum } from './matching';
 import { useCatalogOptions, useEditorApi } from './queries';
-import type { Catalog, EditorRelease, ReleaseSummary, SearchKind } from './types';
+import type { Catalog, EditField, EditorFile, EditorRelease, ReleaseSummary, SearchKind } from './types';
 import classes from './FindRelease.module.css';
 
 interface Search {
@@ -16,23 +19,37 @@ interface Search {
   q: string;
 }
 
-interface FindReleaseProps {
+type FindReleaseProps = {
   local: LocalAlbum;
   /** The title of the first selected file, offered as the track search term. */
   firstTitle: string;
   chosen: ReleaseSummary | null;
+  onChoose: (release: ReleaseSummary) => void;
+  onSearch?: () => void;
+} & ({ mode: 'cover' } | {
+  mode?: 'batch' | 'single';
   release: { loading: boolean; error: unknown; data: EditorRelease | undefined; retry: () => void };
   preferCache: boolean;
   onPreferCacheChange: (preferCache: boolean) => void;
-  onChoose: (release: ReleaseSummary) => void;
-}
+});
 
-function describe(release: ReleaseSummary): string {
-  return [release.artist, release.date, release.country, release.format, release.catalog_number].filter((part) => !!part).join(' · ');
+export function fileSearchTerms(file: EditorFile, draft: FileDraft) {
+  const current = (field: EditField) => shownText(file, draft, field);
+  return {
+    local: {
+      album: current('album'),
+      artist: current('album_artist') || current('artist'),
+      year: current('date').slice(0, 4),
+      fileCount: 1,
+    },
+    firstTitle: current('title') || file.path.split('/').pop()?.replace(/\.[^.]+$/, '') || '',
+  };
 }
 
 /** Searches a catalog for the album or the track of the selected files and picks one release. */
-export function FindRelease({ local, firstTitle, chosen, release, preferCache, onPreferCacheChange, onChoose }: FindReleaseProps) {
+export function FindRelease(props: FindReleaseProps) {
+  const { local, firstTitle, chosen, onChoose, mode = 'batch' } = props;
+  const release = props.mode === 'cover' ? null : props.release;
   const { t } = useTranslation();
   const api = useEditorApi();
   const catalogs = useCatalogOptions();
@@ -60,6 +77,7 @@ export function FindRelease({ local, firstTitle, chosen, release, preferCache, o
   function submit(event: FormEvent) {
     event.preventDefault();
     if (selectedSource !== null && query.trim() !== '') {
+      props.onSearch?.();
       const params = { source: selectedSource, kind, q: query.trim() };
       setSearch((previous) => ({ params, attempt: (previous?.attempt ?? 0) + 1 }));
     }
@@ -81,8 +99,8 @@ export function FindRelease({ local, firstTitle, chosen, release, preferCache, o
   }
 
   return (
-    <Stack gap="md">
-      <form className={classes.form} onSubmit={submit} role="search" aria-label={t('releaseMatch.searchLabel')}>
+    <Stack gap="sm" className={classes.panel}>
+      <form className={classes.form} onSubmit={submit} role="search" aria-label={t(mode === 'cover' ? 'onlineMatch.findCover' : 'releaseMatch.searchLabel')}>
         <Select
           label={t('releaseMatch.catalog')}
           value={selectedSource}
@@ -91,11 +109,12 @@ export function FindRelease({ local, firstTitle, chosen, release, preferCache, o
           onChange={(value) => setSource(value as Catalog)}
         />
         <div>
-          <Text size="sm" fw={500} id="release-kind-label">
+          <Text size="sm" fw={500} id={`${editorId}-kind`}>
             {t('releaseMatch.lookupKind')}
           </Text>
           <SegmentedControl
-            aria-labelledby="release-kind-label"
+            aria-labelledby={`${editorId}-kind`}
+            fullWidth
             value={kind}
             onChange={(value) => {
               setKind(value as SearchKind);
@@ -112,58 +131,68 @@ export function FindRelease({ local, firstTitle, chosen, release, preferCache, o
           {t('releaseMatch.search')}
         </Button>
       </form>
-      <PreferSourceCache checked={preferCache} onChange={onPreferCacheChange} />
+      {props.mode !== 'cover' && <PreferSourceCache checked={props.preferCache} onChange={props.onPreferCacheChange} />}
 
       {search === null ? null : results.isPending ? (
         <Group justify="center" role="status" aria-label={t('releaseMatch.searching')}>
           <Loader size="sm" />
         </Group>
       ) : results.isError ? (
-        <ErrorNote error={results.error} />
+        <CatalogSearchError error={results.error} source={search.params.source} />
       ) : results.data.length === 0 ? (
         <Text size="sm" c="dimmed">
           {t('releaseMatch.noResults')}
         </Text>
       ) : (
-        <ul className={classes.results} aria-label={t('releaseMatch.results')}>
-          {results.data.map((result) => {
-            const evidence = releaseEvidence(result, local, null);
-            const selected = chosen?.id === result.id && chosen.source === result.source;
-            return (
-              <li key={`${result.source}:${result.id}`} className={classes.result} data-selected={selected || undefined}>
-                <div className={classes.resultText}>
-                  <Text fw={600} size="sm">
-                    {result.title}
-                  </Text>
-                  <Text size="xs" c="dimmed">
-                    {describe(result)}
-                  </Text>
-                  {evidence.length === 0 ? null : (
-                    <Group gap={4} mt={4}>
-                      {evidence.map((item) => (
-                        <Badge key={item} size="xs" variant="light" color="green">
-                          {t(`releaseMatch.evidence.${item}`)}
-                        </Badge>
-                      ))}
-                    </Group>
-                  )}
-                </div>
-                <Button
-                  size="compact-sm"
-                  variant={selected ? 'filled' : 'default'}
-                  aria-pressed={selected}
-                  aria-label={t('releaseMatch.useRelease', { title: result.title })}
-                  onClick={() => onChoose(result)}
-                >
-                  {selected ? t('releaseMatch.chosen') : t('releaseMatch.choose')}
-                </Button>
-              </li>
-            );
-          })}
-        </ul>
+        <>
+          <Text size="xs" className={classes.hint}>{t(`onlineMatch.${mode}Hint`)}</Text>
+          <ul className={classes.results} aria-label={t('releaseMatch.results')}>
+            {results.data.map((result, index) => {
+              const evidence = releaseEvidence(result, local, null);
+              const selected = chosen?.id === result.id && chosen.source === result.source;
+              const descriptionId = `${editorId}-result-${index}`;
+              const identifier = result.id.length > 16 ? `${result.id.slice(0, 8)}…` : result.id;
+              const details = [catalogName(t, result.source), result.date, result.country, result.format, result.catalog_number || identifier];
+              return (
+                <li key={`${result.source}:${result.id}`} className={classes.result} data-selected={selected || undefined}>
+                  <CoverThumbnail release={result} />
+                  <div className={classes.resultText} id={descriptionId}>
+                    <Text fw={600} size="sm" lineClamp={2} title={result.title}>
+                      {result.title}
+                    </Text>
+                    {result.artist && <Text size="sm" lineClamp={2} title={result.artist}>{result.artist}</Text>}
+                    <Text size="xs" c="dimmed" title={result.id}>
+                      {details.filter(Boolean).join(' · ')}
+                    </Text>
+                    {evidence.length === 0 ? null : (
+                      <Group gap={4} mt={4}>
+                        {evidence.map((item) => (
+                          <Badge key={item} size="xs" variant="light" color="green">
+                            {t(`releaseMatch.evidence.${item}`)}
+                          </Badge>
+                        ))}
+                      </Group>
+                    )}
+                  </div>
+                  <Button
+                    className={classes.choose}
+                    size="sm"
+                    variant={selected ? 'filled' : 'light'}
+                    aria-pressed={selected}
+                    aria-describedby={descriptionId}
+                    aria-label={t(mode === 'cover' ? 'onlineMatch.previewCover' : 'releaseMatch.useRelease', { title: result.title })}
+                    onClick={() => onChoose(result)}
+                  >
+                    {selected ? t('releaseMatch.chosen') : t('releaseMatch.choose')}
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        </>
       )}
 
-      {chosen === null ? null : release.loading ? (
+      {chosen === null || release === null ? null : release.loading ? (
         <Group justify="center" role="status" aria-label={t('releaseMatch.loadingRelease')}>
           <Loader size="sm" />
         </Group>

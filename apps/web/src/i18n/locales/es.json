@@ -522,6 +522,8 @@
     "album_attachment_failed": "No se pudo procesar el archivo adjunto del álbum",
     "album_dependency_cycle": "Omitida porque los traslados de los álbumes dependen entre sí",
     "album_archive_conflict": "Conflicto al archivar el álbum",
+    "lyrics_no_match": "No se encontró una letra que coincida con suficiente certeza",
+    "lyrics_lookup_failed": "Error al descargar la letra. Inténtalo más tarde.",
     "refinement_changed": "El archivo cambió después de abrirlo en el editor",
     "duplicate_deleted": "Eliminado por estar duplicado",
     "fingerprint_unavailable": "Las huellas acústicas no están disponibles en este servidor",
