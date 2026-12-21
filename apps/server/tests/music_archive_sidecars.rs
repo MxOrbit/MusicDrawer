@@ -83,6 +83,144 @@ async fn resume(app: &Console, job: &Job) -> Result<Job> {
     app.finished(&resumed, JobStatus::Completed).await
 }
 
+async fn pending_inputs(db: &mut SqliteConnection) -> Result<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT count(*) FROM album_work WHERE kind='group_inputs' AND source_path='Inbox/A'",
+    )
+    .fetch_one(db)
+    .await?)
+}
+
+fn twice_archived() -> Result<(Library, Value)> {
+    let library = library()?;
+    let mut full = archive();
+    full["archive_music"]["albums"]["destination"] = json!("Inbox");
+    let root = &library.root;
+    let song = Song::album("B", "A").write(&library, "Inbox/A/a.wav")?;
+    Song::album("Z", "Z").write(&library, "Inbox/Z/z.wav")?;
+    let lock = fs::File::open(root.join("Inbox/Z/z.wav"))?;
+    flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
+    session(async {
+        let app = library.start().await?;
+        let first = app.submit(full.clone()).await?;
+        wait_for_lock(&app, &first).await?;
+        until("first track published", || async {
+            Ok((app.job(&first.id).await?.updated == 1).then_some(()))
+        })
+        .await?;
+        cancel(&app, &first).await
+    })?;
+    flock(&lock, FlockOperation::Unlock)?;
+    song.check(&library, "Inbox/B/A.wav")?;
+    session(async {
+        let app = library.start().await?;
+        let mut request = full.clone();
+        request["directory"] = json!("Inbox/B");
+        request["archive_music"]["albums"]["directory_template"] = json!("New {album}");
+        run(&app, request).await?;
+        song.check(&library, "Inbox/New B/A.wav")?;
+        Ok(())
+    })?;
+    Ok((library, full))
+}
+
+#[test]
+fn relocated_album_frees_the_original_directory_for_reuse() -> Result<()> {
+    let (library, full) = twice_archived()?;
+    session(async {
+        let app = library.start().await?;
+        let mut db = SqliteConnection::connect(&library.database).await?;
+        assert_eq!(pending_inputs(&mut db).await?, 1);
+        let incoming = Song::album("A", "Intro").write(&library, "Inbox/New/Intro.wav")?;
+        run(&app, full).await?;
+        incoming.check(&library, "Inbox/A/Intro.wav")?;
+        assert_eq!(pending_inputs(&mut db).await?, 0);
+        Ok(())
+    })
+}
+
+#[test]
+fn later_archive_retires_only_verified_empty_input_journals() -> Result<()> {
+    let (library, mut archive_recovery) = twice_archived()?;
+    let root = &library.root;
+    archive_recovery["directory"] = json!("Inbox/A");
+    session(async {
+        let app = library.start().await?;
+        let mut db = SqliteConnection::connect(&library.database).await?;
+        fs::write(root.join("Inbox/A/book.pdf"), b"keep")?;
+        let blocked = app.submit(archive_recovery.clone()).await?;
+        app.finished(&blocked, JobStatus::Failed).await?;
+        assert_eq!(fs::read(root.join("Inbox/A/book.pdf"))?, b"keep");
+        assert_eq!(pending_inputs(&mut db).await?, 1);
+        fs::remove_file(root.join("Inbox/A/book.pdf"))?;
+        let current = root.join("Inbox/New B/A.wav");
+        let original = root.join("held.wav");
+        fs::rename(&current, &original)?;
+        fs::copy(&original, &current)?;
+        let replaced = app.submit(archive_recovery.clone()).await?;
+        app.finished(&replaced, JobStatus::Failed).await?;
+        assert_eq!(pending_inputs(&mut db).await?, 1);
+        let rows = app.items(&replaced, &[]).await?;
+        let review = format!(
+            "/api/jobs/{}/items/{}/archive-review",
+            replaced.id, rows[0].id
+        );
+        let preview: Value = app.get(&review).await?;
+        assert_eq!(preview["tracks"], json!(["Inbox/B/A.wav"]));
+        fs::write(root.join("Inbox/A/book.pdf"), b"new")?;
+        app.post::<Value>(&review, preview, StatusCode::CONFLICT)
+            .await?;
+        assert_eq!(pending_inputs(&mut db).await?, 1);
+        fs::remove_file(root.join("Inbox/A/book.pdf"))?;
+        fs::rename(original, current)?;
+        run(&app, archive_recovery).await?;
+        assert_eq!(pending_inputs(&mut db).await?, 0);
+        Ok(())
+    })
+}
+
+#[test]
+fn manual_review_retires_only_the_confirmed_plan_and_preserves_the_music() -> Result<()> {
+    let (library, mut request) = twice_archived()?;
+    request["directory"] = json!("Inbox/A");
+    let track = library.root.join("Inbox/New B/A.wav");
+    fs::write(&track, b"replacement")?;
+    session(async {
+        let app = library.start().await?;
+        // An interrupted plan may have captured a second song before
+        // recording where it would be moved.
+        let mut db = SqliteConnection::connect(&library.database).await?;
+        sqlx::query(
+            "UPDATE album_work SET payload = json_insert(payload, '$.snapshot.audio[#]',
+                json_array('Inbox/A/bonus.wav', json_extract(payload,'$.snapshot.audio[0][1]')))
+             WHERE kind='group_inputs' AND source_path='Inbox/A'",
+        )
+        .execute(&mut db)
+        .await?;
+        let job = app.submit(request.clone()).await?;
+        app.finished(&job, JobStatus::Failed).await?;
+        let rows = app.items(&job, &[]).await?;
+        let review = format!("/api/jobs/{}/items/{}/archive-review", job.id, rows[0].id);
+        let preview: Value = app.get(&review).await?;
+        assert_eq!(
+            preview["tracks"],
+            json!(["Inbox/B/A.wav", "Inbox/A/bonus.wav"])
+        );
+        let mut stale = preview.clone();
+        stale["revision"] = json!("stale");
+        app.post::<Value>(&review, stale, StatusCode::CONFLICT)
+            .await?;
+        let response = app
+            .request(axum::http::Method::POST, &review, preview)
+            .await?;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        run(&app, request).await?;
+        assert_eq!(fs::read(track)?, b"replacement");
+        assert!(library.root.join("Inbox/A").is_dir());
+        Ok(())
+    })
+}
+
 #[test]
 fn cross_task_reuse_respects_outgoing_inputs_even_after_history_pruning() -> Result<()> {
     for (selected, prune) in [(false, false), (true, false), (false, true)] {

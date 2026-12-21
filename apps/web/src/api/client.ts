@@ -428,6 +428,20 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
     },
 
     /** Why one result of a job came out as it did. The row is the `id` of the job file. */
+    async inspectArchive(id: string, rowId: string, signal?: AbortSignal) {
+      const result = await client.GET('/api/jobs/{id}/items/{row_id}/archive-review', {
+        params: { path: { id, row_id: rowId } }, signal, cache: 'no-store',
+      });
+      return result.response.status === 204 ? null : unwrap(result);
+    },
+
+    async confirmArchive(id: string, rowId: string, body: components['schemas']['ArchiveReview']) {
+      const result = await client.POST('/api/jobs/{id}/items/{row_id}/archive-review', {
+        params: { path: { id, row_id: rowId } }, body,
+      });
+      if (!result.response.ok) throw apiErrorFrom(result.response.status, result.error);
+    },
+
     async getJobFileDetails(jobId: string, rowId: string, signal?: AbortSignal): Promise<JobFileDetails> {
       return unwrap(
         await client.GET('/api/jobs/{id}/items/{row_id}/details', { params: { path: { id: jobId, row_id: rowId } }, signal }),

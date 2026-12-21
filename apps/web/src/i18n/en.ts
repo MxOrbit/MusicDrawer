@@ -1419,6 +1419,11 @@ export const en = {
     unreadable: 'Can’t read',
   },
   diagnostics: {
+    archiveReview: 'The original folder is empty and no attachments are pending. Check these songs against their previous archive paths. Closing this plan stops retries and keeps all files.',
+    tracksChecked: 'I checked where these songs are now',
+    closeArchive: 'Close previous archive plan',
+    archiveClosed: 'Previous plan closed. Run the archive again for any songs that were blocked.',
+    trackUnverified: 'The song could not be verified at its previous location. Check whether it was moved or replaced before trying the archive again.',
     archiveBlocked: 'This song wasn’t moved to the destination folder',
     folderUnverified: 'MusicDrawer couldn’t confirm that this is the same folder as during the previous archive.',
     albumUnverified: 'MusicDrawer couldn’t confirm that the songs in this folder belong to the same album:',

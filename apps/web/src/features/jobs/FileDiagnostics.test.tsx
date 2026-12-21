@@ -216,6 +216,40 @@ describe('why a job result came out as it did', () => {
     expect(attachments.getByText('Library/Record/booklet.pdf')).toBeInTheDocument();
   });
 
+  it('opens both album folders when a previously archived track cannot be verified', async () => {
+    const user = userEvent.setup();
+    const message = 'Verify original group inputs at "Inbox/Record" before moving attachments to "Albums/B & C" · Missing planned group output "Albums/B & C/Intro.wav"';
+    const { api } = renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'archive_music', failed: 1 })],
+      items: { 'job-1': [makeJobFile(1, { current: null, file_id: null }, {
+        path: 'Inbox/Record', actual_path: '', reason: 'album_attachment_failed', status: 'failed',
+      })] },
+      fileDetails: { 'job-1/row-1': {
+        file_errors: [], sources: [],
+        attachments: [{ source: 'Inbox/Record', target: 'Inbox/Record', action: 'retained', message }],
+      } },
+    });
+    const snapshot = { source: 'Inbox/Record', tracks: ['Albums/B & C/Intro.wav'], revision: 'first' };
+    api.inspectArchive = async () => snapshot;
+    const confirmations: unknown[] = [];
+    api.confirmArchive = async (...args) => { confirmations.push(args); };
+    const panel = await openRow(user, 'Show what the job recorded for Record');
+    const attachments = within(await panel.findByRole('region', { name: 'Attachments' }));
+    expect(attachments.getByRole('link', { name: 'Inbox/Record' })).toHaveAttribute('href', '/?dir=Inbox%2FRecord');
+    expect(attachments.getByRole('link', { name: 'Open Albums/B & C' })).toHaveAttribute('href', '/?dir=Albums%2FB%20%26%20C');
+    expect(attachments.getByText(appI18n.t('diagnostics.trackUnverified'))).toBeVisible();
+    expect(attachments.getByText('"Albums/B & C/Intro.wav"')).toBeVisible();
+    expect(attachments.getByText(message)).not.toBeVisible();
+    expect(panel.queryByText(appI18n.t('diagnostics.noCause'))).not.toBeInTheDocument();
+    const close = await panel.findByRole('button', { name: appI18n.t('diagnostics.closeArchive') });
+    expect(close).toBeDisabled();
+    expect(confirmations).toEqual([]);
+    await user.click(panel.getByRole('checkbox', { name: appI18n.t('diagnostics.tracksChecked') }));
+    await user.click(close);
+    expect(await panel.findByText(appI18n.t('diagnostics.archiveClosed'))).toBeVisible();
+    expect(confirmations).toEqual([['job-1', 'row-1', snapshot]]);
+  });
+
   it.each(['details.copies', 'result.copies', 'result.links'] as const)('restores distinct confirmed album plans using %s', async (evidence) => {
     const albumPlan = { source: 'Inbox', proposed: 'Albums/Main', target: 'Albums/Main', action: 'join', cause: 'same_release' } as const;
     const other = { source: 'Inbox', proposed: 'Albums/Extra', target: 'Albums/Extra - Band', action: 'disambiguate', cause: 'occupied' } as const;

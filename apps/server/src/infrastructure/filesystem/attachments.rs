@@ -357,6 +357,11 @@ impl Directory {
         Ok(())
     }
 
+    pub(crate) fn is_empty(&self, root: &Path) -> Result<bool> {
+        let directory = self.open(&MusicRoot::open(root)?)?;
+        Ok(directory_names(&directory)?.is_empty())
+    }
+
     fn capture(path: &str, directory: &PinnedDirectory) -> Result<Self> {
         Ok(Self {
             path: path.to_owned(),
@@ -366,7 +371,20 @@ impl Directory {
     }
 
     fn open(&self, music: &MusicRoot<'_>) -> Result<PinnedDirectory> {
-        let directory = music.pinned(&self.path, &self.ancestors)?;
+        // A checkpoint can outlive its container. Compare from the library
+        // mount down, including the mount itself, then pin the live chain.
+        let depth = Path::new(&self.path).components().count() + 1;
+        let current = music.directory(&self.path)?;
+        let saved = self
+            .ancestors
+            .len()
+            .checked_sub(depth)
+            .context("Incomplete attachment directory checkpoint")?;
+        ensure!(
+            current.ancestors.ends_with(&self.ancestors[saved..]),
+            "Directory ancestry no longer matches the archive checkpoint"
+        );
+        let directory = music.pinned(&self.path, &current.ancestors)?;
         ensure!(
             AlbumIdentity::read(&directory)? == self.identity,
             "Attachment directory was replaced: {:?}",
@@ -390,7 +408,7 @@ impl Directory {
         let changes = Changes::capture(music, &[&self.path, parent])?;
         self.open(music)?;
         ensure!(
-            self.ancestors[..self.ancestors.len() - 1] == parent_dir.ancestors,
+            directory.ancestors[..directory.ancestors.len() - 1] == parent_dir.ancestors,
             "Cleanup parent changed: {parent:?}"
         );
         if !directory_names(&directory)?.is_empty() {

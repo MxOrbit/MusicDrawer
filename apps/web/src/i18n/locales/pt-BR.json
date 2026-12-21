@@ -1609,6 +1609,11 @@
     "unreadable": "Ilegível"
   },
   "diagnostics": {
+    "archiveReview": "A pasta original está vazia e não há anexos pendentes. Confira as músicas pelos caminhos anteriores. Encerrar o plano interrompe as tentativas e mantém todos os arquivos.",
+    "tracksChecked": "Conferi a localização atual das músicas",
+    "closeArchive": "Encerrar o plano de arquivamento anterior",
+    "archiveClosed": "Plano encerrado. Arquive novamente as músicas bloqueadas.",
+    "trackUnverified": "Não foi possível verificar a música no local anterior. Veja se ela foi movida ou substituída antes de arquivar novamente.",
     "archiveBlocked": "A música não foi movida para a pasta de destino",
     "folderUnverified": "Não foi possível confirmar se a pasta é a mesma do arquivamento anterior.",
     "albumUnverified": "Não foi possível confirmar se as músicas nesta pasta pertencem ao mesmo álbum:",

@@ -10,7 +10,7 @@ mod sources;
 mod viewer;
 
 use crate::{
-    application::{Application, MusicRootChanged, queued},
+    application::{Application, ArchiveReview, MusicRootChanged, queued},
     domain::{
         admission::QueueNode,
         cleanup::CleanupOptions,
@@ -610,6 +610,43 @@ async fn job_item_details(
     Ok(Json(details))
 }
 
+/// Inspect an old archive plan with an empty source and no pending attachments.
+#[utoipa::path(get, path="/api/jobs/{id}/items/{row_id}/archive-review",
+    params(("id"=String, Path), ("row_id"=String, Path)),
+    responses((status=200, body=ArchiveReview), (status=204), (status=404, body=ErrorBody)))]
+async fn inspect_archive(
+    State(app): State<Application>,
+    Path((id, row_id)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let job = lookup(&app, &id).await?;
+    match app
+        .review_archive(&job, &row_id, None)
+        .await
+        .map_err(internal)?
+    {
+        Some(review) => Ok(Json(review).into_response()),
+        None => Ok(StatusCode::NO_CONTENT.into_response()),
+    }
+}
+
+/// Retire the reviewed plan without moving or deleting any files.
+#[utoipa::path(post, path="/api/jobs/{id}/items/{row_id}/archive-review",
+    params(("id"=String, Path), ("row_id"=String, Path)), request_body=ArchiveReview,
+    responses((status=204), (status=400, body=ErrorBody), (status=404, body=ErrorBody), (status=409, body=ErrorBody)))]
+async fn confirm_archive(
+    State(app): State<Application>,
+    Path((id, row_id)): Path<(String, String)>,
+    request: Result<Json<ArchiveReview>, JsonRejection>,
+) -> Result<StatusCode, ApiError> {
+    let Json(review) = request.map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_request"))?;
+    let job = lookup(&app, &id).await?;
+    app.review_archive(&job, &row_id, Some(&review))
+        .await
+        .map_err(internal)?
+        .ok_or(ApiError(StatusCode::CONFLICT, "archive_review_unavailable"))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[utoipa::path(post, path="/api/jobs/{id}/selection", params(("id"=String, Path)),
     request_body=library::SelectionRequest, responses(
     (status=200, body=library::SelectionSnapshot), (status=400, body=ErrorBody), (status=404, body=ErrorBody)))]
@@ -800,6 +837,8 @@ async fn resume(
         job,
         items,
         job_item_details,
+        inspect_archive,
+        confirm_archive,
         job_diagnostics::job_diagnostics,
         job_diagnostics::job_retry_selection,
         job_records,
@@ -924,6 +963,10 @@ pub fn router(app: Application, assets: PathBuf) -> Router {
         .route("/jobs/{id}", get(job))
         .route("/jobs/{id}/items", get(items))
         .route("/jobs/{id}/items/{row_id}/details", get(job_item_details))
+        .route(
+            "/jobs/{id}/items/{row_id}/archive-review",
+            get(inspect_archive).post(confirm_archive),
+        )
         .route(
             "/jobs/{id}/records",
             axum::routing::post(job_records).layer(SELECTION_BODY_LIMIT),

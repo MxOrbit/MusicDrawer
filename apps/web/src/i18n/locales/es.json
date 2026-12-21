@@ -1609,6 +1609,11 @@
     "unreadable": "No se puede leer"
   },
   "diagnostics": {
+    "archiveReview": "La carpeta original está vacía y no quedan archivos adjuntos pendientes. Revisa las canciones según sus rutas anteriores. Al cerrar el plan se detendrán los reintentos y se conservarán todos los archivos.",
+    "tracksChecked": "He comprobado dónde están estas canciones",
+    "closeArchive": "Cerrar el plan de archivado anterior",
+    "archiveClosed": "Plan cerrado. Vuelve a archivar las canciones bloqueadas.",
+    "trackUnverified": "No se pudo verificar la canción en su ubicación anterior. Comprueba si se movió o se reemplazó antes de volver a archivarla.",
     "archiveBlocked": "La canción no se movió a la carpeta de destino",
     "folderUnverified": "No se pudo confirmar si la carpeta es la misma que en el archivado anterior.",
     "albumUnverified": "No se pudo confirmar si las canciones de esta carpeta pertenecen al mismo álbum:",

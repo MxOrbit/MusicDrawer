@@ -1571,6 +1571,11 @@
     "unreadable": "Nicht lesbar"
   },
   "diagnostics": {
+    "archiveReview": "Der ursprüngliche Ordner ist leer und es stehen keine Begleitdateien aus. Prüfe die Titel anhand der bisherigen Zielpfade. Beim Abschließen enden die Wiederholungen und alle Dateien bleiben erhalten.",
+    "tracksChecked": "Ich habe die aktuellen Speicherorte der Titel geprüft",
+    "closeArchive": "Alten Archivierungsplan abschließen",
+    "archiveClosed": "Plan abgeschlossen. Starte die Archivierung für blockierte Titel erneut.",
+    "trackUnverified": "Der Titel konnte am bisherigen Speicherort nicht bestätigt werden. Prüfe vor dem erneuten Archivieren, ob er verschoben oder ersetzt wurde.",
     "archiveBlocked": "Der Titel wurde nicht in den Zielordner verschoben",
     "folderUnverified": "Es ist unklar, ob dies noch derselbe Ordner wie bei der letzten Archivierung ist.",
     "albumUnverified": "Es ist unklar, ob die Titel in diesem Ordner zum selben Album gehören:",

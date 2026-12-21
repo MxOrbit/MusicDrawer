@@ -908,6 +908,24 @@ fn mount_root_and_empty_cleanup_recheck_every_ancestor_and_preserve_unknowns() -
 }
 
 #[test]
+fn restored_checkpoint_keeps_the_mount_and_every_album_ancestor_pinned() -> Result<()> {
+    let (_temporary, root) = fixture()?;
+    fs::create_dir(root.join("in/disc"))?;
+    let mut saved = Directory::capture_at(&root, "in/disc")?;
+    let mount = saved.ancestors.len() - 3;
+    saved.ancestors[0].inode ^= 1;
+    saved.verify(&root)?;
+    for index in mount..saved.ancestors.len() {
+        let mut changed = saved.clone();
+        changed.ancestors[index].inode ^= 1;
+        assert!(changed.verify(&root).is_err());
+    }
+    cleanup(&root, &Cleanup(vec![saved]), &mut |_, _, _| {})?;
+    assert!(!root.join("in/disc").exists());
+    Ok(())
+}
+
+#[test]
 fn empty_album_cleanup_is_bottom_up_and_idempotent() -> Result<()> {
     let (_temporary, root) = fixture()?;
     fs::create_dir_all(root.join("in/Scans/600dpi/Booklets"))?;

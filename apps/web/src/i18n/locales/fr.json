@@ -1609,6 +1609,11 @@
     "unreadable": "Illisible"
   },
   "diagnostics": {
+    "archiveReview": "Le dossier d’origine est vide et aucune pièce jointe n’est en attente. Vérifiez les morceaux à partir des anciens chemins. Clôturer le plan arrête les nouvelles tentatives et conserve tous les fichiers.",
+    "tracksChecked": "J’ai vérifié l’emplacement actuel des morceaux",
+    "closeArchive": "Clôturer le plan d’archivage précédent",
+    "archiveClosed": "Plan clôturé. Relancez l’archivage des morceaux bloqués.",
+    "trackUnverified": "Impossible de vérifier le morceau à son emplacement précédent. Vérifiez s’il a été déplacé ou remplacé avant de relancer l’archivage.",
     "archiveBlocked": "Le morceau n’a pas été déplacé vers le dossier de destination",
     "folderUnverified": "Impossible de confirmer qu’il s’agit du même dossier que lors du dernier archivage.",
     "albumUnverified": "Impossible de confirmer que les morceaux de ce dossier appartiennent au même album :",

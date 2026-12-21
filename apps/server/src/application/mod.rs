@@ -20,6 +20,7 @@ mod relocation;
 mod run_status;
 mod shutdown;
 mod sidecars;
+pub(crate) use sidecars::ArchiveReview;
 mod source_links;
 mod sources;
 mod stages;

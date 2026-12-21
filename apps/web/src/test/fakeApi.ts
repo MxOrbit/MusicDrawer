@@ -885,6 +885,12 @@ export function createFakeApi(state: FakeApiState) {
       const ids = selectableIds(jobMatches(jobId, query));
       return selectedIds === undefined ? { ids, review: null } : { ids: [], review: review(ids, selectedIds) };
     },
+    async inspectArchive() {
+      return null;
+    },
+    async confirmArchive() {
+      throw new ApiError(409, 'archive_review_unavailable', 'Archive review unavailable');
+    },
     async getJobFileDetails(jobId, rowId) {
       detailRequests.push({ jobId, rowId });
       const details = state.fileDetails?.[`${jobId}/${rowId}`];

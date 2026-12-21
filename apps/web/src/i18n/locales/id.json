@@ -1571,6 +1571,11 @@
     "unreadable": "Tidak bisa dibaca"
   },
   "diagnostics": {
+    "archiveReview": "Folder asal kosong dan tidak ada lampiran tertunda. Periksa lagu berdasarkan lokasi arsip sebelumnya. Menutup rencana menghentikan percobaan ulang dan mempertahankan semua berkas.",
+    "tracksChecked": "Saya sudah memeriksa lokasi lagu saat ini",
+    "closeArchive": "Tutup rencana pengarsipan sebelumnya",
+    "archiveClosed": "Rencana ditutup. Arsipkan kembali lagu yang sebelumnya terhalang.",
+    "trackUnverified": "Lagu tidak dapat diverifikasi di lokasi sebelumnya. Periksa apakah lagu dipindahkan atau diganti sebelum mengarsipkan ulang.",
     "archiveBlocked": "Lagu ini tidak dipindahkan ke folder tujuan",
     "folderUnverified": "Folder ini belum dapat dipastikan sama dengan folder pada pengarsipan sebelumnya.",
     "albumUnverified": "Lagu dalam folder ini belum dapat dipastikan berasal dari album yang sama:",

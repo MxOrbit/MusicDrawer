@@ -30,6 +30,63 @@ pub(super) fn work_key(source: &str, target: &str) -> String {
 }
 
 impl Store {
+    pub(crate) async fn failed_album_source(
+        &self,
+        root: &str,
+        job: &str,
+        row: &str,
+    ) -> Result<Option<String>> {
+        with_pool!(&self.pool, pool, {
+            Ok(sqlx::query_scalar(
+                "SELECT i.path FROM job_items i JOIN jobs j ON i.job_id = j.id
+                 WHERE j.root_key = $1 AND j.id = $2 AND i.id = $3
+                   AND j.kind = 'archive_music' AND j.selection IS NULL
+                   AND j.status IN ('partially_failed', 'failed')
+                   AND i.file_id IS NULL AND i.status = 'failed' AND i.reason = 'album_attachment_failed'",
+            ).bind(root).bind(job).bind(row).fetch_optional(pool).await?)
+        })
+    }
+
+    /// Follow recorded archive moves only for a unique live physical file.
+    pub(crate) async fn archived_location(
+        &self,
+        root: &str,
+        identity: &str,
+        planned: &str,
+    ) -> Result<Option<String>> {
+        with_pool!(&self.pool, pool, {
+            let moves: Vec<(String, String, String)> = sqlx::query_as(
+                "SELECT f.path, i.path, i.actual_path FROM inventory_files f
+                 JOIN job_items i ON i.file_id = f.id
+                 JOIN jobs j ON j.id = i.job_id AND j.root_key = f.root_key
+                 WHERE f.root_key = $1 AND f.identity = $2 AND f.availability = 'available'
+                   AND j.kind = 'archive_music' AND i.status = 'updated' AND i.path <> i.actual_path
+                   AND NOT EXISTS (SELECT 1 FROM inventory_files other
+                       WHERE other.root_key = f.root_key AND other.identity = f.identity
+                         AND other.availability IN ('available','unreadable') AND other.id <> f.id)
+                 ORDER BY j.created_at DESC, j.id DESC",
+            )
+            .bind(root)
+            .bind(identity)
+            .fetch_all(pool)
+            .await?;
+            let Some((current, _, _)) = moves.first() else {
+                return Ok(None);
+            };
+            let mut path = current;
+            for (_, from, to) in &moves {
+                if to != path {
+                    return Ok(None);
+                }
+                if from == planned {
+                    return Ok(Some(current.clone()));
+                }
+                path = from;
+            }
+            Ok(None)
+        })
+    }
+
     pub(crate) async fn cleanup_pending_work(&self, root: &str) -> Result<CleanupPendingWork> {
         let begin = match &self.pool {
             Pool::Postgres(_) => "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",

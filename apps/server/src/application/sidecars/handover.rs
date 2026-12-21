@@ -113,10 +113,12 @@ impl Application {
         match kind.as_str() {
             INPUTS if target == &options.destination => {
                 let inputs: GroupInputs = serde_json::from_str(saved)?;
-                let (work, payload) = self
+                if let Some((work, payload)) = self
                     .promote_displaced(job, directory, target, inputs, saved)
-                    .await?;
-                self.finish_displaced(job, work, payload, &options).await?;
+                    .await?
+                {
+                    self.finish_displaced(job, work, payload, &options).await?;
+                }
             }
             GROUP => {
                 let work: Work = serde_json::from_str(saved)?;
@@ -151,7 +153,7 @@ impl Application {
         anchor: &str,
         inputs: GroupInputs,
         saved: &str,
-    ) -> Result<(Work, String)> {
+    ) -> Result<Option<(Work, String)>> {
         if inputs.snapshot.music.is_none()
             || (inputs.owner != job.id
                 && (job.selection.is_some() || !contains_path(&job.directory, directory)))
@@ -170,7 +172,18 @@ impl Application {
             (inputs, observed)
         })
         .await?;
-        let mut observed = observed.map_err(|error| blocked(directory, error_message(&error)))?;
+        let mut observed = match observed {
+            Ok(observed) => observed,
+            Err(error) => {
+                if self
+                    .retire_relocated_inputs(job, directory, anchor, saved, &inputs)
+                    .await?
+                {
+                    return Ok(None);
+                }
+                return Err(blocked(directory, error_message(&error)));
+            }
+        };
         let target = inputs
             .snapshot
             .pinned_target
@@ -209,6 +222,7 @@ impl Application {
         }
         self.promote_observed_group(job, directory, anchor, saved, inputs, observed, owners)
             .await
+            .map(Some)
     }
 
     async fn finish_displaced(

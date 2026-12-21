@@ -1609,6 +1609,11 @@
     "unreadable": "Non leggibile"
   },
   "diagnostics": {
+    "archiveReview": "La cartella originale è vuota e non ci sono allegati in sospeso. Controlla i brani usando i percorsi precedenti. Chiudendo il piano, i tentativi si interrompono e tutti i file vengono conservati.",
+    "tracksChecked": "Ho verificato la posizione attuale dei brani",
+    "closeArchive": "Chiudi il piano di archiviazione precedente",
+    "archiveClosed": "Piano chiuso. Ripeti l’archiviazione dei brani bloccati.",
+    "trackUnverified": "Impossibile verificare il brano nella posizione precedente. Controlla se è stato spostato o sostituito prima di ripetere l’archiviazione.",
     "archiveBlocked": "Il brano non è stato spostato nella cartella di destinazione",
     "folderUnverified": "Non è stato possibile verificare se la cartella è la stessa dell’ultima archiviazione.",
     "albumUnverified": "Non è stato possibile verificare se i brani in questa cartella appartengono allo stesso album:",

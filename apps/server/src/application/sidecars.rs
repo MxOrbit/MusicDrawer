@@ -3,6 +3,8 @@ mod handover;
 mod music;
 mod outputs;
 mod ready;
+mod relocated;
+pub(crate) use relocated::ArchiveReview;
 
 pub(in crate::application) use contributions::ContributionPeer;
 pub(super) use contributions::WINNERS as ALBUM_CONTRIBUTION_WINNERS_PREFIX;
@@ -985,6 +987,12 @@ impl Application {
             let mut observed = match observed {
                 Ok(observed) => observed,
                 Err(error) => {
+                    if self
+                        .retire_relocated_inputs(job, &source, &anchor, &saved, &inputs)
+                        .await?
+                    {
+                        continue;
+                    }
                     recovering.insert(source.clone());
                     let detail = error_message(&error.context(format!("Verify original group inputs at {source:?} before moving attachments to {target:?}")));
                     let issue = retained(&source, &detail);

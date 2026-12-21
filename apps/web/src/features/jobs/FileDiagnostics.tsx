@@ -2,6 +2,8 @@ import { Alert, Badge, Button, Group, Loader, Stack, Table, Text } from '@mantin
 import { useQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router';
+import { libraryHref } from '../shell/FolderTree';
 import { useApi } from '../../api/ApiProvider';
 import { isJobActive, isJobInterrupted, type FileErrorDetail, type FileResult, type Job, type JobFileDetails, type SourceDiagnostic, type SourceOutcome } from '../../api/types';
 import { useFormatters } from '../../i18n/format';
@@ -12,6 +14,7 @@ import { useShell } from '../shell/ShellContext';
 import { catalogName } from '../tagging/catalogs';
 import { useProviderName } from './JobRunStatus';
 import { JobAttempts } from './JobAttempts';
+import { ArchiveReview } from './ArchiveReview';
 import { useJob, useJobFileDetails } from './queries';
 import { reasonLabel, resultReasons, selectedTagFieldLabel } from './labels';
 import { UsageMetrics } from './UsageMetrics';
@@ -61,31 +64,62 @@ export function FileDiagnostics({ jobId, rowKey, result, jobKind }: { jobId: str
   }
   // Nothing recorded is only worth saying where someone looks for a cause, which is a failure.
   const failed = result.status === 'failed';
-  return <DiagnosticsBody details={details.data} result={result} jobKind={jobKind} absenceNote={failed ? 'diagnostics.noCause' : null} />;
+  return (
+    <>
+      <DiagnosticsBody details={details.data} result={result} jobKind={jobKind} absenceNote={failed ? 'diagnostics.noCause' : null} />
+      {jobKind === 'archive_music' && failed && result.reason === 'album_attachment_failed' && (
+        <ArchiveReview key={jobId + '/' + rowKey} jobId={jobId} rowId={rowKey} />
+      )}
+    </>
+  );
 }
 
-// Historical archive results store the destination and cause in a single message.
-function FileErrorMessage({ stage, message }: FileErrorDetail) {
+function ArchiveFolder({ quoted }: { quoted: string }) {
   const { t } = useTranslation();
-  const match = /^Cannot reuse ("(?:[^"\\]|\\.)*") before its previous album's attachments have been secured: (.*)$/s.exec(message);
-  const original = <pre className={classes.message} dir="auto" translate="no">{message}</pre>;
-  if (stage !== 'plan' || !match) return original;
+  const label = <bdi className={classes.message} translate="no">{quoted}</bdi>;
+  // Rust debug strings can contain escapes that JSON cannot decode.
+  let path: unknown;
+  try {
+    path = JSON.parse(quoted);
+  } catch {
+    return label;
+  }
+  if (typeof path !== 'string' || path.split('/').some(part => !part || part === '.' || part === '..')) return label;
+  return <Link to={libraryHref(path)} aria-label={t('directoryPicker.openFolder', { name: path })}>{label}</Link>;
+}
 
-  const [, destination, cause = ''] = match;
+// Historical archive results store the paths and cause in a single message.
+function ArchiveDiagnostic({ message, attachment = false }: { message: string; attachment?: boolean }) {
+  const { t } = useTranslation();
+  const match = attachment
+    ? /^Verify original group inputs at "(?:[^"\\]|\\.)*" before moving attachments to ("(?:[^"\\]|\\.)*") · (.*)$/s.exec(message)
+    : /^Cannot reuse ("(?:[^"\\]|\\.)*") before its previous album's attachments have been secured: (.*)$/s.exec(message);
+  const original = <pre className={classes.message} dir="auto" translate="no">{message}</pre>;
+  const cause = match?.[2] ?? message;
+  const ancestry = cause === 'Directory ancestry no longer matches the archive checkpoint';
+  if (!match && !(attachment && ancestry)) return original;
+  const output = /^(?:Missing planned group output|Group output changed at) (.+)$/s.exec(cause);
   const conflict = /^Conflicting music at (.+)$/s.exec(cause);
   return (
     <>
-      <Text size="sm" fw={600}>{t('diagnostics.archiveBlocked')}</Text>
-      <bdi className={classes.message} translate="no">{destination}</bdi>
-      {cause === 'Directory ancestry no longer matches the archive checkpoint' && (
+      {!attachment && <Text size="sm" fw={600}>{t('diagnostics.archiveBlocked')}</Text>}
+      {match?.[1] && <div>
+        {attachment && <Text size="sm">{t('fileOrganization.attachmentTarget')}</Text>}
+        <ArchiveFolder quoted={match[1]} />
+      </div>}
+      {ancestry && (
         <Text size="sm">{t('diagnostics.folderUnverified')}</Text>
       )}
-      {conflict && (
+      {conflict?.[1] && (
         <Text size="sm" className={classes.message}>
-          {t('diagnostics.albumUnverified')} <bdi translate="no">{conflict[1]}</bdi>
+          {t('diagnostics.albumUnverified')} <ArchiveFolder quoted={conflict[1]} />
         </Text>
       )}
-      <Text size="sm">{t('diagnostics.albumFilesPending')}</Text>
+      {output ? (
+        <Text size="sm" className={classes.message}>
+          {t('diagnostics.trackUnverified')} <bdi translate="no">{output[1]}</bdi>
+        </Text>
+      ) : <Text size="sm">{t('diagnostics.albumFilesPending')}</Text>}
       <details>
         <summary>{t('cleanup.recoveryGuide.technical')}</summary>
         {original}
@@ -101,7 +135,9 @@ export function FileErrorList({ errors }: { errors: FileErrorDetail[] }) {
       {errors.map((error, index) => (
         <li key={`${error.stage}-${index}`} className={classes.item}>
           <span className={classes.name}>{t(`diagnostics.stage.${error.stage}`, { defaultValue: error.stage })}</span>
-          <FileErrorMessage {...error} />
+          {error.stage === 'plan' ? <ArchiveDiagnostic message={error.message} /> : (
+            <pre className={classes.message} dir="auto" translate="no">{error.message}</pre>
+          )}
         </li>
       ))}
     </ul>
@@ -202,7 +238,7 @@ function DiagnosticsBody({ details, result, jobKind, absenceNote }: {
           <Text component="h3" size="sm" fw={600} m={0}>{t('diagnostics.fileErrors')}</Text>
           <FileErrorList errors={details.file_errors} />
         </Stack>
-      ) : absenceNote !== null ? <Text size="sm" c="dimmed">{t(absenceNote)}</Text> : null}
+      ) : absenceNote !== null && !attachments.some(item => item.message) ? <Text size="sm" c="dimmed">{t(absenceNote)}</Text> : null}
       {conflictingPaths.length > 0 ? (
         <Stack gap={4}>
           <Text component="h3" size="sm" fw={600} m={0}>{t('diagnostics.conflictingPaths', { defaultValue: 'Conflicting paths' })}</Text>
@@ -420,7 +456,11 @@ function AttachmentDetails({ attachments }: { attachments: NonNullable<JobFileDe
               {source === '' ? null : (
                 <div>
                   <dt>{t('fileOrganization.attachmentSource')}</dt>
-                  <dd dir="auto" translate="no">{source}</dd>
+                  <dd dir="auto" translate="no">
+                    {action === 'retained' && (message?.startsWith('Verify original group inputs at ')
+                      || message === 'Directory ancestry no longer matches the archive checkpoint')
+                      ? <Link to={libraryHref(source)}>{source}</Link> : source}
+                  </dd>
                 </div>
               )}
               {target === '' || target === source ? null : (
@@ -430,7 +470,9 @@ function AttachmentDetails({ attachments }: { attachments: NonNullable<JobFileDe
                 </div>
               )}
             </dl>
-            {message ? <pre className={classes.message} dir="auto" translate="no">{message}</pre> : null}
+            {message && action === 'retained' ? <ArchiveDiagnostic message={message} attachment /> : (
+              message && <pre className={classes.message} dir="auto" translate="no">{message}</pre>
+            )}
           </li>
         ))}
       </ul>

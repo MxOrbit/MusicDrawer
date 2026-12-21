@@ -1571,6 +1571,11 @@
     "unreadable": "無法讀取"
   },
   "diagnostics": {
+    "archiveReview": "原資料夾已空，沒有待處理的附件。請依上次歸檔記錄的路徑，核對以下歌曲目前的位置。結束舊歸檔後，程式會停止重試這筆記錄，並保留所有檔案。",
+    "tracksChecked": "我已核對這些歌曲目前的位置",
+    "closeArchive": "結束舊歸檔",
+    "archiveClosed": "舊歸檔已結束。如有歌曲無法移入，請重新執行歸檔。",
+    "trackUnverified": "無法在上次歸檔的位置確認這首歌。請檢查歌曲是否已移動或被替換，再重新歸檔。",
     "archiveBlocked": "這首歌未移入目標資料夾",
     "folderUnverified": "無法確認這個資料夾是否仍是上次歸檔時的資料夾。",
     "albumUnverified": "無法確認以下資料夾中的歌曲是否屬於同一張專輯：",
