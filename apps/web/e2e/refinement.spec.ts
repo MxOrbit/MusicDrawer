@@ -230,17 +230,21 @@ test('keeps long release titles and cover selection inside narrow inspectors, in
         const list = panel.getByRole('list', { name: text('releaseMatch.results') });
         const pick = list.getByRole('button');
         await expect(pick).toBeVisible();
-        await pick.scrollIntoViewIfNeeded();
-        await expect(pick).toBeInViewport({ ratio: 1 });
-        expect(await list.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+        await list.scrollIntoViewIfNeeded();
         await expect.poll(() => list.locator('img').evaluateAll(images => images.some(image =>
           image instanceof HTMLImageElement && image.naturalWidth > 0))).toBe(true);
+        expect(await list.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+        // Keep the button clear of the inspector's sticky edges after the thumbnail loads.
+        await pick.evaluate(node => node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }));
+        await expect(pick).toBeInViewport({ ratio: 1 });
         await pick.click();
         await expect(button(text('fileEdit.save'))).toBeDisabled();
         if (mode === 'onlineMatch.findCover') {
           await button(text('onlineMatch.useCover')).click();
           await expect(button(text('fileEdit.save'))).toBeEnabled();
           await button(text('fileEdit.discard')).click();
+        } else {
+          await expect(panel.getByRole('combobox', { name: text('releaseMatch.kindTrack') })).toBeVisible();
         }
         await button(text(mode)).click();
       }
