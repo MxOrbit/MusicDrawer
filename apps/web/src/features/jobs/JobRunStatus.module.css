@@ -39,7 +39,9 @@
 }
 
 .rate {
-  flex-basis: 8em;
+  flex: 0 0 auto;
+  min-width: 9em;
+  white-space: nowrap;
 }
 
 .estimate {
