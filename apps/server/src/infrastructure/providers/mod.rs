@@ -321,6 +321,7 @@ impl Providers {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Lyrics {
+    id: Option<u64>,
     #[serde(default)]
     instrumental: bool,
     track_name: Option<String>,

@@ -94,8 +94,8 @@ export function startProviderFixture(): Promise<{ origin: string; server: Server
       const artistName = url.searchParams.get('artist_name');
       const song = { trackName, artistName, duration: 5, instrumental: false };
       sendJson(trackName === 'Bench 2' && artistName === 'Bench Artist' ? [
-        { ...song, syncedLyrics: '[la:jpn]\n[00:01.00]あしたもここで会いましょう\n[00:03.00]そよ風が吹いている' },
-        { ...song, syncedLyrics: '[la:zho]\n[00:01.00]微风吹过安静的湖面\n[00:03.00]远方的灯火慢慢亮起' },
+        { ...song, id: 123, syncedLyrics: '[la:jpn]\n[00:01.00]あしたもここで会いましょう\n[00:03.00]そよ風が吹いている' },
+        { ...song, id: 124, syncedLyrics: '[la:zho]\n[00:01.00]微风吹过安静的湖面\n[00:03.00]远方的灯火慢慢亮起' },
       ] : []);
     } else if (url.pathname === '/ws/2/recording') {
       sendJson(searchResults(url.searchParams.get('query') ?? ''));

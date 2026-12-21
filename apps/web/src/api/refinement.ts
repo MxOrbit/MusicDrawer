@@ -47,6 +47,7 @@ export interface RefinementFile {
 export interface ReleaseDetail {
   release: ReleaseSummary;
   tracks: TagValues[];
+  track_urls?: ApiReleaseDetail['track_urls'];
   /** Pins the release content that the user reviewed. */
   revision: string;
 }
@@ -79,5 +80,5 @@ export function normalizeFile(raw: ApiRefinementFile): RefinementFile {
 }
 
 export function normalizeDetail(raw: ApiReleaseDetail): ReleaseDetail {
-  return { release: raw.release, tracks: raw.tracks.map(normalizeTags), revision: raw.revision };
+  return { release: raw.release, tracks: raw.tracks.map(normalizeTags), track_urls: raw.track_urls, revision: raw.revision };
 }

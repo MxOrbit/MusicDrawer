@@ -275,6 +275,7 @@ export function ReleaseMatchPanel({ fileIds, scope, onJobCreated, onViewJob, onD
               local={album}
               firstTitle={locals[0]?.title ?? ''}
               chosen={chosen}
+              onSearch={() => setChosen(null)}
               release={{ loading: releaseQuery.isPending && chosen !== null, error: releaseQuery.error, data: release, retry: () => void releaseQuery.refetch() }}
               preferCache={preferCache}
               onPreferCacheChange={(checked) => {
@@ -288,7 +289,7 @@ export function ReleaseMatchPanel({ fileIds, scope, onJobCreated, onViewJob, onD
             />
           </div>
           {step === STEP_MATCH && release !== undefined ? (
-            <MatchTracks locals={locals} tracks={tracks} matches={matches} onMatches={setMatches} />
+            <MatchTracks release={release} locals={locals} tracks={tracks} matches={matches} onMatches={setMatches} />
           ) : null}
           {step === STEP_FIELDS && release !== undefined ? (
             <>

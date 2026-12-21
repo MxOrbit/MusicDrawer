@@ -25,7 +25,7 @@ export const onlineMatchMessages = {
     batchHint: '选择发行版仅供预览。匹配曲目、勾选字段并核对目标文件后，启动任务才会写入，已锁定的字段会跳过。',
     coverHint: '选择结果可预览封面。「采用封面」只替换草稿中的封面，点击「保存更改」后才写入文件。',
     lockTiming: '锁定和解锁会立即生效，独立于草稿保存。',
-    findCover: '在线搜封面',
+    findCover: '在线搜索封面',
     coverLocked: '解锁封面后可在线导入。',
     noCover: '该发行版没有封面，请尝试其他结果。',
     previewCover: '预览《{{title}}》的封面',

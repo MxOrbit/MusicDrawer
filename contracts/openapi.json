@@ -8882,6 +8882,12 @@
           "source": {
             "type": "string"
           },
+          "source_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "text": {
             "type": "string"
           },
@@ -11258,6 +11264,7 @@
         "required": [
           "release",
           "tracks",
+          "track_urls",
           "revision"
         ],
         "properties": {
@@ -11266,6 +11273,16 @@
           },
           "revision": {
             "type": "string"
+          },
+          "track_urls": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "description": "Public song pages in track order. Some catalogs only expose release pages."
           },
           "tracks": {
             "type": "array",

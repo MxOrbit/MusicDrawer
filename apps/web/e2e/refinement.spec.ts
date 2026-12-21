@@ -7,6 +7,8 @@ import { text, useLocale } from './support/text.ts';
 
 const { studio, studioFiles, bench, benchFiles, benchArtist, benchAlbum } = EDITOR_FIXTURE;
 
+const coverPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABIAAAAaCAIAAAA1/5ttAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAHElEQVR4nGP8w0AOYCFL16i2UW2j2ka1jWojAAChfgFiXdbFvAAAAABJRU5ErkJggg==', 'base64');
+
 const fieldLabel = (field: string) => text(`editorCommon.fields.${field}`);
 
 /** Opens a file of the library in the inspector through its name, the way a user does. */
@@ -155,10 +157,12 @@ test('combines a catalog field with a local cover and translation while respecti
   await button(text('fileEdit.lockField', title)).click();
   await expect(button(text('fileEdit.unlockField', title))).toBeVisible();
   await button(text('fileEdit.online')).click();
+  await panel.getByRole('search').getByText(text('releaseMatch.kindAlbum'), { exact: true }).click();
   await panel.getByRole('textbox', { name: text('releaseMatch.searchTerms') }).fill(FIXTURE_ALBUM);
   await button(text('releaseMatch.search')).click();
   await panel.getByRole('button', { name: text('releaseMatch.useRelease', { title: FIXTURE_ALBUM }) }).click();
   await panel.getByRole('combobox', { name: text('releaseMatch.kindTrack') }).selectOption('0');
+  await expect(panel.locator('a[href*="musicbrainz.org/recording/"]')).toHaveAttribute('target', '_blank');
   await expect(panel.getByRole('checkbox', { name: fieldLabel('title'), exact: true })).toBeDisabled();
   await panel.getByRole('checkbox', { name: fieldLabel('album'), exact: true }).check();
   await button(text('onlineMatch.merge')).click();
@@ -166,7 +170,7 @@ test('combines a catalog field with a local cover and translation while respecti
   await panel.locator('input[accept="image/jpeg,image/png"]').setInputFiles({
     name: 'front.png',
     mimeType: 'image/png',
-    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABIAAAAaCAIAAAA1/5ttAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAHElEQVR4nGP8w0AOYCFL16i2UW2j2ka1jWojAAChfgFiXdbFvAAAAABJRU5ErkJggg==', 'base64'),
+    buffer: coverPng,
   });
   await expect(button(text('fileEdit.coverRestore'))).toBeVisible();
   await button(text('lyricVersions.add')).click();
@@ -207,7 +211,7 @@ test('keeps long release titles and cover selection inside narrow inspectors, in
   });
   await page.route('**/api/refinement/releases/*/*/cover', route => route.fulfill({
     contentType: 'image/png',
-    body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABIAAAAaCAIAAAA1/5ttAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAHElEQVR4nGP8w0AOYCFL16i2UW2j2ka1jWojAAChfgFiXdbFvAAAAABJRU5ErkJggg==', 'base64'),
+    body: coverPng,
   }));
   try {
     for (const width of [1280, 360]) {
@@ -215,9 +219,11 @@ test('keeps long release titles and cover selection inside narrow inspectors, in
       await openLibrary(page, bench);
       const panel = await openFile(page, benchFiles[0]);
       const button = (name: string) => panel.getByRole('button', { name, exact: true });
+      const songTitle = await panel.getByRole('textbox', { name: fieldLabel('title'), exact: true }).inputValue();
       for (const mode of ['fileEdit.online', 'onlineMatch.findCover']) {
         await button(text(mode)).click();
         const search = button(text('releaseMatch.search'));
+        await expect(panel.getByRole('textbox', { name: text('releaseMatch.searchTerms') })).toHaveValue(songTitle);
         await search.click();
         if (width === 1280 && mode === 'fileEdit.online') {
           const alert = panel.getByRole('alert');
@@ -228,6 +234,7 @@ test('keeps long release titles and cover selection inside narrow inspectors, in
           await search.click();
         }
         const list = panel.getByRole('list', { name: text('releaseMatch.results') });
+        await expect(list.getByRole('link')).toHaveAttribute('href', 'https://musicbrainz.org/release/2b3c4d5e-6f70-4a81-9b92-a3b4c5d6e7f8');
         const pick = list.getByRole('button');
         await expect(pick).toBeVisible();
         await list.scrollIntoViewIfNeeded();
@@ -267,6 +274,7 @@ test('filters lyrics independently and downloads a new language through the job 
   const results = panel.getByRole('list', { name: text('releaseMatch.results') });
   await expect(results.getByRole('button')).toHaveCount(1);
   await expect(results).toContainText('微风吹过');
+  await expect(results.getByRole('link')).toHaveAttribute('href', 'https://lrclib.net/tracks/124');
   await results.getByRole('button').click();
   await button(text('lyricVersions.stage')).click();
   await expect(button(text('lyricSearch.queue'))).toBeDisabled();
@@ -280,4 +288,53 @@ test('filters lyrics independently and downloads a new language through the job 
   await openFile(page, benchFiles[1]);
   await expect(panel.getByText(/あしたもここで/)).toHaveCount(1);
   await expect(panel.getByText(/微风吹过/)).toHaveCount(0);
+});
+
+test('keeps the cover search and draft while comparing releases and visiting the source', async ({ page, context, request }) => {
+  await scanFolder(request, bench);
+  const results = Array.from({ length: 12 }, (_, index) => ({
+    source: 'netease', id: String(index + 1), title: 'Edition ' + (index + 1), artist: benchArtist,
+  }));
+  const requests = new Map<string, number>();
+  await page.route('**/api/refinement/releases?*', route => route.fulfill({ json: results }));
+  await page.route('**/api/refinement/releases/*/*/cover', route => {
+    const id = route.request().url().split('/').at(-2)!;
+    requests.set(id, (requests.get(id) ?? 0) + 1);
+    return route.fulfill({ contentType: 'image/png', body: coverPng });
+  });
+  const source = 'https://music.163.com/album?id=1';
+  await context.route(source, route => route.fulfill({ contentType: 'text/html', body: '<title>Edition 1</title>' }));
+  await openLibrary(page, bench);
+  const panel = await openFile(page, benchFiles[0]);
+  const button = (key: string) => panel.getByRole('button', { name: text(key), exact: true });
+  const title = panel.getByRole('textbox', { name: fieldLabel('title'), exact: true });
+  await title.fill('Draft song');
+  await button('onlineMatch.findCover').click();
+  const query = panel.getByRole('textbox', { name: text('releaseMatch.searchTerms') });
+  await expect(query).toHaveValue('Draft song');
+  await query.fill('Alternate edition');
+  await button('releaseMatch.search').click();
+  const list = panel.getByRole('list', { name: text('releaseMatch.results') });
+  const rows = list.getByRole('listitem');
+  const first = rows.first();
+  for (const row of [first, rows.last(), first]) {
+    await row.scrollIntoViewIfNeeded();
+    await expect(row.locator('img')).toBeInViewport();
+  }
+  const popup = page.waitForEvent('popup');
+  await first.getByRole('link').click();
+  const tab = await popup;
+  await expect(tab).toHaveTitle('Edition 1');
+  await tab.close();
+  await expect(query).toHaveValue('Alternate edition');
+  await expect(first).toBeInViewport();
+  await first.getByRole('button').click();
+  await expect(query).toBeVisible();
+  await button('onlineMatch.useCover').click();
+  await expect(first.getByRole('button')).toBeVisible();
+  await button('fileEdit.coverRestore').click();
+  await expect(title).toHaveValue('Draft song');
+  await expect(query).toHaveValue('Alternate edition');
+  expect(requests.get('1')).toBe(1);
+  await button('fileEdit.discard').click();
 });

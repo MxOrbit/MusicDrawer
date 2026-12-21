@@ -10,6 +10,7 @@ import { ErrorNote } from './ErrorNote';
 import { shownText, type FileDraft } from './fileDraft';
 import { releaseEvidence, type LocalAlbum } from './matching';
 import { useCatalogOptions, useEditorApi } from './queries';
+import { releaseUrl, SourceLink } from './SourceLink';
 import type { Catalog, EditField, EditorFile, EditorRelease, ReleaseSummary, SearchKind } from './types';
 import classes from './FindRelease.module.css';
 
@@ -54,17 +55,17 @@ export function FindRelease(props: FindReleaseProps) {
   const api = useEditorApi();
   const catalogs = useCatalogOptions();
   const [source, setSource] = useState<Catalog | null>(null);
-  const [kind, setKind] = useState<SearchKind>(local.album || !firstTitle ? 'album' : 'track');
-  const [typed, setTyped] = useState<string | null>(null);
+  const [kind, setKind] = useState<SearchKind>(firstTitle && (mode !== 'batch' || !local.album) ? 'track' : 'album');
+  const [typed, setTyped] = useState<Partial<Record<SearchKind, string>>>({});
   const [search, setSearch] = useState<{ params: Search; attempt: number } | null>(null);
   const editorId = useId();
 
   const available = orderCatalogs(catalogs.data ?? []);
   const selectedSource = source ?? (available.includes(DEFAULT_CATALOG) ? DEFAULT_CATALOG : (available[0] ?? null));
-  const query = typed ?? (kind === 'album' ? local.album : firstTitle);
+  const query = typed[kind] ?? (kind === 'album' ? local.album : firstTitle);
 
   const results = useQuery({
-    queryKey: ['console', 'editor', 'search', editorId, search?.attempt],
+    queryKey: ['console', 'editor', 'search', editorId, search],
     queryFn: ({ signal }) => api.searchReleases(search!.params, signal),
     enabled: search !== null,
     staleTime: Infinity,
@@ -73,6 +74,11 @@ export function FindRelease(props: FindReleaseProps) {
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
+
+  function clearResults() {
+    setSearch(null);
+    props.onSearch?.();
+  }
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -99,14 +105,18 @@ export function FindRelease(props: FindReleaseProps) {
   }
 
   return (
-    <Stack gap="sm" className={classes.panel}>
+    <Stack gap="sm" className={classes.panel} data-batch={mode === 'batch' || undefined}>
       <form className={classes.form} onSubmit={submit} role="search" aria-label={t(mode === 'cover' ? 'onlineMatch.findCover' : 'releaseMatch.searchLabel')}>
         <Select
           label={t('releaseMatch.catalog')}
           value={selectedSource}
           data={available.map((catalog) => ({ value: catalog, label: catalogName(t, catalog) }))}
           allowDeselect={false}
-          onChange={(value) => setSource(value as Catalog)}
+          onChange={(value) => {
+            if (value === selectedSource) return;
+            clearResults();
+            setSource(value as Catalog);
+          }}
         />
         <div>
           <Text size="sm" fw={500} id={`${editorId}-kind`}>
@@ -117,8 +127,8 @@ export function FindRelease(props: FindReleaseProps) {
             fullWidth
             value={kind}
             onChange={(value) => {
+              clearResults();
               setKind(value as SearchKind);
-              setTyped(null);
             }}
             data={[
               { value: 'album', label: t('releaseMatch.kindAlbum') },
@@ -126,18 +136,15 @@ export function FindRelease(props: FindReleaseProps) {
             ]}
           />
         </div>
-        <TextInput label={t('releaseMatch.searchTerms')} value={query} onChange={(event) => setTyped(event.currentTarget.value)} />
-        <Button type="submit" disabled={query.trim() === ''} loading={results.isFetching}>
+        <TextInput label={t('releaseMatch.searchTerms')} value={query}
+          onChange={(event) => setTyped({ ...typed, [kind]: event.currentTarget.value })} />
+        <Button type="submit" disabled={query.trim() === ''} loading={results.isFetching} aria-busy={results.isFetching}>
           {t('releaseMatch.search')}
         </Button>
       </form>
       {props.mode !== 'cover' && <PreferSourceCache checked={props.preferCache} onChange={props.onPreferCacheChange} />}
 
-      {search === null ? null : results.isPending ? (
-        <Group justify="center" role="status" aria-label={t('releaseMatch.searching')}>
-          <Loader size="sm" />
-        </Group>
-      ) : results.isError ? (
+      {search === null || results.isPending ? null : results.isError ? (
         <CatalogSearchError error={results.error} source={search.params.source} />
       ) : results.data.length === 0 ? (
         <Text size="sm" c="dimmed">
@@ -152,7 +159,7 @@ export function FindRelease(props: FindReleaseProps) {
               const selected = chosen?.id === result.id && chosen.source === result.source;
               const descriptionId = `${editorId}-result-${index}`;
               const identifier = result.id.length > 16 ? `${result.id.slice(0, 8)}…` : result.id;
-              const details = [catalogName(t, result.source), result.date, result.country, result.format, result.catalog_number || identifier];
+              const details = [result.date, result.country, result.format, result.catalog_number || identifier];
               return (
                 <li key={`${result.source}:${result.id}`} className={classes.result} data-selected={selected || undefined}>
                   <CoverThumbnail release={result} />
@@ -162,7 +169,8 @@ export function FindRelease(props: FindReleaseProps) {
                     </Text>
                     {result.artist && <Text size="sm" lineClamp={2} title={result.artist}>{result.artist}</Text>}
                     <Text size="xs" c="dimmed" title={result.id}>
-                      {details.filter(Boolean).join(' · ')}
+                      <SourceLink source={result.source} title={result.title} href={releaseUrl(result)} />
+                      {' · '}{details.filter(Boolean).join(' · ')}
                     </Text>
                     {evidence.length === 0 ? null : (
                       <Group gap={4} mt={4}>

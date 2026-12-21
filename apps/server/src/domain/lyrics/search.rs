@@ -42,6 +42,8 @@ impl LyricSearch {
 #[derive(Serialize, ToSchema)]
 pub(crate) struct LyricCandidate {
     pub source: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
     pub title: String,
     pub artist: Option<String>,
     pub album: Option<String>,
@@ -115,6 +117,7 @@ fn inspect(text: &str) -> Option<(LyricAnalysis, Option<&'static str>)> {
 impl LyricCandidate {
     pub fn new(
         source: &'static str,
+        source_url: Option<String>,
         title: String,
         artist: Option<String>,
         album: Option<String>,
@@ -125,6 +128,7 @@ impl LyricCandidate {
         let (analysis, language) = inspect(text)?;
         Some(Self {
             source,
+            source_url,
             title,
             artist,
             album,

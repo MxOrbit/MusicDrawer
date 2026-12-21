@@ -15,6 +15,8 @@ import {
   type Matches,
   type ReleaseTrack,
 } from './matching';
+import { releaseUrl, SourceLink } from './SourceLink';
+import type { EditorRelease } from './types';
 import { VirtualList } from './VirtualList';
 import classes from './MatchTracks.module.css';
 
@@ -22,6 +24,7 @@ const ROW_HEIGHT = 76;
 const NOT_MATCHED = '';
 
 interface MatchTracksProps {
+  release: EditorRelease;
   locals: readonly LocalTrack[];
   tracks: readonly ReleaseTrack[];
   matches: Matches;
@@ -38,7 +41,7 @@ function trackLabel(track: ReleaseTrack): string {
 }
 
 /** Pairs each selected file with a track of the release. Suggestions count only after the user accepts them. */
-export function MatchTracks({ locals, tracks, matches, onMatches }: MatchTracksProps) {
+export function MatchTracks({ release, locals, tracks, matches, onMatches }: MatchTracksProps) {
   const { t } = useTranslation();
   const format = useFormatters();
   const [filter, setFilter] = useState<'all' | 'open'>('all');
@@ -143,6 +146,10 @@ export function MatchTracks({ locals, tracks, matches, onMatches }: MatchTracksP
                 )}
               </div>
               <div className={classes.status}>
+                {match && remote && (
+                  <SourceLink compact source={release.release.source} title={remote.title}
+                    href={release.track_urls?.[match.track] ?? releaseUrl(release.release)} />
+                )}
                 <Badge size="sm" variant="light" color={match === undefined ? 'gray' : match.confirmed ? 'green' : 'yellow'}>
                   {match === undefined ? t('releaseMatch.statusNone') : match.confirmed ? t('releaseMatch.statusMatched') : t('releaseMatch.statusSuggested')}
                 </Badge>

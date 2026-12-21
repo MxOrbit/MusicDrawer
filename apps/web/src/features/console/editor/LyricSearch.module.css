@@ -40,7 +40,7 @@
 }
 
 .panel .result {
-  cursor: pointer;
+  position: relative;
   display: grid;
   width: 100%;
   grid-template-columns: minmax(0, 1fr);
@@ -56,7 +56,22 @@
   overflow-wrap: anywhere;
 }
 
-.result:is(:hover, :focus-visible, [aria-expanded='true']) {
+.result button {
+  position: static;
+}
+
+.result button::after {
+  position: absolute;
+  inset: 0;
+  content: '';
+}
+
+.result a {
+  position: relative;
+  z-index: 1;
+}
+
+.result:is(:hover, :focus-within, [data-selected]) {
   border-color: var(--md-accent);
   background: var(--md-selected);
 }

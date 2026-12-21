@@ -1865,6 +1865,7 @@ describe('tag editing of several files', () => {
           [`musicbrainz:${release.id}`]: {
             release,
             revision: 'rel-1',
+            track_urls: [null, null],
             tracks: [{ title: 'Blue Train', track: 1, disc: 1 }, { title: 'Moments Notice', track: 2, disc: 1 }],
           },
         },

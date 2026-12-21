@@ -2003,6 +2003,7 @@ export interface components {
             duration_ms?: number | null;
             language?: string | null;
             source: string;
+            source_url?: string | null;
             text: string;
             timed: boolean;
             title: string;
@@ -2649,6 +2650,8 @@ export interface components {
         VersionedRelease: {
             release: components["schemas"]["ReleaseSummary"];
             revision: string;
+            /** @description Public song pages in track order. Some catalogs only expose release pages. */
+            track_urls: (string | null)[];
             tracks: components["schemas"]["EditableTags"][];
         };
         ViewerFile: {

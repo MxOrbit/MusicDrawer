@@ -181,7 +181,6 @@ export function CoverEditor({ file, draft, cover, disabled, lock, onReading, onR
           onReplace={(base64) => {
             setProblem(null);
             onReplace(base64);
-            setSearching(false);
           }}
         />
       )}

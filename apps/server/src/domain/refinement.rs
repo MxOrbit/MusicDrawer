@@ -492,10 +492,33 @@ pub struct ReleaseDetail {
 pub struct VersionedRelease {
     pub release: ReleaseSummary,
     pub tracks: Vec<EditableTags>,
+    /// Public song pages in track order. Some catalogs only expose release pages.
+    pub track_urls: Vec<Option<String>>,
     pub revision: String,
     #[serde(skip)]
     #[schema(ignore)]
     pub(crate) track_ids: Vec<Option<String>>,
+}
+
+impl Catalog {
+    fn track_url(self, id: &str) -> Option<String> {
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return None;
+        }
+        let numeric = id.bytes().all(|b| b.is_ascii_digit());
+        match self {
+            Self::Musicbrainz => Some(format!("https://musicbrainz.org/recording/{id}")),
+            Self::Netease if numeric => Some(format!("https://music.163.com/song?id={id}")),
+            Self::Kuwo if numeric => Some(format!("https://www.kuwo.cn/play_detail/{id}")),
+            Self::Qqmusic if id.len() == 14 => {
+                Some(format!("https://y.qq.com/n/ryqq/songDetail/{id}"))
+            }
+            Self::Kugou if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                Some(format!("https://www.kugou.com/song/#hash={id}"))
+            }
+            _ => None,
+        }
+    }
 }
 
 impl ReleaseDetail {
@@ -511,6 +534,13 @@ impl ReleaseDetail {
             .to_hex()
             .to_string();
         Ok(VersionedRelease {
+            track_urls: track_ids
+                .iter()
+                .map(|id| {
+                    id.as_deref()
+                        .and_then(|id| self.release.source.track_url(id))
+                })
+                .collect(),
             release: self.release,
             tracks: self.tracks,
             revision,

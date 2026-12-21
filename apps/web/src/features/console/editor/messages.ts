@@ -251,7 +251,7 @@ export const editorMessages: Record<Language, EditorMessages> = {
     ...onlineMatchMessages["zh-CN"],
     ...lyricVersionMessages["zh-CN"],
     lyricSearch: {
-      open: "在线搜歌词",
+      open: "在线搜索歌词",
       any: "不限语言",
       hint: "从 LRCLIB 搜索，按歌词正文识别语言。可先预览，再把选中的版本加入草稿。",
       queue: "加入歌词下载队列",

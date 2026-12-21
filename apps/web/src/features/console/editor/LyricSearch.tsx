@@ -8,6 +8,7 @@ import type { Api } from '../../../api/client';
 import { CatalogSearchError } from './CatalogSearchError';
 import { isDirty, shownText, type FileDraft } from './fileDraft';
 import { LyricImport } from './LyricVersions';
+import { SourceLink } from './SourceLink';
 import type { EditorFile, LyricEdit } from './types';
 import classes from './LyricSearch.module.css';
 
@@ -99,20 +100,23 @@ export function LyricSearch({ file, draft, disabled, onImport, onQueue }: Props)
       {searching && !results.isFetching && !!results.data?.length && (
         <ul className={classes.results} aria-label={t('releaseMatch.results')}>
           {results.data.map((item, index) => (
-            <li key={index}>
-              <button type="button" className={classes.result} aria-expanded={selected === index} disabled={disabled}
-                onClick={() => { setSelected(selected === index ? null : index); setAdded(null); }}>
-                <strong dir="auto">{item.title}</strong>
-                <Text component="span" size="xs" c="dimmed" dir="auto">
-                  {[item.artist, item.album, item.duration_ms != null && duration(item.duration_ms), item.source === 'lrclib' ? 'LRCLIB' : item.source].filter(Boolean).join(' · ')}
-                </Text>
-                <Group component="span" gap={4}>
-                  <Badge size="sm" variant="light">{t(item.timed ? 'lyricVersions.timed' : 'lyricVersions.plain')}</Badge>
-                  <Text component="span" size="xs">{item.language ? names.of(item.language) : t('lyricVersions.unspecified')}</Text>
-                </Group>
-                <span className={classes.excerpt} dir="auto">{item.text}</span>
-                <Text component="span" size="xs" fw={600} c="var(--md-accent)">{t('lyricVersions.preview')}</Text>
-              </button>
+            <li key={index} className={classes.result} data-selected={selected === index || undefined}>
+              <strong dir="auto">{item.title}</strong>
+              <Text size="xs" c="dimmed" dir="auto">
+                {[item.artist, item.album, item.duration_ms != null && duration(item.duration_ms)].filter(Boolean).join(' · ')}
+              </Text>
+              <Group gap={4}>
+                <Badge size="sm" variant="light">{t(item.timed ? 'lyricVersions.timed' : 'lyricVersions.plain')}</Badge>
+                <Text size="xs">{item.language ? names.of(item.language) : t('lyricVersions.unspecified')}</Text>
+              </Group>
+              <span className={classes.excerpt} dir="auto">{item.text}</span>
+              <Group justify="space-between" gap="xs">
+                <SourceLink source={item.source} title={item.title} href={item.source_url} />
+                <Button type="button" variant="light" size="compact-xs" aria-expanded={selected === index} disabled={disabled}
+                  onClick={() => { setSelected(selected === index ? null : index); setAdded(null); }}>
+                  {t('lyricVersions.preview')}
+                </Button>
+              </Group>
             </li>
           ))}
         </ul>

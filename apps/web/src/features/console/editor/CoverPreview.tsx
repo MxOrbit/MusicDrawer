@@ -1,8 +1,7 @@
 import { Button, Loader, Text } from '@mantine/core';
-import { useInViewport } from '@mantine/hooks';
 import { IconDisc } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ErrorNote } from './ErrorNote';
 import { coverMime, MAX_COVER_BYTES } from './fileDraft';
@@ -53,10 +52,23 @@ function useReleaseCover({ source, id }: ReleaseSummary) {
 }
 
 export function CoverThumbnail({ release }: { release: ReleaseSummary }) {
-  const { ref, inViewport } = useInViewport<HTMLDivElement>();
+  const ref = useRef<HTMLDivElement>(null);
+  const [seen, setSeen] = useState(false);
+  // Start lazily, then keep the query mounted until the result leaves the list.
+  useEffect(() => {
+    if (typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        observer.disconnect();
+        setSeen(true);
+      }
+    });
+    if (ref.current) observer.observe(ref.current);
+    return () => observer.disconnect();
+  }, []);
   return (
     <div className={classes.thumbnail} ref={ref} aria-hidden>
-      {inViewport ? <ThumbnailImage release={release} /> : <IconDisc />}
+      {seen ? <ThumbnailImage release={release} /> : <IconDisc />}
     </div>
   );
 }
@@ -91,7 +103,10 @@ export function CoverPreview({ release, current, disabled, onReplace, large }: C
       <img
         src={cover.src}
         alt={t('tagging.artwork')}
-        onLoad={() => setImageState('ready')}
+        onLoad={event => {
+          setImageState('ready');
+          if (large) event.currentTarget.parentElement?.scrollIntoView?.({ block: 'nearest' });
+        }}
         onError={() => setImageState('failed')}
       />
       <Button
@@ -100,7 +115,7 @@ export function CoverPreview({ release, current, disabled, onReplace, large }: C
         disabled={disabled || imageState !== 'ready' || current === cover.base64}
         onClick={() => onReplace(cover.base64)}
       >
-        {t('onlineMatch.useCover')}
+        {t(current === cover.base64 ? 'releaseMatch.chosen' : 'onlineMatch.useCover')}
       </Button>
     </div>
   );

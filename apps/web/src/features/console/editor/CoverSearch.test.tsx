@@ -42,7 +42,10 @@ describe('cover search', () => {
     rememberDraft('a', '1', draft);
     const { user, fake, find, search, getRelease } = setup();
     await find();
-    expect(search).toHaveBeenCalledWith({ source: 'musicbrainz', kind: 'album', q: 'Revised' }, expect.any(AbortSignal));
+    expect(search).toHaveBeenCalledWith({ source: 'musicbrainz', kind: 'track', q: 'Song' }, expect.any(AbortSignal));
+    const link = await screen.findByRole('link', { name: 'View MusicBrainz · Live' });
+    expect(link).toHaveAttribute('href', 'https://musicbrainz.org/release/' + RELEASE_ID);
+    expect(link).toHaveAttribute('target', '_blank');
     expect(await screen.findByText(/only the cover in your draft/)).toBeVisible();
     await user.click(screen.getByRole('button', { name: 'Preview cover for Live' }));
     const preview = await screen.findByRole('img', { name: 'Cover art' });
@@ -100,11 +103,28 @@ describe('cover search', () => {
     expect(within(alert).queryByRole('button')).toBeNull();
   });
 
-  it('limits visible thumbnails to two concurrent requests and reuses the image for preview', async () => {
-    const visible: Array<() => void> = [];
+  it('keeps the edited track and album searches separate and shows a single loading indicator', async () => {
+    const { user, search } = setup();
+    search.mockReturnValue(new Promise(() => {}));
+    await user.click(await screen.findByRole('button', { name: 'Find cover online' }));
+    const form = within(await screen.findByRole('search'));
+    const input = form.getByLabelText('Search terms');
+    expect(input).toHaveValue('Song');
+    await user.type(input, ' Live');
+    await user.click(form.getByText('Album'));
+    expect(input).toHaveValue('Original');
+    await user.click(form.getByText('Track'));
+    expect(input).toHaveValue('Song Live');
+    await user.click(form.getByRole('button', { name: 'Search' }));
+    expect(form.getByRole('button', { name: 'Search' })).toHaveAttribute('aria-busy', 'true');
+    expect(screen.queryByRole('status', { name: /Searching/ })).toBeNull();
+  });
+
+  it('limits visible thumbnails to two concurrent requests and reuses them after scrolling and for preview', async () => {
+    const visible: Array<(inView: boolean) => void> = [];
     vi.stubGlobal('IntersectionObserver', class {
       constructor(private callback: (entries: { isIntersecting: boolean }[]) => void) {}
-      observe() { visible.push(() => this.callback([{ isIntersecting: true }])); }
+      observe() { visible.push(inView => this.callback([{ isIntersecting: inView }])); }
       disconnect() {}
     });
     const { user, getCover, search, find } = setup();
@@ -121,11 +141,15 @@ describe('cover search', () => {
     expect(list).toHaveTextContent('MusicBrainz · 2001-06 · DE · CD · ABC-01');
     expect(list).toHaveTextContent('Artist matches');
     expect(getCover).not.toHaveBeenCalled();
-    act(() => visible.forEach((show) => show()));
+    act(() => visible.forEach(show => show(true)));
     await waitFor(() => expect(getCover).toHaveBeenCalledTimes(2));
     finish(image);
     await waitFor(() => expect(within(list).getAllByAltText('')).toHaveLength(3));
     expect(within(list).getAllByAltText('')[0]).toHaveAttribute('src', `data:image/png;base64,${base64}`);
+    const first = within(list).getAllByAltText('')[0];
+    act(() => visible.forEach(show => show(false)));
+    act(() => visible.forEach(show => show(true)));
+    expect(within(list).getAllByAltText('')[0]).toBe(first);
     await user.click(screen.getByRole('button', { name: 'Preview cover for Live' }));
     expect(await screen.findByRole('img', { name: 'Cover art' })).toBeVisible();
     expect(getCover).toHaveBeenCalledTimes(3);

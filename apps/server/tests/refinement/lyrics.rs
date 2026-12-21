@@ -15,7 +15,7 @@ async fn serve(service: Router) -> Result<Providers> {
 }
 
 fn row() -> Value {
-    json!({"trackName":"Song", "artistName":"Artist", "albumName":"Album",
+    json!({"id":123, "trackName":"Song", "artistName":"Artist", "albumName":"Album",
         "duration":0.1, "syncedLyrics":LRC})
 }
 
@@ -47,7 +47,7 @@ async fn independent_search_filters_real_bodies_and_prefers_timed_duplicates() -
     assert_eq!(rows.len(), 6, "{results}");
     assert_eq!(
         rows[0],
-        json!({"source":"lrclib","title":"Song","artist":"Artist",
+        json!({"source":"lrclib","source_url":"https://lrclib.net/tracks/123","title":"Song","artist":"Artist",
         "album":"Album","timed":true,"language":"zho","duration_ms":100,"text":LRC})
     );
     assert!(rows.iter().any(|row| row["language"].is_null()));

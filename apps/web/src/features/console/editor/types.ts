@@ -34,6 +34,7 @@ export interface EditorFile {
 export interface EditorRelease {
   release: ReleaseSummary;
   tracks: EditableTags[];
+  track_urls?: Schemas['VersionedRelease']['track_urls'];
   /** Pins the release content the user reviewed. */
   revision: string;
 }

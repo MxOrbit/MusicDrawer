@@ -1,8 +1,7 @@
 import { Button, Checkbox, NativeSelect, Text } from '@mantine/core';
 import { IconLock } from '@tabler/icons-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { catalogName } from '../../tagging/catalogs';
 import { CoverPreview } from './CoverPreview';
 import { FILE_FIELDS, parseValue, storedValue } from './fields';
 import { setCover, shownText, typeValue, withLyricEdits, type FileDraft } from './fileDraft';
@@ -10,6 +9,7 @@ import { fileSearchTerms, FindRelease } from './FindRelease';
 import { OnlineLyrics } from './OnlineLyrics';
 import { useEditorRelease } from './queries';
 import { releaseValue } from './reach';
+import { releaseUrl, SourceLink } from './SourceLink';
 import type { EditField, EditorFile, EditorRelease, ReleaseSummary } from './types';
 import classes from './OnlineMatch.module.css';
 
@@ -61,6 +61,10 @@ function Release(props: Props & { detail: EditorRelease }) {
   const { detail, file, draft, disabled, onChange } = props;
   const { t } = useTranslation();
   const [index, setIndex] = useState<number | null>(null);
+  const picker = useRef<HTMLSelectElement>(null);
+  useEffect(() => {
+    picker.current?.scrollIntoView?.({ block: 'nearest' });
+  }, []);
   const { release, tracks } = detail;
   const lyricsLocked = file.locked_fields?.includes('lyrics');
   return (
@@ -69,7 +73,8 @@ function Release(props: Props & { detail: EditorRelease }) {
         <div>
           <Text size="sm" fw={600}>{release.title}</Text>
           <Text size="xs" c="dimmed">
-            {[catalogName(t, release.source), release.artist, release.date, t('releaseMatch.releaseTracks', { count: tracks.length })]
+            <SourceLink source={release.source} title={release.title} href={releaseUrl(release)} />
+            {' · '}{[release.artist, release.date, t('releaseMatch.releaseTracks', { count: tracks.length })]
               .filter(Boolean).join(' · ')}
           </Text>
         </div>
@@ -86,6 +91,7 @@ function Release(props: Props & { detail: EditorRelease }) {
       </div>
       {tracks.length > 0 && (
         <NativeSelect
+          ref={picker}
           size="sm"
           aria-label={t('releaseMatch.kindTrack')}
           value={index ?? ''}
@@ -102,6 +108,12 @@ function Release(props: Props & { detail: EditorRelease }) {
       )}
       {index !== null && (
         <>
+          {detail.track_urls?.[index] && (
+            <Text size="xs">
+              <SourceLink source={release.source} title={tracks[index]?.title || release.title} href={detail.track_urls[index]} />
+              {' · '}{tracks[index]?.title || t('releaseMatch.kindTrack')}
+            </Text>
+          )}
           <Compare key={index} {...props} index={index} />
           <OnlineLyrics
             file={file}

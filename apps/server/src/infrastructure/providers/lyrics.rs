@@ -47,6 +47,9 @@ impl Lyrics {
             .find_map(|text| {
                 LyricCandidate::new(
                     "lrclib",
+                    self.id
+                        .filter(|id| *id > 0)
+                        .map(|id| format!("https://lrclib.net/tracks/{id}")),
                     title.clone(),
                     self.artist_name.clone(),
                     self.album_name.clone(),
