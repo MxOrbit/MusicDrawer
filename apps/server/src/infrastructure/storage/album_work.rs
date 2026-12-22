@@ -37,13 +37,21 @@ impl Store {
         row: &str,
     ) -> Result<Option<String>> {
         with_pool!(&self.pool, pool, {
-            Ok(sqlx::query_scalar(
+            let mut tx = pool.begin().await?;
+            let path = sqlx::query_scalar(
                 "SELECT i.path FROM job_items i JOIN jobs j ON i.job_id = j.id
                  WHERE j.root_key = $1 AND j.id = $2 AND i.id = $3
                    AND j.kind = 'archive_music' AND j.selection IS NULL
                    AND j.status IN ('partially_failed', 'failed')
                    AND i.file_id IS NULL AND i.status = 'failed' AND i.reason = 'album_attachment_failed'",
-            ).bind(root).bind(job).bind(row).fetch_optional(pool).await?)
+            )
+            .bind(root)
+            .bind(job)
+            .bind(row)
+            .fetch_optional(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok(path)
         })
     }
 
@@ -55,6 +63,7 @@ impl Store {
         planned: &str,
     ) -> Result<Option<String>> {
         with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
             let moves: Vec<(String, String, String)> = sqlx::query_as(
                 "SELECT f.path, i.path, i.actual_path FROM inventory_files f
                  JOIN job_items i ON i.file_id = f.id
@@ -68,8 +77,9 @@ impl Store {
             )
             .bind(root)
             .bind(identity)
-            .fetch_all(pool)
+            .fetch_all(&mut *tx)
             .await?;
+            tx.commit().await?;
             let Some((current, _, _)) = moves.first() else {
                 return Ok(None);
             };

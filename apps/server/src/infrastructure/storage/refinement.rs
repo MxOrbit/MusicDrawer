@@ -16,14 +16,16 @@ impl Store {
         file_id: &str,
     ) -> Result<Vec<TagField>> {
         with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
             let fields: Option<String> = sqlx::query_scalar(
                 "SELECT l.fields FROM file_tag_locks l JOIN inventory_files f ON f.id = l.file_id
                  WHERE f.root_key = $1 AND l.file_id = $2",
             )
             .bind(root_key)
             .bind(file_id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await?;
+            tx.commit().await?;
             Ok(serde_json::from_str(fields.as_deref().unwrap_or("[]"))?)
         })
     }

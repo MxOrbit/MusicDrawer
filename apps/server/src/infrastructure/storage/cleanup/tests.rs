@@ -12,6 +12,41 @@ use crate::domain::{
     jobs::{Job, JobKind, JobRecovery, JobStatus, JobTrigger},
 };
 
+// Exercise the extended protocol even when the lookups return no rows.
+// CI resets unnamed statements on every PgBouncer backend release.
+#[tokio::test]
+async fn tag_locks_and_recovery_lookups_storage_contract() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let url = std::env::var("MUSICDRAWER_TEST_POSTGRES_URL")
+        .unwrap_or_else(|_| format!("sqlite://{}", temp.path().join("jobs.db").display()));
+    let store = Store::connect(&url).await?;
+    let root = uuid::Uuid::new_v4().to_string();
+    let id = uuid::Uuid::new_v4().to_string();
+
+    assert!(store.locked_fields(&root, &id).await?.is_empty());
+    assert!(store.failed_album_source(&root, &id, &id).await?.is_none());
+    assert!(
+        store
+            .archived_location(&root, &id, "song.flac")
+            .await?
+            .is_none()
+    );
+    assert!(
+        store
+            .cleanup_recovery_duplicate(&root, &id)
+            .await?
+            .is_none()
+    );
+    assert!(
+        store
+            .cleanup_recovery_task_status(&root, &id)
+            .await?
+            .is_none()
+    );
+    assert!(store.cleanup_recovery_workflow_step(&id).await?.is_none());
+    Ok(())
+}
+
 async fn claim_cleanup_fixture(
     store: &Store,
     root: &str,

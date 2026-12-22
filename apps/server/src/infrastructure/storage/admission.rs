@@ -397,6 +397,7 @@ impl Store {
         use crate::domain::cleanup::CleanupRecoverySource;
 
         with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
             let operation: Option<(String, String, Option<String>, String)> = sqlx::query_as(
                 "SELECT g.job_id, g.group_id, d.paths, g.state FROM duplicate_groups g
                  JOIN jobs j ON j.id = g.job_id
@@ -405,8 +406,9 @@ impl Store {
             )
             .bind(root)
             .bind(id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await?;
+            tx.commit().await?;
             operation
                 .map(|(job_id, group_id, paths, state)| {
                     let paths: Vec<String> = paths
@@ -437,6 +439,7 @@ impl Store {
         id: &str,
     ) -> Result<Option<CleanupRecoveryStatus>> {
         with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
             let completed: Option<bool> = sqlx::query_scalar(concat!(
                 admission_claims!(),
                 " SELECT j.status IN ('completed', 'partially_completed')
@@ -446,8 +449,9 @@ impl Store {
             ))
             .bind(root)
             .bind(id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await?;
+            tx.commit().await?;
             Ok(completed.map(|completed| {
                 if completed {
                     CleanupRecoveryStatus::Resolved
@@ -463,11 +467,13 @@ impl Store {
         id: &str,
     ) -> Result<Option<crate::domain::cleanup::CleanupRecoveryWorkflowStep>> {
         with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
             let step: Option<(String, i64)> =
                 sqlx::query_as("SELECT run_id, ordinal FROM workflow_steps WHERE step_id = $1")
                     .bind(id)
-                    .fetch_optional(pool)
+                    .fetch_optional(&mut *tx)
                     .await?;
+            tx.commit().await?;
             Ok(step.map(
                 |(run_id, ordinal)| crate::domain::cleanup::CleanupRecoveryWorkflowStep {
                     run_id,
