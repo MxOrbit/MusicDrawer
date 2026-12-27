@@ -1,5 +1,10 @@
 {
   "runSummary": {
+    "read": "File yang dibaca: {{value}}",
+    "groups": "Grup duplikat: {{value}}",
+    "atLeast": "Grup duplikat: setidaknya {{value}}",
+    "noGroupsYet": "Belum ada grup yang dibuat",
+    "both": "Kecocokan ketat dan lemah",
     "reviewFailed": "Periksa file yang gagal: {{value}}"
   },
   "automationSetup": {

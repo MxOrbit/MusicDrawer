@@ -1,5 +1,10 @@
 {
   "runSummary": {
+    "read": "已讀取 {{value}} 個檔案",
+    "groups": "找到 {{value}} 組重複檔案",
+    "atLeast": "找到至少 {{value}} 組重複檔案",
+    "noGroupsYet": "尚未產生重複群組",
+    "both": "嚴格比對與弱比對",
     "reviewFailed": "查看失敗的 {{value}} 個檔案"
   },
   "automationSetup": {

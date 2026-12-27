@@ -1,5 +1,10 @@
 {
   "runSummary": {
+    "read": "Прочитано файлов: {{value}}",
+    "groups": "Групп дубликатов: {{value}}",
+    "atLeast": "Групп дубликатов: не менее {{value}}",
+    "noGroupsYet": "Группы ещё не сформированы",
+    "both": "Строгие и слабые совпадения",
     "reviewFailed": "Проверить файлы с ошибками: {{value}}"
   },
   "automationSetup": {

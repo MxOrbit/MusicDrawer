@@ -90,6 +90,20 @@ it('removes only the outcome restriction when a reason conflicts with it', async
   });
 });
 
+it('shows read files on the duplicate files tab without changing an explicit filter', async () => {
+  const user = userEvent.setup();
+  const { itemRequests } = renderJob('find_duplicates', [
+    makeJobFile(1, {}, { status: 'unchanged', reason: null, missing: [] }),
+    makeJobFile(2, {}, { status: 'failed', reason: 'read_failed', missing: [] }),
+  ]);
+  await user.click(await screen.findByRole('radio', { name: appI18n.t('inspector.files') }));
+  expect(await screen.findByRole('button', { name: 'View track-0001.flac' })).toBeVisible();
+  expect(itemRequests.at(-1)?.query.outcomes).toContain('unchanged');
+  await user.dblClick(await screen.findByRole('checkbox', { name: /^Failed 1/ }));
+  await waitFor(() => expect(itemRequests.at(-1)?.query.outcomes).toEqual(['failed']));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'View track-0001.flac' })).not.toBeInTheDocument());
+});
+
 it.each(['archive_music', 'tag', 'find_duplicates'] as const)('submits the standard %s form with the exact validated IDs', async (kind) => {
   const user = userEvent.setup();
   const retryRows = kind === 'find_duplicates'

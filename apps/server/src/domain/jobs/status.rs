@@ -68,6 +68,9 @@ pub struct RunWait {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct RunStatus {
     pub state: RunState,
+    /// Total groups published by a completed duplicate scan, independent of pagination.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duplicate_group_count: Option<i64>,
     #[schema(required = true)]
     pub result: Option<RunResult>,
     pub reminders: RunReminders,

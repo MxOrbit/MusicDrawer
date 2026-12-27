@@ -1,7 +1,7 @@
 import type { ListQuery } from '../../api/query';
-import type { FileRecord, FileResult, JobFile } from '../../api/types';
+import type { FileRecord, FileResult, JobFile, JobKind } from '../../api/types';
 import type { ViewState } from '../console/viewStore';
-import { resolveOutcomes } from '../jobs/outcomes';
+import { defaultOutcomes, resolveOutcomes } from '../jobs/outcomes';
 
 /** One row of the shared list. The console shows current files only, a job adds the result of its run. */
 export interface ListRow {
@@ -56,10 +56,10 @@ export function listQuery(state: Pick<ViewState, 'search' | 'conditions'>, direc
 }
 
 /** What a job's list, selection and counts ask for. The chosen result types always go along, even when none is chosen. */
-export function jobListQuery(state: Pick<ViewState, 'search' | 'conditions' | 'outcomes' | 'reason'>): ListQuery {
+export function jobListQuery(state: Pick<ViewState, 'search' | 'conditions' | 'outcomes' | 'reason'>, kind?: JobKind): ListQuery {
   return {
     ...listQuery(state),
-    outcomes: resolveOutcomes(state.outcomes),
+    outcomes: state.outcomes === null && kind ? defaultOutcomes(kind) : resolveOutcomes(state.outcomes),
     ...(state.reason === '' ? {} : { reason: state.reason }),
   };
 }

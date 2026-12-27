@@ -10425,6 +10425,14 @@
           "wait"
         ],
         "properties": {
+          "duplicate_group_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Total groups published by a completed duplicate scan, independent of pagination."
+          },
           "reminders": {
             "$ref": "#/components/schemas/RunReminders"
           },

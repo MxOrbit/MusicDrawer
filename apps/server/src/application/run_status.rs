@@ -68,6 +68,7 @@ impl Application {
 fn project(facts: RunStatusFacts, stages: &[StageProgress]) -> RunStatus {
     let mut projection = RunStatus::from(facts.status);
     projection.reminders = facts.reminders;
+    projection.duplicate_group_count = facts.duplicate_group_count;
     if projection.state == RunState::Cancelled {
         projection.result = if facts.has_failure {
             Some(RunResult::PartiallyFailed)
@@ -595,6 +596,7 @@ mod tests {
     fn run_status_distinguishes_unknown_progress_and_cancellation_from_stage_waits() {
         let facts = || RunStatusFacts {
             status: JobStatus::Running,
+            duplicate_group_count: None,
             step_status: None,
             work: None,
             file_retry: None,

@@ -1,5 +1,10 @@
 {
   "runSummary": {
+    "read": "Gelesene Dateien: {{value}}",
+    "groups": "Duplikatgruppen: {{value}}",
+    "atLeast": "Duplikatgruppen: mindestens {{value}}",
+    "noGroupsYet": "Noch keine Gruppen erstellt",
+    "both": "Strikte und schwache Treffer",
     "reviewFailed": "Fehlgeschlagene Dateien prüfen: {{value}}"
   },
   "automationSetup": {

@@ -1,5 +1,10 @@
 {
   "runSummary": {
+    "read": "읽은 파일 {{value}}개",
+    "groups": "중복 그룹 {{value}}개",
+    "atLeast": "중복 그룹 최소 {{value}}개",
+    "noGroupsYet": "아직 생성된 그룹이 없습니다",
+    "both": "엄격한 일치 및 약한 일치",
     "reviewFailed": "실패한 파일 {{value}}개 확인"
   },
   "automationSetup": {

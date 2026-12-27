@@ -276,6 +276,7 @@ async fn compares_real_wav_files_and_pages_filtered_groups() -> Result<()> {
     );
     let all = f.groups(&job, "?match_level=all").await?;
     assert_eq!(all.len(), 2);
+    assert_eq!(job.run_status.duplicate_group_count, Some(2));
     assert_eq!(f.groups(&job, "").await?, all);
     assert_eq!(f.groups(&job, "?match_level=strict").await?, all);
     assert!(f.groups(&job, "?match_level=weak").await?.is_empty());

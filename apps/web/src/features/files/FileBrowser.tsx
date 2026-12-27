@@ -72,8 +72,8 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   const variant = source.kind === 'job' ? 'job' : 'console';
 
   const query: ListQuery = useMemo(
-    () => (source.kind === 'job' ? jobListQuery(state) : listQuery(state, directory)),
-    [source.kind, state, directory],
+    () => (source.kind === 'job' ? jobListQuery(state, job?.kind) : listQuery(state, directory)),
+    [source.kind, state, directory, job?.kind],
   );
   const listing = useListRows(source, query);
   const review = useSelectionReview(source, query, selection.ids);

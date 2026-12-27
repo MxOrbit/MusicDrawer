@@ -97,7 +97,7 @@ export function OutcomeFilter({ job, outcomes, counts, reason, reasonCounts, rea
   const scoped = excludesRows || hasFilters;
   const api = useApi();
   // Each reason is a possible replacement for the current one. Changing it reuses the same counts.
-  const query = jobListQuery({ ...state, reason: '' });
+  const query = jobListQuery({ ...state, reason: '' }, job.kind);
   const filtered = useQuery({
     queryKey: [...jobKeys.reasonCounts(job.id), query],
     queryFn: ({ signal }) => api.getReasonCounts(job.id, signal, query),

@@ -1,5 +1,10 @@
 {
   "runSummary": {
+    "read": "Fichiers lus : {{value}}",
+    "groups": "Groupes de doublons : {{value}}",
+    "atLeast": "Groupes de doublons : au moins {{value}}",
+    "noGroupsYet": "Aucun groupe créé pour le moment",
+    "both": "Correspondances strictes et faibles",
     "reviewFailed": "Vérifier les fichiers en échec : {{value}}"
   },
   "automationSetup": {

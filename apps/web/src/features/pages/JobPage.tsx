@@ -21,7 +21,7 @@ import { errorLabel, jobScopeLabel } from '../jobs/labels';
 import { OutcomeFilter } from '../jobs/OutcomeFilter';
 import { useJob, useOutcomeCounts, useReasonCounts } from '../jobs/queries';
 import { useWorkflowSummary } from '../jobs/workflowQueries';
-import { applicableOutcomes, DEFAULT_OUTCOMES, resolveOutcomes, sameOutcomes } from '../jobs/outcomes';
+import { applicableOutcomes, defaultOutcomes, resolveOutcomes, sameOutcomes } from '../jobs/outcomes';
 import { RunStatusBadges } from '../jobs/StatusBadge';
 import { LibraryDeletionResults } from '../library/LibraryDeletionResults';
 import { RunBackLink } from '../listeners/ListenerPage';
@@ -178,18 +178,19 @@ function JobResults({ job }: { job: Job }) {
   const reasonRef = useRef<HTMLSelectElement>(null);
   const outcomeCounts = useOutcomeCounts(job).data;
   const reasonCounts = useReasonCounts(job, true).data;
-  const outcomes = state.outcomes ?? DEFAULT_OUTCOMES;
+  const defaults = defaultOutcomes(job.kind);
+  const outcomes = state.outcomes ?? defaults;
   const noneSelected = Array.isArray(state.outcomes) && state.outcomes.length === 0;
   const offered = applicableOutcomes(job.kind, outcomeCounts);
   // Choosing exactly what the default shows goes back to the default, so it follows the job's types.
   const chooseOutcomes = (next: JobOutcome[]) => {
     const chosen = next.filter((outcome) => offered.includes(outcome));
-    const isDefault = sameOutcomes(chosen, DEFAULT_OUTCOMES.filter((outcome) => offered.includes(outcome)));
+    const isDefault = sameOutcomes(chosen, defaults.filter((outcome) => offered.includes(outcome)));
     update({ outcomes: isDefault ? null : chosen });
   };
   const missingTags = reasonCounts === undefined ? (isJobActive(job) ? 0 : undefined) : (reasonCounts.missing_tags ?? 0);
   const active = isJobActive(job);
-  const onlyUnchanged = !active && job.unchanged > 0 && processedCount(job) === job.unchanged
+  const onlyUnchanged = !defaults.includes('unchanged') && !active && job.unchanged > 0 && processedCount(job) === job.unchanged
     && !state.reason && state.outcomes === null;
   const busyTimeouts = reasonCounts?.file_busy_timeout ?? 0;
   const showingBusy = state.reason === 'file_busy_timeout' && sameOutcomes(resolveOutcomes(outcomes), ['skipped'])

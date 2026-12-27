@@ -40,7 +40,7 @@ export function ResumeButton({ job, restartStepName, onResumed, compact = false 
   }
   const workflow = job.kind === 'workflow';
   const restarting = job.recovery === 'restart';
-  const scan = job.kind === 'scan' || job.kind === 'cleanup_scan';
+  const scan = job.kind === 'scan' || job.kind === 'cleanup_scan' || job.kind === 'find_duplicates';
   const restartLabel = scan ? 'workflow.restartScan' : 'workflow.restartJob';
   const title = t(workflow ? 'workflow.continueRun' : restarting ? restartLabel : 'jobState.resume');
   let hint = t(workflow ? 'workflow.continueRunHint' : 'jobState.resumeHint');
@@ -48,7 +48,8 @@ export function ResumeButton({ job, restartStepName, onResumed, compact = false 
     hint = restartStepName ? t('workflow.restartStep', { step: restartStepName })
       : t(workflow ? 'workflow.continueRunRestartHint' : scan ? 'workflow.restartScanHint' : 'workflow.restartJobHint');
   }
-  const showHint = !compact || restarting;
+  // The cancelled duplicate summary already explains that the scan starts over.
+  const showHint = (!compact || restarting) && !(job.kind === 'find_duplicates' && job.state === 'cancelled' && restarting);
   return (
     <>
       <Group gap="xs" align="center">

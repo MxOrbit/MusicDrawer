@@ -2373,6 +2373,11 @@ export interface components {
         /** @enum {string} */
         RunState: "queued" | "running" | "waiting" | "recovering" | "finished" | "cancelled";
         RunStatus: {
+            /**
+             * Format: int64
+             * @description Total groups published by a completed duplicate scan, independent of pagination.
+             */
+            duplicate_group_count?: number | null;
             reminders: components["schemas"]["RunReminders"];
             result: null | components["schemas"]["RunResult"];
             retry: null | components["schemas"]["RunRetry"];

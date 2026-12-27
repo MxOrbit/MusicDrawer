@@ -1,5 +1,10 @@
 {
   "runSummary": {
+    "read": "読み込み済み：{{value}} ファイル",
+    "groups": "重複グループ：{{value}} 件",
+    "atLeast": "重複グループ：少なくとも {{value}} 件",
+    "noGroupsYet": "重複グループはまだ作成されていません",
+    "both": "厳密一致と弱い一致",
     "reviewFailed": "失敗した {{value}} 件のファイルを確認"
   },
   "automationSetup": {

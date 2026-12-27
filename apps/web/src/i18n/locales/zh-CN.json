@@ -1,5 +1,10 @@
 {
   "runSummary": {
+    "read": "已读 {{value}} 个文件",
+    "groups": "发现 {{value}} 组重复",
+    "atLeast": "发现至少 {{value}} 组重复",
+    "noGroupsYet": "尚未生成重复组",
+    "both": "严格匹配和弱匹配",
     "reviewFailed": "查看失败的 {{value}} 个文件"
   },
   "automationSetup": {

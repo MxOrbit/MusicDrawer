@@ -1,5 +1,10 @@
 {
   "runSummary": {
+    "read": "Arquivos lidos: {{value}}",
+    "groups": "Grupos de duplicatas: {{value}}",
+    "atLeast": "Grupos de duplicatas: pelo menos {{value}}",
+    "noGroupsYet": "Nenhum grupo gerado até agora",
+    "both": "Correspondências estritas e fracas",
     "reviewFailed": "Revisar arquivos com falha: {{value}}"
   },
   "automationSetup": {

@@ -1,5 +1,10 @@
 {
   "runSummary": {
+    "read": "पढ़ी गई फ़ाइलें: {{value}}",
+    "groups": "डुप्लिकेट समूह: {{value}}",
+    "atLeast": "डुप्लिकेट समूह: कम से कम {{value}}",
+    "noGroupsYet": "अभी तक कोई समूह नहीं बना",
+    "both": "सख्त और कमज़ोर मिलान",
     "reviewFailed": "विफल फ़ाइलें जाँचें: {{value}}"
   },
   "automationSetup": {

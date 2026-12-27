@@ -32,6 +32,7 @@ pub(crate) struct RunStatusStep {
 
 pub(crate) struct RunStatusFacts {
     pub(crate) status: JobStatus,
+    pub(crate) duplicate_group_count: Option<i64>,
     pub(crate) step_status: Option<JobStatus>,
     pub(crate) work: Option<Work>,
     pub(crate) file_retry: Option<Work>,
@@ -178,12 +179,14 @@ where
     for<'r> Option<&'r str>: Decode<'r, R::Database> + Type<R::Database>,
     for<'r> bool: Decode<'r, R::Database> + Type<R::Database>,
     for<'r> i64: Decode<'r, R::Database> + Type<R::Database>,
+    for<'r> Option<i64>: Decode<'r, R::Database> + Type<R::Database>,
 {
     let payload: Option<&str> = row.try_get("payload")?;
     let file_retry: Option<&str> = row.try_get("file_retry")?;
     let step_status: Option<&str> = row.try_get("step_status")?;
     Ok(RunStatusFacts {
         status: enum_value(row.try_get("status")?)?,
+        duplicate_group_count: row.try_get("duplicate_group_count")?,
         step_status: step_status.map(enum_value).transpose()?,
         work: payload.map(serde_json::from_str).transpose()?,
         file_retry: file_retry.map(serde_json::from_str).transpose()?,
@@ -265,6 +268,9 @@ macro_rules! status_sql {
                 UNION SELECT id FROM cleanup WHERE status = 'interrupted'
              )
              SELECT s.status, runtime.status AS step_status, work.payload,
+                    CASE WHEN s.kind = 'find_duplicates' AND s.status IN ('completed', 'partially_failed')
+                         THEN (SELECT COUNT(*) FROM duplicate_groups g WHERE g.job_id = s.id)
+                    END AS duplicate_group_count,
                     CASE WHEN s.status IN ('queued', 'running') AND NOT s.cancelling
                         AND COALESCE(runtime.status IN ('queued', 'running') AND runtime.cancel_requested = 0, TRUE)
                         AND work.state IN ('pending', 'running') AND s.id IN (work.step_id, work.run_id)

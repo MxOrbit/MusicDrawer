@@ -204,6 +204,7 @@ describe('duplicate results', () => {
       jobs: [duplicateJob(true)], items: {}, duplicates: { 'job-1': groups },
     });
     await screen.findByRole('article', { name: 'normal-0.flac' });
+    expect(screen.getByText(/Duplicate groups: at least 20/)).toBeVisible();
     await user.click(screen.getByRole('checkbox', { name: timeoutReason }));
     const timed = within(await screen.findByRole('article', { name: 'timed-0.flac' }));
     expect(timed.getByText(timeoutReason)).toBeInTheDocument();
@@ -525,6 +526,18 @@ describe('duplicate results', () => {
     expect(card.queryByRole('button', { name: 'Keep all copies' })).not.toBeInTheDocument();
   });
 
+  it('distinguishes zero groups from a filtered list and reports the total in the queue', async () => {
+    const { duplicateRequests } = renderApp('/jobs/job-1', {
+      jobs: [{ ...duplicateJob(false), duplicate_group_count: 0 }], items: {}, duplicates: { 'job-1': [] },
+    });
+    expect(await screen.findByText(/Files read: 3 · Strict · Duplicate groups: 0/)).toBeVisible();
+    const queue = within(screen.getByRole('region', { name: 'Job queue' }));
+    expect(await queue.findByText(/Files read: 3 · Duplicate groups: 0/)).toBeVisible();
+    expect(screen.queryByText('No duplicates found for this filter.')).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: timeoutReason })).toBeNull();
+    expect(duplicateRequests).toHaveLength(1);
+  });
+
   it('waits for the scan to finish before it asks for results', async () => {
     const { duplicateRequests } = renderApp('/jobs/job-1', {
       jobs: [{ ...duplicateJob(false), state: 'running', result: null }],
@@ -537,14 +550,17 @@ describe('duplicate results', () => {
   });
 
   it.each([
-    ['cancelled', { state: 'cancelled', result: null }],
+    ['cancelled', { state: 'cancelled', can_resume: true, recovery: 'restart', result: null }],
     ['interrupted', { state: 'finished', result: 'failed', reason: 'recovery_unavailable' }],
-  ] as const)('reports an incomplete %s scan without a running message', async (_label, outcome) => {
+  ] as const)('reports an incomplete %s scan without a running message', async (label, outcome) => {
     const { duplicateRequests } = renderApp('/jobs/job-1', {
       jobs: [{ ...duplicateJob(false), ...outcome }],
       items: {},
     });
-    expect(await screen.findByText('The scan ended before completion. No duplicate groups are available.')).toBeVisible();
+    const message = label === 'cancelled' ? /Files read: 3 · No groups generated yet · Scans from the beginning/ : /The scan ended before completion/;
+    const main = within(screen.getByRole('main'));
+    expect(await main.findByText(message)).toBeVisible();
+    if (label === 'cancelled') expect(main.getByRole('button', { name: 'Restart scan' })).toBeEnabled();
     expect(screen.queryByText('Results appear when the scan finishes.')).not.toBeInTheDocument();
     expect(duplicateRequests).toEqual([]);
   });

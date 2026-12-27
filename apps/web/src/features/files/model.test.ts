@@ -67,6 +67,8 @@ describe('outcome filter', () => {
       'discovered', 'updated', 'moved', 'removed', 'replaced', 'unreadable', 'skipped', 'failed', 'blocked', 'needs_review',
       'no_data', 'missing_tags',
     ]);
+    expect(jobListQuery({ ...base, outcomes: null, reason: '' }, 'find_duplicates').outcomes).toEqual(JOB_OUTCOMES);
+    expect(jobListQuery({ ...base, outcomes: ['failed'], reason: '' }, 'find_duplicates').outcomes).toEqual(['failed']);
     expect(jobListQuery({ ...base, outcomes: 'all', reason: '' }).outcomes).toEqual(JOB_OUTCOMES);
     expect(jobListQuery({ ...base, outcomes: ['failed'], reason: 'no_match' })).toMatchObject({ outcomes: ['failed'], reason: 'no_match' });
     expect(jobListQuery({ ...base, outcomes: [], reason: '' }).outcomes).toEqual([]);

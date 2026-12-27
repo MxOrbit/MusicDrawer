@@ -22,6 +22,9 @@ export const JOB_OUTCOMES: readonly JobOutcome[] = [
 /** What a job shows until the user chooses result types. Unchanged results need no attention. */
 export const DEFAULT_OUTCOMES: readonly JobOutcome[] = JOB_OUTCOMES.filter((outcome) => outcome !== 'unchanged');
 
+export function defaultOutcomes(kind: JobKind): readonly JobOutcome[] {
+  return kind === 'find_duplicates' ? JOB_OUTCOMES : DEFAULT_OUTCOMES;
+}
 
 const SCAN_OUTCOMES: readonly JobOutcome[] = [
   'discovered',

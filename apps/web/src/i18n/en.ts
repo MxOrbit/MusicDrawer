@@ -3,6 +3,11 @@ import { rules } from '../features/rules/en.ts';
 
 export const en = {
   runSummary: {
+    read: 'Files read: {{value}}',
+    groups: 'Duplicate groups: {{value}}',
+    atLeast: 'Duplicate groups: at least {{value}}',
+    noGroupsYet: 'No groups generated yet',
+    both: 'Strict and weak matches',
     reviewFailed: 'Review failed files: {{value}}',
   },
   automationSetup: {
