@@ -280,6 +280,103 @@ fn failed_properties_parse_still_keeps_fresh_byte_evidence() -> Result<()> {
 }
 
 #[test]
+fn gapless_mp3_rechecks_old_analysis_and_rejects_incomplete_audio() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let path = "silent.mp3";
+    // Silent MPEG-1 Layer III, stereo, 128 kbps at 44.1 kHz. Six blocks minus
+    // 576 delay and 1926 padding leave 4410 samples. The last block is entirely padding.
+    let mut block = [0_u8; 417];
+    block[..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0]);
+    let mut bytes = block.repeat(7);
+    bytes[36..48].copy_from_slice(b"Info\0\0\0\x01\0\0\0\x06");
+    bytes[48..57].copy_from_slice(b"LAME3.100");
+    bytes[69..72].copy_from_slice(&[0x24, 0x07, 0x86]);
+    fs::write(root.join(path), &bytes)?;
+    let analyze = |cached| {
+        inspect_with_analysis(
+            &root,
+            path,
+            false,
+            None,
+            Some(AnalysisHint {
+                cached,
+                weak_tool: None,
+            }),
+        )
+    };
+    let fresh = analyze(None)?;
+    assert!(fresh.pcm.is_some(), "{:?}", fresh.diagnostics);
+    assert_eq!(fresh.file.duration_ms, Some(100));
+    let mut old = fresh.cached_analysis.context("fresh MP3 analysis")?;
+    old.algorithm = 1;
+    old.pcm = None;
+    assert_eq!(analyze(Some(&old))?.pcm, fresh.pcm);
+
+    let mut corrupt = bytes.clone();
+    // Invalid Layer III side information (big_values exceeds 288).
+    corrupt[3 * block.len() + 8..3 * block.len() + 10].fill(0xff);
+    for bad in [
+        &bytes[..bytes.len() - 1],
+        &bytes[..bytes.len() - block.len()],
+        &[bytes.as_slice(), &block].concat(),
+        &corrupt,
+    ] {
+        fs::write(root.join(path), bad)?;
+        let rejected = analyze(None)?;
+        assert!(rejected.pcm.is_none() && rejected.cached_analysis.is_none());
+        assert!(
+            rejected
+                .diagnostics
+                .iter()
+                .any(|(stage, _)| *stage == FileErrorStage::Verify)
+        );
+        assert_eq!(rejected.bytes, blake3::hash(bad).to_hex().as_str());
+    }
+    Ok(())
+}
+
+fn synthesize_mp3(root: &Path, path: &str, source: &str) -> Result<Inspected> {
+    let status = Command::new("ffmpeg")
+        .current_dir(root)
+        .args([
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            source,
+            "-t",
+            "1",
+            "-c:a",
+            "libmp3lame",
+            path,
+        ])
+        .status()?;
+    assert!(status.success());
+    let result = inspect(root, path, false)?;
+    assert!(result.pcm.is_some(), "{:?}", result.diagnostics);
+    assert_eq!(result.file.duration_ms, Some(1_000));
+    Ok(result)
+}
+
+#[test]
+#[ignore = "requires ffmpeg with libmp3lame"]
+fn gapless_mp3_verifies_complete_pcm() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let result = synthesize_mp3(&root, "silent.mp3", "anullsrc=r=44100:cl=stereo")?;
+    let mut tag = Tag::new(TagType::Id3v2);
+    tag.set_title("Retagged silence".into());
+    tag.save_to_path(root.join("silent.mp3"), WriteOptions::default())?;
+    let tagged = inspect(&root, "silent.mp3", false)?;
+    assert_ne!(result.bytes, tagged.bytes);
+    assert_eq!(result.pcm, tagged.pcm);
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires ffmpeg with FLAC, MP3, AAC and Opus encoding"]
 fn cache_preserves_properties_for_real_containers() -> Result<()> {
     let temp = tempfile::tempdir()?;

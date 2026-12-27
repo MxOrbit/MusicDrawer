@@ -24,7 +24,7 @@ use symphonia::{
             CodecParameters,
             audio::{AudioCodecId, AudioDecoderOptions, well_known::*},
         },
-        formats::{FormatOptions, FormatReader, Track, probe::Hint},
+        formats::{FormatOptions, FormatReader, Track, probe::Hint, well_known::FORMAT_ID_MP3},
         io::{MediaSourceStream, MediaSourceStreamOptions},
         meta::MetadataOptions,
         packet::Packet,
@@ -62,7 +62,7 @@ pub struct Inspected {
 }
 
 // Bump this when the decoder, PCM normalization or saved quality fields change.
-const ANALYSIS_VERSION: u32 = 1;
+const ANALYSIS_VERSION: u32 = 2;
 const MAX_CACHED_FINGERPRINT_WORDS: usize = 16_384;
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -449,13 +449,43 @@ fn inspect_pcm(format: &mut dyn FormatReader, file: &mut DuplicateFile) -> Resul
         return Ok(None);
     }
     let track = track.clone();
+    let native_mp3 = format.format_info().format == FORMAT_ID_MP3;
     let mut pcm = Pcm::new(rate, positions);
-    while let Some(packet) = format.next_packet()? {
+    let mut encoded_frames = 0_u64;
+    while let Some(mut packet) = format.next_packet()? {
         if packet.track_id != track.id {
             continue;
         }
+        if native_mp3 {
+            // Symphonia 0.6.1's MPEG reader sets dur to the full block length in
+            // trimmed_dur. The gapless decoder already removes both trims.
+            encoded_frames = encoded_frames
+                .checked_add(packet.dur.get())
+                .context("MP3 frame count overflow")?;
+            // The reader reports the distance past the track end, which can
+            // include padding in earlier packets. Only trim this block's share.
+            ensure!(
+                packet.trim_end.get() <= u64::from(track.padding.unwrap_or_default()),
+                "MP3 packet exceeds declared padding"
+            );
+            packet.trim_end = packet.trim_end.min(packet.dur);
+            packet.dur = packet
+                .dur
+                .checked_sub(packet.trim_start)
+                .and_then(|dur| dur.checked_sub(packet.trim_end))
+                .context("MP3 trims exceed packet duration")?;
+        }
         let audio = decoder.decode(&packet)?;
         pcm.push(&track, &packet, audio)?;
+    }
+    if native_mp3 {
+        // A whole missing or extra padding packet can leave the same valid PCM count.
+        let discard = u64::from(track.delay.unwrap_or_default())
+            + u64::from(track.padding.unwrap_or_default());
+        ensure!(
+            encoded_frames.checked_sub(discard) == Some(frames),
+            "MP3 frame count disagrees with gapless metadata"
+        );
     }
     ensure!(
         pcm.frames == frames && decoder.finalize().verify_ok != Some(false),
