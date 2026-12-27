@@ -284,14 +284,14 @@ fn gapless_mp3_rechecks_old_analysis_and_rejects_incomplete_audio() -> Result<()
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
     let path = "silent.mp3";
-    // Silent MPEG-1 Layer III, stereo, 128 kbps at 44.1 kHz. Six blocks minus
+    // Silent MPEG-1 Layer III, mono, 128 kbps at 44.1 kHz. Six blocks minus
     // 576 delay and 1926 padding leave 4410 samples. The last block is entirely padding.
     let mut block = [0_u8; 417];
-    block[..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0]);
+    block[..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0xc0]);
     let mut bytes = block.repeat(7);
-    bytes[36..48].copy_from_slice(b"Info\0\0\0\x01\0\0\0\x06");
-    bytes[48..57].copy_from_slice(b"LAME3.100");
-    bytes[69..72].copy_from_slice(&[0x24, 0x07, 0x86]);
+    bytes[21..33].copy_from_slice(b"Info\0\0\0\x01\0\0\0\x06");
+    bytes[33..42].copy_from_slice(b"LAME3.100");
+    bytes[54..57].copy_from_slice(&[0x24, 0x07, 0x86]);
     fs::write(root.join(path), &bytes)?;
     let analyze = |cached| {
         inspect_with_analysis(
@@ -315,7 +315,7 @@ fn gapless_mp3_rechecks_old_analysis_and_rejects_incomplete_audio() -> Result<()
 
     let mut corrupt = bytes.clone();
     // Invalid Layer III side information (big_values exceeds 288).
-    corrupt[3 * block.len() + 8..3 * block.len() + 10].fill(0xff);
+    corrupt[3 * block.len() + 7..3 * block.len() + 9].fill(0xff);
     for bad in [
         &bytes[..bytes.len() - 1],
         &bytes[..bytes.len() - block.len()],
@@ -359,6 +359,23 @@ fn synthesize_mp3(root: &Path, path: &str, source: &str) -> Result<Inspected> {
     assert!(result.pcm.is_some(), "{:?}", result.diagnostics);
     assert_eq!(result.file.duration_ms, Some(1_000));
     Ok(result)
+}
+
+#[test]
+#[ignore = "requires ffmpeg with libmp3lame"]
+fn gapless_mp3_preserves_channel_layout_and_order() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let mono = synthesize_mp3(&root, "mono.mp3", "anullsrc=r=44100:cl=mono")?;
+    let stereo = synthesize_mp3(&root, "stereo.mp3", "anullsrc=r=44100:cl=stereo")?;
+    assert_eq!(mono.file.channels, Some(1));
+    assert_eq!(stereo.file.channels, Some(2));
+    assert_ne!(mono.pcm, stereo.pcm);
+
+    let left = synthesize_mp3(&root, "left.mp3", "aevalsrc=0.2*sin(2*PI*440*t)|0:s=44100")?;
+    let right = synthesize_mp3(&root, "right.mp3", "aevalsrc=0|0.2*sin(2*PI*440*t):s=44100")?;
+    assert_ne!(left.pcm, right.pcm);
+    Ok(())
 }
 
 #[test]

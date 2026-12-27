@@ -450,6 +450,13 @@ fn inspect_pcm(format: &mut dyn FormatReader, file: &mut DuplicateFile) -> Resul
     }
     let track = track.clone();
     let native_mp3 = format.format_info().format == FORMAT_ID_MP3;
+    // Symphonia 0.6.1 maps MPEG ChannelMode::Mono to FRONT_LEFT in the
+    // reader and FRONT_CENTER in the decoder. Match the exact mono mask only.
+    let positions = if native_mp3 && positions == Position::FRONT_LEFT {
+        Position::FRONT_CENTER
+    } else {
+        positions
+    };
     let mut pcm = Pcm::new(rate, positions);
     let mut encoded_frames = 0_u64;
     while let Some(mut packet) = format.next_packet()? {
