@@ -601,6 +601,8 @@
   "newJob": {
     "compareSelected": "只在所选文件之间查重。查重后可逐组查看，再决定是否删除。",
     "tagSelected": "仅为所选文件在线查找并写入匹配的标签。",
+    "needPair": "只在所选文件之间查重，请至少选择 2 个文件。",
+    "compareFolder": "改查所在目录 {{folder}}…",
     "loadedFrom": "已载入 {{folder}} 的设置",
     "scanOnly": "仅扫描",
     "cleanCategories": "{{count, number}} 类",

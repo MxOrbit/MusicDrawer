@@ -33,6 +33,7 @@ interface ActionPanelProps {
   target: ActionTarget;
   onCancel: () => void;
   onCreated: (job: Job) => void;
+  onCompareFolder?: (directory: string) => void;
 }
 
 type JobForm =
@@ -97,7 +98,7 @@ function newJobForm(action: ConsoleJobKind, config: ManualJobConfig | RuleConfig
 }
 
 /** Starts a job on a folder or on files the user selected, with the options of that kind of job. */
-export function ActionPanel({ action: initialAction, target: initialTarget, onCancel, onCreated }: ActionPanelProps) {
+export function ActionPanel({ action: initialAction, target: initialTarget, onCancel, onCreated, onCompareFolder }: ActionPanelProps) {
   const { t } = useTranslation();
   const folderLabel = useFolderLabel();
   const submitLabel = useId();
@@ -137,6 +138,8 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
   const selectedCount = target.kind === 'files' ? target.scope.ids.length
     : target.kind === 'retry_items' ? target.files.length
     : target.kind === 'missing_tags' ? target.count : undefined;
+  const singleDuplicate = action === 'find_duplicates' && selectedCount === 1;
+  const parent = preferences.selectionDirectory;
   const config: RuleConfig | undefined = archiveSettings
     ? { kind: 'archive_music', archive_music: { albums: archiveSettings.albums, tracks: archiveSettings.tracks, update_cue: archiveSettings.update_cue } }
     : tagging ? { kind: 'tag', tagging }
@@ -144,7 +147,7 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
   const archiveReady = !archive || !needsCatalogs(archive) || catalogs.isSuccess;
   const archiveValid = !archive || isMusicArchiveFormValid(archive, catalogs.data, directory);
   const taggingValid = !tagging || (catalogs.isSuccess && isTaggingValid(tagging, catalogs.data));
-  const blocked = !form || loadingRule || selectedCount === 0 || extrasUnavailable || noRule
+  const blocked = !form || loadingRule || selectedCount === 0 || singleDuplicate || extrasUnavailable || noRule
     || !archiveReady || !taggingValid;
   const explicitStart = archiving || automaticCleanup;
   const canRemember = target.kind !== 'retry_items';
@@ -203,7 +206,7 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
             <Text size="sm" fw={600}>{t(target.kind === 'folder' ? 'musicArchive.folderScope' : 'musicArchive.selectedScope')}</Text>
           ) : folder ? (
             <Text size="sm" c="dimmed">{t(automaticCleanup ? 'cleanup.scanAndCleanDescription' : `newJob.kindDescription.${action}`)}</Text>
-          ) : (
+          ) : !singleDuplicate && (
             <Text size="sm" c="dimmed">{t(action === 'find_duplicates' ? 'newJob.compareSelected' : 'newJob.tagSelected')}</Text>
           )}
 
@@ -234,7 +237,18 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
 
           {!form && <Text size="xs" c="dimmed" role="status">{t('newJob.loadingConfiguration')}</Text>}
           {preferences.error && <Text size="xs" c="red" role="alert">{readFailure}</Text>}
-          {!usingRule && preferences.sourceDirectory != null && (
+          {singleDuplicate && (
+            <Stack gap="xs">
+              <Text size="sm" role="status">{t('newJob.needPair')}</Text>
+              {parent != null && onCompareFolder && (
+                <Button type="button" variant="light" classNames={{ root: classes.scopedAction, label: classes.actionLabel }}
+                  onClick={() => onCompareFolder(parent)}>
+                  {t('newJob.compareFolder', { folder: folderLabel(parent) })}
+                </Button>
+              )}
+            </Stack>
+          )}
+          {!usingRule && !singleDuplicate && preferences.sourceDirectory != null && (
             <Text size="xs" c="dimmed" className={classes.configSource}>
               {t('newJob.loadedFrom', { folder: folderLabel(preferences.sourceDirectory) })}
             </Text>
@@ -243,7 +257,7 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
             onLoad={loadRule} onLoading={setLoadingRule} />}
           <Stack gap="xs" inert={loadingRule || createJob.isPending}>
             {tagging && <TaggingFields value={tagging} onChange={(value) => editForm({ kind: 'tag', value })} />}
-            {form?.kind === 'find_duplicates' && (
+            {form?.kind === 'find_duplicates' && !singleDuplicate && (
               <DuplicateFields includeWeak={form.includeWeak} onChange={(includeWeak) => editForm({ kind: form.kind, includeWeak })} />
             )}
             {cleanup && <CleanupFields value={cleanup} onChange={(value) => editForm({ kind: 'cleanup_scan', value })} />}
@@ -265,7 +279,7 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
       <div className={`${classes.footer} ${classes.actionFooter}`}>
         {archive && <AutomaticDecisionNotice {...archiveDecisionRisks(archive)} />}
         {automaticCleanup && <AutomaticCleanupNotice categories={cleanup.autoClean} />}
-        {canRemember && (
+        {canRemember && !singleDuplicate && (
           <Switch className={classes.rememberConfiguration} size="sm" label={t('newJob.rememberConfiguration')}
             checked={preferences.remember} disabled={createJob.isPending}
             onChange={(event) => preferences.setRemember(event.currentTarget.checked)} />
@@ -277,7 +291,7 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
             {t('newJob.scanOnly')}
           </Button>
         )}
-        <Button
+        {!singleDuplicate && <Button
           type={explicitStart ? 'button' : 'submit'}
           onClick={explicitStart ? () => submit() : undefined}
           loading={createJob.isPending && !scanningOnly}
@@ -292,7 +306,7 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
             {selectedCount === undefined ? folderLabel(directory) : t('selection.summary', { count: selectedCount })}
             {automaticCleanup && ` · ${t('newJob.cleanCategories', { count: cleanup.autoClean.length })}`}
           </span>
-        </Button>
+        </Button>}
       </div>
       <DirectoryPicker opened={pickerOpened} initialPath={directory} onClose={picker.close} onSelect={setDirectory} />
     </form>

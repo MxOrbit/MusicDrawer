@@ -601,6 +601,8 @@
   "newJob": {
     "compareSelected": "Hanya berkas terpilih yang dibandingkan satu sama lain. Periksa hasil sebelum menghapus berkas.",
     "tagSelected": "Cari tag daring untuk berkas terpilih dan tulis tag yang cocok.",
+    "needPair": "Pilih setidaknya dua berkas untuk dibandingkan satu sama lain.",
+    "compareFolder": "Bandingkan berkas di {{folder}}…",
     "loadedFrom": "Pengaturan dimuat dari {{folder}}",
     "scanOnly": "Pindai saja",
     "cleanCategories": "Kategori: {{count, number}}",

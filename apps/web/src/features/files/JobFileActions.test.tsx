@@ -13,9 +13,12 @@ const rows = [
   makeJobFile(3, {}, { reason: 'recovery_unavailable', missing: [] }),
 ];
 
-function renderJob(kind: 'archive_music' | 'tag' | 'find_duplicates' = 'archive_music') {
+function renderJob(kind: 'archive_music' | 'tag' | 'find_duplicates' = 'archive_music', items = [...rows]) {
   const store = new ViewStore(null);
-  const fake = createFakeApi({ jobs: [makeJob({ kind, result: 'partially_failed' })], items: { 'job-1': [...rows] } });
+  const fake = createFakeApi({
+    jobs: [makeJob({ kind, result: 'partially_failed' })],
+    items: { 'job-1': items },
+  });
   window.history.replaceState(null, '', '/jobs/job-1');
   render(
     <ViewStoreContext.Provider value={store}>
@@ -66,29 +69,35 @@ it('switches issues exclusively using server counts and retains search and check
 
 it.each(['archive_music', 'tag', 'find_duplicates'] as const)('submits the standard %s form with the exact validated IDs', async (kind) => {
   const user = userEvent.setup();
-  const { api, created, store } = renderJob(kind);
+  const retryRows = kind === 'find_duplicates'
+    ? [rows[0]!, makeJobFile(2, {}, { status: 'failed', reason: 'read_failed', missing: [] })]
+    : [...rows];
+  const { api, created, store } = renderJob(kind, retryRows);
   const preflight = vi.spyOn(api, 'validateRetrySelection');
   if (kind === 'find_duplicates') await user.click(await screen.findByRole('radio', { name: appI18n.t('inspector.files') }));
   await selectFile(user, 1);
+  const ids = kind === 'find_duplicates' ? ['file-1', 'file-2'] : ['file-1'];
+  if (kind === 'find_duplicates') await selectFile(user, 2);
   await openRetry(user);
   const panel = within(await screen.findByRole('complementary', { name: 'Inspector' }));
-  expect(await panel.findByText('1 selected file')).toBeInTheDocument();
+  await waitFor(() => expect(panel.getByText('Review selected files')).toBeVisible());
   await user.click(panel.getByText('Review selected files'));
   expect(panel.getByText('Inbox/track-0001.flac')).toBeVisible();
   expect(created).toEqual([]);
-  expect(preflight).toHaveBeenCalledWith('job-1', ['file-1'], expect.any(AbortSignal));
+  expect(preflight).toHaveBeenCalledWith('job-1', ids, expect.any(AbortSignal));
 
   // A closed scope is not replaced when the original view's selection changes.
-  act(() => store.update(jobView('job-1'), { selected: ['file-1', 'file-2'] }));
+  const changed = kind === 'find_duplicates' ? ['file-1'] : ['file-1', 'file-2'];
+  act(() => store.update(jobView('job-1'), { selected: changed }));
   await user.click(panel.getByRole('button', {
     name: appI18n.t(kind === 'archive_music' ? 'musicArchive.submit' : `newJob.submit.${kind}`),
   }));
   await waitFor(() => expect(created).toMatchObject([{
-    kind, directory: '', selection: { mode: 'retry_items', job_id: 'job-1', ids: ['file-1'] },
+    kind, directory: '', selection: { mode: 'retry_items', job_id: 'job-1', ids },
   }]));
   expect(created[0]).not.toHaveProperty('remember_configuration');
   await expect(api.getJobConfiguration({ kind, directory: 'Inbox' })).resolves.toEqual({ config: null });
-  expect(store.read(jobView('job-1')).selected).toEqual(['file-1', 'file-2']);
+  expect(store.read(jobView('job-1')).selected).toEqual(changed);
   expect(window.location.pathname).toBe('/jobs/job-1');
 });
 

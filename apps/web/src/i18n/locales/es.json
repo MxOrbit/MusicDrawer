@@ -602,6 +602,8 @@
   "newJob": {
     "compareSelected": "Solo se comparan los archivos seleccionados. Puedes revisar los resultados antes de borrar nada.",
     "tagSelected": "Busca etiquetas en línea para los archivos seleccionados y escribe las que coincidan.",
+    "needPair": "Selecciona al menos dos archivos para compararlos entre sí.",
+    "compareFolder": "Comparar archivos en {{folder}}…",
     "loadedFrom": "Ajustes cargados de {{folder}}",
     "scanOnly": "Solo analizar",
     "cleanCategories": "Categorías: {{count, number}}",

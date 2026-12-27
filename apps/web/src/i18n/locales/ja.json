@@ -601,6 +601,8 @@
   "newJob": {
     "compareSelected": "選択したファイル同士を比較します。結果を確認してから削除するか決められます。",
     "tagSelected": "選択したファイルのタグをオンラインで検索し、一致したタグを書き込みます。",
+    "needPair": "選択したファイル同士を比較するには、2 つ以上選択してください。",
+    "compareFolder": "フォルダー {{folder}} 内で比較…",
     "loadedFrom": "{{folder}} の設定を読み込みました",
     "scanOnly": "スキャンのみ",
     "cleanCategories": "{{count, number}} 種類",

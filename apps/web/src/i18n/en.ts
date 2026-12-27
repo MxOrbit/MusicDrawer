@@ -446,6 +446,8 @@ export const en = {
   newJob: {
     compareSelected: 'Only the selected files are compared. You can review matches before deleting anything.',
     tagSelected: 'Look up tags online for the selected files and write matching tags.',
+    needPair: 'Select at least two files to compare them with each other.',
+    compareFolder: 'Compare files in {{folder}}…',
     loadedFrom: 'Settings loaded from {{folder}}',
     scanOnly: 'Scan only',
     cleanCategories: 'Categories: {{count, number}}',

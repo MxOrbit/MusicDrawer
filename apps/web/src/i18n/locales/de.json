@@ -601,6 +601,8 @@
   "newJob": {
     "compareSelected": "Nur die ausgewählten Dateien werden miteinander verglichen. Vor dem Löschen können Sie die Treffer prüfen.",
     "tagSelected": "Tags für die ausgewählten Dateien online suchen und passende Tags schreiben.",
+    "needPair": "Wählen Sie mindestens zwei Dateien aus, um sie miteinander zu vergleichen.",
+    "compareFolder": "Dateien in {{folder}} vergleichen…",
     "loadedFrom": "Einstellungen aus {{folder}} geladen",
     "scanOnly": "Nur scannen",
     "cleanCategories": "Kategorien: {{count, number}}",

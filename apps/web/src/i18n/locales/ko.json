@@ -601,6 +601,8 @@
   "newJob": {
     "compareSelected": "선택한 파일끼리만 비교합니다. 결과를 확인한 후 삭제할 수 있습니다.",
     "tagSelected": "선택한 파일의 태그를 온라인에서 검색하고 일치하는 태그를 기록합니다.",
+    "needPair": "선택한 파일끼리 비교하려면 파일을 2개 이상 선택하세요.",
+    "compareFolder": "{{folder}} 폴더에서 비교…",
     "loadedFrom": "{{folder}}에서 설정을 불러왔습니다",
     "scanOnly": "검사만",
     "cleanCategories": "{{count, number}}개 유형",

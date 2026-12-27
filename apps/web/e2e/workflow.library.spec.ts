@@ -200,11 +200,12 @@ test('finds two-disc albums by tags, preserves the library search, and keeps sel
   const selectedForm = inspector(page);
   await expect(selectedForm.getByRole('heading', { name: text('actionTitle.find_duplicates'), exact: true })).toBeVisible();
   await expect(selectedForm.locator('form').getByText(text('actions.scope', { count: 1 }), { exact: true })).toBeVisible();
-  const selectedBody = await submitFindDuplicates(page, request, selectedForm);
-  expectIdSelection(selectedBody);
-  expect([...selectedBody.selection.ids].sort()).toEqual([secondId]);
-  expect(selectedBody.selection.ids).not.toContain(firstId);
-  expect(selectedBody.selection.ids).not.toContain(copyId);
+  await expect(selectedForm.getByText(text('newJob.needPair'))).toBeVisible();
+  await expect(selectedForm.getByRole('button', { name: text('newJob.submit.find_duplicates') })).toHaveCount(0);
+  const parent = `/${albumFolder}/CD2`;
+  await selectedForm.getByRole('button', { name: text('newJob.compareFolder', { folder: parent }) }).click();
+  await expect(selectedForm.getByRole('textbox', { name: text('newJob.directory') })).toHaveValue(parent);
+  await selectedForm.getByRole('button', { name: text('controls.cancel'), exact: true }).click();
 
   await albumLink(page, secondTitle, album).click();
   await expect(page).toHaveURL((url) => url.pathname === `/albums/${secondId}`);

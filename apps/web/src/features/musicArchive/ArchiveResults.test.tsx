@@ -164,6 +164,12 @@ it('rechecks the selected archive rows and leaves out a copy that disappeared be
     };
   };
   await user.click(button ?? await screen.findByRole('menuitem', { name: 'Find duplicates', hidden: true }));
-  await user.click(await screen.findByRole('button', { name: 'Start duplicate scan' }));
-  expect(created).toMatchObject([{ kind: 'find_duplicates', selection: { mode: 'files', ids: ['file-1'] } }]);
+  expect(await screen.findByText(/Select at least two files/)).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Start duplicate scan' })).toBeNull();
+  await user.click(await screen.findByRole('button', { name: 'Compare files in /Inbox…' }));
+  const start = await screen.findByRole('button', { name: 'Start duplicate scan', description: '/Inbox' });
+  expect(created).toEqual([]);
+  await user.click(start);
+  await waitFor(() => expect(created).toMatchObject([{ kind: 'find_duplicates', directory: 'Inbox' }]));
+  expect(created[0]).toMatchObject({ selection: undefined });
 });

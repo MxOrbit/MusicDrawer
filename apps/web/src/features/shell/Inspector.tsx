@@ -107,7 +107,7 @@ function InspectorFrame({ request, overlay }: { request: InspectorRequest; overl
 
 function InspectorContent({ request, overlay, snapshot }: { request: InspectorRequest; overlay: boolean; snapshot: RefObject<Heading | null> }) {
   const { t } = useTranslation();
-  const { close, closeIfCurrent, announce, jobStarted, inspectorInstance } = useShell();
+  const { open, close, closeIfCurrent, announce, jobStarted, inspectorInstance } = useShell();
   const { title, subtitle } = useHeading(request);
   const [footer, setFooter] = useState<HTMLElement | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -169,7 +169,8 @@ function InspectorContent({ request, overlay, snapshot }: { request: InspectorRe
       {request.mode === 'record' ? <RecordPanel jobId={request.jobId} row={request.row} jobKind={request.jobKind ?? null} onClose={close} /> : null}
       {request.mode === 'job' ? <JobPanel jobId={request.jobId} onClose={close} /> : null}
       {request.mode === 'action' ? (
-        <ActionPanel key={inspectorInstance} action={request.kind} target={request.target} onCancel={close} onCreated={started} />
+        <ActionPanel key={inspectorInstance} action={request.kind} target={request.target} onCancel={close} onCreated={started}
+          onCompareFolder={(directory) => open({ mode: 'action', kind: 'find_duplicates', target: { kind: 'folder', directory } })} />
       ) : null}
       {request.mode === 'editor' ? <div className={classes.content}><div className={classes.body}>{editor(request.request, request.scope)}</div></div> : null}
       <div className={classes.footer} ref={setFooter} data-slot />

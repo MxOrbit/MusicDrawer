@@ -601,6 +601,8 @@
   "newJob": {
     "compareSelected": "只在所選檔案之間比對。可逐組檢查後再決定是否刪除。",
     "tagSelected": "只為所選檔案在線上查詢並寫入相符的標籤。",
+    "needPair": "只會比對所選檔案，請至少選取 2 個檔案。",
+    "compareFolder": "改為比對所在資料夾 {{folder}}…",
     "loadedFrom": "已載入 {{folder}} 的設定",
     "scanOnly": "僅掃描",
     "cleanCategories": "{{count, number}} 類",
