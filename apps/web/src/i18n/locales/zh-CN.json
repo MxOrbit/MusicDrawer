@@ -602,6 +602,8 @@
     "compareSelected": "只在所选文件之间查重。查重后可逐组查看，再决定是否删除。",
     "tagSelected": "仅为所选文件在线查找并写入匹配的标签。",
     "loadedFrom": "已载入 {{folder}} 的设置",
+    "scanOnly": "仅扫描",
+    "cleanCategories": "{{count, number}} 类",
     "rememberConfiguration": "记住本次配置",
     "loadingConfiguration": "正在读取任务配置…",
     "configurationLoadFailed": "无法读取已记住的配置。",

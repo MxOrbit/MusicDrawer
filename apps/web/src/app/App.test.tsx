@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { QueueNode } from '../api/types';
+import type { ManualJobConfig, QueueNode } from '../api/types';
 import { ApiError } from '../api/errors';
 import { forgetEditorDrafts } from '../features/console/editor';
 import { JOB_OUTCOMES } from '../features/jobs/outcomes';
@@ -74,6 +74,32 @@ const fullSelectionRequests = (requests: readonly SelectionRequest[]) => request
 
 describe('library', () => {
   beforeEach(() => window.localStorage.clear());
+
+  it('scans without applying or replacing automatic cleanup settings from another folder', async () => {
+    const user = userEvent.setup();
+    const config: ManualJobConfig = {
+      kind: 'cleanup_scan',
+      cleanup_scan: {
+        categories: ['invalid_symlink', 'empty_directory'],
+        auto_clean: ['invalid_symlink'],
+        grace_hours: 24, force_invalid_symlinks: true,
+      },
+    };
+    const { created, api } = renderApp('/?dir=Inbox', {
+      jobConfigurations: [{ directory: 'Other', config }],
+    });
+    await runMenu(user, 'Library cleanup');
+    const panel = within(inspector());
+    await waitFor(() => expect(panel.getByText('Settings loaded from /Other')).toBeVisible());
+    expect(panel.getByRole('button', { name: 'Scan and clean' })).toHaveAccessibleDescription('/Inbox · Categories: 1');
+    await user.click(panel.getByRole('button', { name: 'Scan only' }));
+    await waitFor(() => expect(created).toEqual([{
+      kind: 'cleanup_scan', directory: 'Inbox', remember_configuration: false,
+      cleanup_scan: { categories: ['empty_directory', 'invalid_symlink'] },
+    }]));
+    expect(await api.getJobConfiguration({ kind: 'cleanup_scan', directory: 'Inbox' }))
+      .toMatchObject({ source_directory: 'Other', config });
+  });
 
   it('offers one archive action and records the chosen CUE and attachment policies', async () => {
     const user = userEvent.setup();

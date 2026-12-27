@@ -602,6 +602,8 @@
     "compareSelected": "선택한 파일끼리만 비교합니다. 결과를 확인한 후 삭제할 수 있습니다.",
     "tagSelected": "선택한 파일의 태그를 온라인에서 검색하고 일치하는 태그를 기록합니다.",
     "loadedFrom": "{{folder}}에서 설정을 불러왔습니다",
+    "scanOnly": "검사만",
+    "cleanCategories": "{{count, number}}개 유형",
     "rememberConfiguration": "이번 설정 기억하기",
     "loadingConfiguration": "작업 설정을 불러오는 중…",
     "configurationLoadFailed": "저장된 설정을 불러오지 못했습니다.",

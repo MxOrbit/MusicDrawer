@@ -603,6 +603,8 @@
     "compareSelected": "Seuls les fichiers sélectionnés sont comparés entre eux. Vérifiez les résultats avant toute suppression.",
     "tagSelected": "Recherche en ligne les tags des fichiers sélectionnés et écrit les tags correspondants.",
     "loadedFrom": "Paramètres chargés depuis {{folder}}",
+    "scanOnly": "Analyser uniquement",
+    "cleanCategories": "Catégories : {{count, number}}",
     "rememberConfiguration": "Mémoriser cette configuration",
     "loadingConfiguration": "Chargement de la configuration de la tâche…",
     "configurationLoadFailed": "Impossible de charger la configuration mémorisée.",

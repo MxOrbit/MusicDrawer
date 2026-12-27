@@ -127,6 +127,8 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
   const tagging = form?.kind === 'tag' ? form.value : undefined;
   const cleanup = form?.kind === 'cleanup_scan' ? form.value : undefined;
   const automaticCleanup = cleanup !== undefined && cleanup.autoClean.length > 0;
+  const canScanOnly = automaticCleanup && folder && cleanup.categories.length > 0;
+  const scanningOnly = automaticCleanup && createJob.isPending && !createJob.variables.cleanup_scan?.auto_clean?.length;
   const cleanupSettings = cleanup && cleanupOptions(cleanup);
   const archiveSettings = archive && toMusicArchiveOptions(archive, catalogs.data, sourceDirectory);
   const extrasUnavailable = archive !== undefined && archiveExtrasUnavailable(archive, sourceDirectory);
@@ -143,7 +145,7 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
   const archiveValid = !archive || isMusicArchiveFormValid(archive, catalogs.data, directory);
   const taggingValid = !tagging || (catalogs.isSuccess && isTaggingValid(tagging, catalogs.data));
   const blocked = !form || loadingRule || selectedCount === 0 || extrasUnavailable || noRule
-    || !archiveReady || !taggingValid || invalidCleanup;
+    || !archiveReady || !taggingValid;
   const explicitStart = archiving || automaticCleanup;
   const canRemember = target.kind !== 'retry_items';
 
@@ -170,18 +172,19 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
   const readFailure = preferences.error instanceof ApiError
     ? errorLabel(t, preferences.error) : t('newJob.configurationLoadFailed');
 
-  function submit() {
+  function submit(scanOnly = false) {
     setAttempted(true);
     if (blocked || !archiveValid || createJob.isPending) return;
+    if (scanOnly ? !canScanOnly : invalidCleanup) return;
     createJob.mutate({
       kind: action,
       directory,
       selection: scope.selection,
-      ...(canRemember ? { remember_configuration: preferences.remember } : {}),
+      ...(canRemember ? { remember_configuration: !scanOnly && preferences.remember } : {}),
       tagging,
       duplicates: form?.kind === 'find_duplicates' ? { include_weak: form.includeWeak } : undefined,
       archive_music: archiveSettings && (folder ? archiveSettings : { ...archiveSettings, mode: 'scan', include_target_extras: false }),
-      cleanup_scan: cleanupSettings,
+      cleanup_scan: scanOnly && cleanup ? { categories: cleanup.categories } : cleanupSettings,
     });
   }
 
@@ -268,11 +271,18 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
             onChange={(event) => preferences.setRemember(event.currentTarget.checked)} />
         )}
         <Button type="button" variant="default" onClick={onCancel}>{t('controls.cancel')}</Button>
+        {automaticCleanup && (
+          <Button type="button" variant="light" onClick={() => submit(true)}
+            loading={scanningOnly} disabled={blocked || !canScanOnly || createJob.isPending}>
+            {t('newJob.scanOnly')}
+          </Button>
+        )}
         <Button
           type={explicitStart ? 'button' : 'submit'}
-          onClick={explicitStart ? submit : undefined}
-          loading={createJob.isPending}
-          disabled={blocked}
+          onClick={explicitStart ? () => submit() : undefined}
+          loading={createJob.isPending && !scanningOnly}
+          disabled={blocked || invalidCleanup || createJob.isPending}
+          color={automaticCleanup ? 'red' : undefined}
           classNames={{ root: classes.scopedAction, label: classes.actionLabel }}
           aria-labelledby={submitLabel}
           aria-describedby={submitScope}
@@ -280,6 +290,7 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
           <span id={submitLabel}>{t(archiving ? 'musicArchive.submit' : automaticCleanup ? 'cleanup.scanAndClean' : `newJob.submit.${action}`)}</span>
           <span id={submitScope} className={classes.actionScope}>
             {selectedCount === undefined ? folderLabel(directory) : t('selection.summary', { count: selectedCount })}
+            {automaticCleanup && ` · ${t('newJob.cleanCategories', { count: cleanup.autoClean.length })}`}
           </span>
         </Button>
       </div>

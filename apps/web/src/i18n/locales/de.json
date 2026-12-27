@@ -602,6 +602,8 @@
     "compareSelected": "Nur die ausgewählten Dateien werden miteinander verglichen. Vor dem Löschen können Sie die Treffer prüfen.",
     "tagSelected": "Tags für die ausgewählten Dateien online suchen und passende Tags schreiben.",
     "loadedFrom": "Einstellungen aus {{folder}} geladen",
+    "scanOnly": "Nur scannen",
+    "cleanCategories": "Kategorien: {{count, number}}",
     "rememberConfiguration": "Diese Konfiguration merken",
     "loadingConfiguration": "Aufgabenkonfiguration wird geladen…",
     "configurationLoadFailed": "Die gespeicherte Konfiguration konnte nicht geladen werden.",

@@ -602,6 +602,8 @@
     "compareSelected": "選択したファイル同士を比較します。結果を確認してから削除するか決められます。",
     "tagSelected": "選択したファイルのタグをオンラインで検索し、一致したタグを書き込みます。",
     "loadedFrom": "{{folder}} の設定を読み込みました",
+    "scanOnly": "スキャンのみ",
+    "cleanCategories": "{{count, number}} 種類",
     "rememberConfiguration": "今回の設定を記憶する",
     "loadingConfiguration": "タスクの設定を読み込み中…",
     "configurationLoadFailed": "保存した設定を読み込めませんでした。",

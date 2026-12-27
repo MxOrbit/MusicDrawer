@@ -602,6 +602,8 @@
     "compareSelected": "Hanya berkas terpilih yang dibandingkan satu sama lain. Periksa hasil sebelum menghapus berkas.",
     "tagSelected": "Cari tag daring untuk berkas terpilih dan tulis tag yang cocok.",
     "loadedFrom": "Pengaturan dimuat dari {{folder}}",
+    "scanOnly": "Pindai saja",
+    "cleanCategories": "Kategori: {{count, number}}",
     "rememberConfiguration": "Ingat konfigurasi ini",
     "loadingConfiguration": "Memuat konfigurasi tugas…",
     "configurationLoadFailed": "Konfigurasi tersimpan tidak dapat dimuat.",

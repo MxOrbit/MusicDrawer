@@ -603,6 +603,8 @@
     "compareSelected": "Vengono confrontati solo i file selezionati. Puoi esaminare i risultati prima di eliminare i file.",
     "tagSelected": "Cerca online i tag dei file selezionati e scrive quelli corrispondenti.",
     "loadedFrom": "Impostazioni caricate da {{folder}}",
+    "scanOnly": "Solo scansione",
+    "cleanCategories": "Categorie: {{count, number}}",
     "rememberConfiguration": "Ricorda questa configurazione",
     "loadingConfiguration": "Caricamento della configurazione dell’attività…",
     "configurationLoadFailed": "Impossibile caricare la configurazione salvata.",
