@@ -948,6 +948,7 @@
     "clearSearch": "파일 검색 지우기"
   },
   "selection": {
+    "backToMatches": "결과로 돌아가기 · {{search}}({{value}}개)",
     "summary_one": "파일 {{count, number}}개 선택됨",
     "summary_other": "파일 {{count, number}}개 선택됨",
     "clear": "선택 해제",

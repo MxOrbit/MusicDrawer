@@ -956,6 +956,7 @@
     "clearSearch": "Cancella la ricerca dei file"
   },
   "selection": {
+    "backToMatches": "Torna ai risultati · {{search}} ({{value}})",
     "summary_one": "{{count, number}} file selezionato",
     "summary_other": "{{count, number}} file selezionati",
     "summary_many": "{{count, number}} file selezionati",

@@ -794,6 +794,7 @@ export const en = {
     clearSearch: 'Clear file search',
   },
   selection: {
+    backToMatches: 'Back to results · {{search}} ({{value}})',
     summary_one: '{{count, number}} file selected',
     summary_other: '{{count, number}} files selected',
     clear: 'Clear selection',

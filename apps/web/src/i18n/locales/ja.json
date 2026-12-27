@@ -948,6 +948,7 @@
     "clearSearch": "ファイル検索をクリア"
   },
   "selection": {
+    "backToMatches": "検索結果に戻る · {{search}}（{{value}} 件）",
     "summary_one": "{{count, number}} 件を選択中",
     "summary_other": "{{count, number}} 件を選択中",
     "clear": "選択を解除",

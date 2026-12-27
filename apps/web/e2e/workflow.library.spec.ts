@@ -9,6 +9,7 @@ import {
   openLibrary,
   rowCheckbox,
   runSelectionAction,
+  selectionBar,
   submitAction,
 } from './support/console.ts';
 import { wavFile } from './support/fixture.ts';
@@ -193,7 +194,7 @@ test('finds two-disc albums by tags, preserves the library search, and keeps sel
   await expect(fileBrowser(page).getByRole('listitem')).toHaveCount(1);
   await expect(fileBrowser(page).getByRole('listitem')).toContainText(secondTitle);
   await rowCheckbox(page, 'two.wav').check();
-  await expect(fileBrowser(page).getByText(text('selection.summary', { count: 1 }), { exact: true })).toBeVisible();
+  await expect(selectionBar(page).getByText(text('actions.scope', { count: 1 }), { exact: true })).toBeVisible();
 
   await runSelectionAction(page, text('selection.findDuplicates'));
   const selectedForm = inspector(page);

@@ -389,8 +389,11 @@ describe('job results', () => {
     expect((await screen.findAllByText('This run')).length).toBeGreaterThan(0);
 
     await user.click(within(row).getByRole('checkbox', { name: 'Select a.flac' }));
-    expect(await screen.findByText('None of the selected files are listed.')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'View b.flac' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'View a.flac' })).not.toBeInTheDocument();
+    expect(screen.getByRole('searchbox', { name: 'Search job files' })).toHaveValue('b.flac');
+    await user.click(screen.getByRole('checkbox', { name: 'Select b.flac' }));
+    expect(screen.getByRole('checkbox', { name: /Selected only/ })).not.toBeChecked();
   });
 
   it('labels unknown reasons generically and copies the recorded path when the file has no current location', async () => {
@@ -650,7 +653,7 @@ describe('selection', () => {
     const all = await screen.findByRole('checkbox', { name: 'Select all matching files' });
     await waitFor(() => expect(all).toBePartiallyChecked());
     await user.click(all);
-    expect(await screen.findByText('650 files selected')).toBeInTheDocument();
+    expect(await screen.findByText('650 selected files')).toBeInTheDocument();
     expect(fullSelectionRequests(selectionRequests)).toHaveLength(1);
 
     await pillAction(user, 'Copy paths');
@@ -683,7 +686,7 @@ describe('selection', () => {
     const all = screen.getByRole('checkbox', { name: 'Select all matching files' });
     await waitFor(() => expect(all).toBeEnabled());
     await user.click(all);
-    expect(await screen.findByText('235 files selected')).toBeInTheDocument();
+    expect(await screen.findByText('235 selected files')).toBeInTheDocument();
     expect(selectionRequests.filter(({ selectedIds }) => selectedIds === undefined)).toMatchObject([
       { jobId: 'job-1', query: { outcomes: ['failed'] } },
     ]);
@@ -746,7 +749,7 @@ describe('selection', () => {
     const all = await screen.findByRole('checkbox', { name: 'Select all matching files' });
     await waitFor(() => expect(all).toBeEnabled());
     await user.click(all);
-    expect(await screen.findByText('150 files selected')).toBeInTheDocument();
+    expect(await screen.findByText('150 selected files')).toBeInTheDocument();
     await waitFor(() => expect(selectionRequests.some(({ selectedIds }) => selectedIds?.length === 150)).toBe(true));
     await waitFor(() => expect(all).toBeChecked());
     expect(fullSelectionRequests(selectionRequests)).toMatchObject([{ jobId: 'job-1' }]);
@@ -826,12 +829,19 @@ describe('selection', () => {
     await user.type(screen.getByRole('searchbox', { name: 'Search filenames or paths' }), 'gamma');
 
     expect(await screen.findByRole('button', { name: '2 hidden by filters' })).toBeInTheDocument();
-    expect(screen.getByText('2 files selected')).toBeInTheDocument();
+    expect(screen.getByText('2 selected files')).toBeInTheDocument();
     expect(selectionRequests.at(-1)?.selectedIds).toEqual(['file-1', 'file-2']);
 
     await user.click(screen.getByRole('button', { name: '2 hidden by filters' }));
     expect(await screen.findByRole('button', { name: 'View alpha.flac' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'View gamma.flac' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '2 hidden by filters' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('searchbox', { name: 'Search filenames or paths' })).not.toBeInTheDocument();
+    expect(within(screen.getByRole('region', { name: 'Actions for selected files' })).getByText('2 selected files')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Back to results · gamma (1)' }));
+    expect(await screen.findByRole('button', { name: 'View gamma.flac' })).toBeInTheDocument();
+    expect(screen.getByRole('searchbox', { name: 'Search filenames or paths' })).toHaveValue('gamma');
+    await user.click(await screen.findByRole('button', { name: '2 hidden by filters' }));
     const clear = screen.getByRole('checkbox', { name: 'Clear selection' });
     expect(clear).toBeChecked();
     await user.click(clear);
@@ -847,7 +857,7 @@ describe('selection', () => {
 
     expect(await screen.findByText('1 no longer available')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Remove them' }));
-    expect(await screen.findByText('1 file selected')).toBeInTheDocument();
+    expect(await screen.findByText('1 selected file')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('1 no longer available')).not.toBeInTheDocument());
   });
 
@@ -867,7 +877,7 @@ describe('selection', () => {
     expect(await screen.findByRole('heading', { level: 2, name: 'Music archive' })).toBeInTheDocument();
 
     await user.click(within(document.getElementById('main')!).getByRole('link', { name: 'Back to the library' }));
-    expect(await screen.findByText('1 file selected')).toBeInTheDocument();
+    expect(await screen.findByText('1 selected file')).toBeInTheDocument();
     expect(screen.getByRole('searchbox', { name: 'Search filenames or paths' })).toHaveValue('track');
     expect(screen.getByRole('checkbox', { name: 'Select track-0002.flac' })).toBeChecked();
   });
@@ -881,10 +891,10 @@ describe('selection', () => {
     });
 
     await user.click(await screen.findByRole('checkbox', { name: 'Select track-0001.flac' }));
-    expect(await screen.findByText('1 file selected')).toBeInTheDocument();
+    expect(await screen.findByText('1 selected file')).toBeInTheDocument();
     await user.click(within(document.getElementById('main')!).getByRole('link', { name: 'Back to the library' }));
     expect(await screen.findByRole('button', { name: 'View track-0002.flac' })).toBeInTheDocument();
-    expect(screen.queryByText('1 file selected')).not.toBeInTheDocument();
+    expect(screen.queryByText('1 selected file')).not.toBeInTheDocument();
   });
 
   it('does not let a file that was deleted or replaced be selected', async () => {
@@ -1095,7 +1105,7 @@ describe('jobs started from the inspector', () => {
         },
       ]),
     );
-    expect(await screen.findByText('2 files selected')).toBeInTheDocument();
+    expect(await screen.findByText('2 selected files')).toBeInTheDocument();
     const bar = await screen.findByRole('region', { name: 'Actions for selected files' });
     expect(await within(bar).findByText(/Tag files job started/)).toBeInTheDocument();
     await user.click(within(bar).getByRole('button', { name: 'View' }));
@@ -1878,7 +1888,7 @@ describe('tag editing of several files', () => {
     await waitFor(() => expect(refinementJobs).toHaveLength(1));
     expect(refinementPreviews).toEqual([{ kind: 'bulk_patch', file_ids: ['file-1', 'file-2'], patch: { set: { album: 'Blue Train' }, clear: [] } }]);
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Inspector' })).not.toBeInTheDocument());
-    expect(await screen.findByText('2 files selected')).toBeInTheDocument();
+    expect(await screen.findByText('2 selected files')).toBeInTheDocument();
   });
 
   it('reviews the release scope and keeps a new tagging panel open when the release edit is accepted', async ({ onTestFinished }) => {
@@ -1943,7 +1953,7 @@ describe('tag editing of several files', () => {
 
     expect(await screen.findByText('Manual tag edit job started', { selector: '[aria-live="polite"]' })).toBeInTheDocument();
     expect(within(inspector()).getByRole('checkbox', { name: 'Overwrite existing tags' })).toBeChecked();
-    expect(screen.getByText('3 files selected')).toBeInTheDocument();
+    expect(screen.getByText('3 selected files')).toBeInTheDocument();
     expect(window.location.pathname).toBe('/');
   });
 });

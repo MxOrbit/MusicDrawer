@@ -948,6 +948,7 @@
     "clearSearch": "清除檔案搜尋"
   },
   "selection": {
+    "backToMatches": "返回搜尋結果 · {{search}}（{{value}}）",
     "summary_one": "已選取 {{count, number}} 個檔案",
     "summary_other": "已選取 {{count, number}} 個檔案",
     "clear": "清除選取",

@@ -62,6 +62,7 @@ export function fitActions(
 }
 
 interface SelectionBarProps {
+  count: number;
   hidden: number;
   unavailable: number;
   progress?: string;
@@ -74,7 +75,7 @@ interface SelectionBarProps {
 }
 
 /** The actions for the selected files, as a pill over the list. Actions that do not fit move into "More". */
-export function SelectionBar({ hidden, unavailable, progress, actions, started, onViewStarted, onShowHidden, onRemoveUnavailable }: SelectionBarProps) {
+export function SelectionBar({ count, hidden, unavailable, progress, actions, started, onViewStarted, onShowHidden, onRemoveUnavailable }: SelectionBarProps) {
   const { t } = useTranslation();
   const reduced = useReducedUiMotion();
   const rowRef = useRef<HTMLDivElement>(null);
@@ -112,6 +113,7 @@ export function SelectionBar({ hidden, unavailable, progress, actions, started, 
       <motion.section className={classes.pill} role="region" aria-label={t('selection.barLabel')}
         initial={reduced ? false : { opacity: 0.55, y: 4 }} animate={{ opacity: 1, y: 0 }}>
         <div className={classes.notes}>
+          <Text size="sm" fw={600} role="status">{t('actions.scope', { count })}</Text>
           {hidden > 0 ? (
             <Anchor component="button" type="button" size="sm" onClick={onShowHidden}>
               {t('selection.hidden', { count: hidden })}

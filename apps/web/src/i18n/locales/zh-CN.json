@@ -948,6 +948,7 @@
     "clearSearch": "清除文件搜索"
   },
   "selection": {
+    "backToMatches": "返回搜索结果 · {{search}}（{{value}}）",
     "summary_one": "已选中 {{count, number}} 个文件",
     "summary_other": "已选中 {{count, number}} 个文件",
     "clear": "清除选择",

@@ -22,8 +22,15 @@
   font-size: var(--mantine-font-size-sm);
 }
 
-.count {
-  font-variant-numeric: tabular-nums;
+.back {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.backLabel {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .empty {

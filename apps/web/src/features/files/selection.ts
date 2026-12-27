@@ -8,7 +8,10 @@ export function useSelection(view: string) {
   const ids = state.selected;
   const selected = useMemo(() => new Set(ids), [ids]);
 
-  const replace = useCallback((next: Iterable<string>) => store.update(view, { selected: [...new Set(next)] }), [store, view]);
+  const replace = useCallback((next: Iterable<string>) => {
+    const selected = [...new Set(next)];
+    store.update(view, selected.length ? { selected } : { selected, selectedOnly: false });
+  }, [store, view]);
   const current = useCallback(() => new Set(store.read(view).selected), [store, view]);
 
   const toggle = useCallback(
@@ -31,7 +34,7 @@ export function useSelection(view: string) {
     [current, replace],
   );
 
-  const clear = useCallback(() => store.update(view, { selected: [], selectedOnly: false }), [store, view]);
+  const clear = useCallback(() => replace([]), [replace]);
 
   return { ids, selected, toggle, add, remove, replace, clear };
 }

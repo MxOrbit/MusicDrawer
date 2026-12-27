@@ -948,6 +948,7 @@
     "clearSearch": "फ़ाइल खोज साफ़ करें"
   },
   "selection": {
+    "backToMatches": "नतीजों पर लौटें · {{search}} ({{value}})",
     "summary_one": "{{count, number}} फ़ाइल चुनी गई",
     "summary_other": "{{count, number}} फ़ाइलें चुनी गईं",
     "clear": "चयन हटाएँ",

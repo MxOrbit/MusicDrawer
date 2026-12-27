@@ -948,6 +948,7 @@
     "clearSearch": "Dateisuche zurücksetzen"
   },
   "selection": {
+    "backToMatches": "Zurück zu den Ergebnissen · {{search}} ({{value}})",
     "summary_one": "{{count, number}} Datei ausgewählt",
     "summary_other": "{{count, number}} Dateien ausgewählt",
     "clear": "Auswahl aufheben",

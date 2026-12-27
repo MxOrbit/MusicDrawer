@@ -18,7 +18,6 @@ import { useApi } from '../../api/ApiProvider';
 import type { ListQuery } from '../../api/query';
 import { ApiError } from '../../api/errors';
 import { isJobActive, type FileJobKind, type Job, type JobKind } from '../../api/types';
-import { AnimatedNumber } from '../../app/AnimatedNumber';
 import { MotionFade } from '../../app/MotionFade';
 import { useViewState, useViewStore } from '../console/viewStore';
 import type { InspectorRequest, ActionTarget } from '../shell/inspectorRequest';
@@ -78,13 +77,16 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   );
   const listing = useListRows(source, query);
   const review = useSelectionReview(source, query, selection.ids);
-  const selectedOnly = state.selectedOnly;
   const hasSelection = selection.ids.length > 0;
-  const selectedRows = useSelectedRows(source, selection.ids, selectedOnly && hasSelection);
+  const selectedOnly = state.selectedOnly && hasSelection;
+  const selectedRows = useSelectedRows(source, selection.ids, selectedOnly);
   const activeQuery = selectedOnly ? selectedRows : listing;
   const { rows, isError: failed, isPlaceholderData: stale } = activeQuery;
   const [selecting, setSelecting] = useState<'matching' | 'retry' | null>(null);
   const [searchPending, setSearchPending] = useState(false);
+  useLayoutEffect(() => {
+    if (selectedOnly) setSearchPending(false);
+  }, [selectedOnly]);
   const [confirmed, setConfirmed] = useState<{ selected: readonly string[]; scope: string; matches: readonly string[] } | null>(null);
   // One line of feedback for the latest action. A new action replaces what the previous one said.
   const [notice, setMessage] = useState<string | { scope: string; text: string }>('');
@@ -122,7 +124,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   }, [confirmed, selection.ids, scopeKey, review.current]);
 
   const matching = review.isPlaceholderData ? null : review.data?.matching ?? null;
-  const hidden = review.data?.hidden ?? 0;
+  const hidden = selectedOnly || !review.current ? 0 : review.data?.hidden ?? 0;
   const unavailableIds = review.data?.unavailable_ids ?? [];
   const unavailable = review.data?.unavailable ?? 0;
   const selectedMatching = review.data ? Math.max(0, review.data.total - review.data.hidden - review.data.unavailable) : 0;
@@ -237,7 +239,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   }
 
   async function toggleMatching() {
-    if (selectedOnly && hasSelection) {
+    if (selectedOnly) {
       clearSelection();
       return;
     }
@@ -427,10 +429,9 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
     }] : []),
   ];
 
-  const initialLoad = activeQuery.isPending && (!selectedOnly || hasSelection);
+  const initialLoad = activeQuery.isPending;
   const emptyList = rows.length === 0 && !initialLoad && !failed && !stale;
-  const selectedView = selectedOnly && hasSelection;
-  const matchingCheckbox: MatchingCheckbox = selectedView
+  const matchingCheckbox: MatchingCheckbox = selectedOnly
     ? { checked: true, indeterminate: false, disabled: false, label: t('selection.clear') }
     : {
         checked: allMatching,
@@ -444,6 +445,10 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
       };
   const active = job !== undefined && isJobActive(job);
 
+  const backLabel = t('selection.backToMatches', {
+    search: state.search || t('fileList.label'),
+    value: matching ?? '…',
+  });
   const statusLine = (
     <div className={classes.loadLine}>
       {selecting ? (
@@ -456,18 +461,13 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
         </>
       ) : (
         <Text size="sm" c="dimmed" role="status">
-          {initialLoad ? t('files.loadingMore') : matching === null ? '' : t(variant === 'job' ? 'fileList.selectableMatching' : 'fileList.matching', { count: matching })}
+          {initialLoad ? t('files.loadingMore') : selectedOnly ? null : matching === null ? '' : t(variant === 'job' ? 'fileList.selectableMatching' : 'fileList.matching', { count: matching })}
         </Text>
       )}
       {files > 0 ? (
-        <Group gap={4}>
-          <Text size="sm" fw={600} c="var(--mantine-color-text)" role="status" className={classes.count}>
-            <AnimatedNumber value={files} format={(value) => t('selection.summary', { count: Math.round(value) })} />
-          </Text>
-          <Button size="compact-sm" variant="subtle" color="gray" leftSection={<IconX size={14} aria-hidden />} onClick={clearSelection}>
-            {t('selection.clear')}
-          </Button>
-        </Group>
+        <Button size="compact-sm" variant="subtle" color="gray" leftSection={<IconX size={14} aria-hidden />} onClick={clearSelection}>
+          {t('selection.clear')}
+        </Button>
       ) : null}
       {!selecting && message ? <MotionFade><Text size="sm" c="dimmed" role="status" aria-live="polite">{message}</Text></MotionFade> : null}
       {active ? <Text size="sm" c="dimmed">{t('fileList.updatingLive')}</Text> : null}
@@ -477,36 +477,47 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   return (
     <section className={classes.panel} aria-label={t('fileList.label')}>
       <div className={classes.toolbar}>
-        <FilterBar
-          key={filterReset}
-          search={state.search}
-          onSearch={(search) => update({ search })}
-          conditions={state.conditions}
-          onConditions={(conditions) => update({ conditions })}
-          conditionSource={variant === 'job' ? t('fileList.current') : undefined}
-          trailing={outcomeControl}
-          searchLabel={searchLabel}
-          onClear={() => update({ search: '', conditions: [], selectedOnly: false })}
-          onSearchPending={setSearchPending}
-          saveSearchOnLeave={source.kind === 'library'}
-          extraChips={files > 0 ? (
-            <Chip checked={selectedOnly} onChange={(checked) => update({ selectedOnly: checked })} size="xs" variant="light">
+        {selectedOnly ? (
+          <Group gap="xs">
+            <Chip checked onChange={() => update({ selectedOnly: false })} size="xs" variant="light">
               {t('filters.selectedOnly')}
             </Chip>
-          ) : null}
-        />
+            <Button className={classes.back} variant="subtle" size="compact-sm" onClick={() => update({ selectedOnly: false })}>
+              <span className={classes.backLabel}>{backLabel}</span>
+            </Button>
+          </Group>
+        ) : (
+          <FilterBar
+            key={filterReset}
+            search={state.search}
+            onSearch={(search) => update({ search })}
+            conditions={state.conditions}
+            onConditions={(conditions) => update({ conditions })}
+            conditionSource={variant === 'job' ? t('fileList.current') : undefined}
+            trailing={outcomeControl}
+            searchLabel={searchLabel}
+            onClear={() => update({ search: '', conditions: [], selectedOnly: false })}
+            onSearchPending={setSearchPending}
+            saveSearchOnLeave={source.kind === 'library'}
+            extraChips={files > 0 ? (
+              <Chip checked={false} onChange={() => update({ selectedOnly: true })} size="xs" variant="light">
+                {t('filters.selectedOnly')}
+              </Chip>
+            ) : null}
+          />
+        )}
       </div>
       <div className={classes.body}>
-        {summary || source.kind === 'job' ? (
+        {source.kind === 'job' || (!selectedOnly && summary) ? (
           <Group gap="xs">
-            {summary}
+            {selectedOnly ? null : summary}
             {source.kind === 'job' ? (
               <DiagnosticExport
                 key={source.jobId}
                 jobId={source.jobId}
                 query={query}
                 selectedIds={selectedOnly ? selection.ids : undefined}
-                disabled={searchPending || outcomePending || (selectedOnly && !hasSelection)}
+                disabled={searchPending || outcomePending}
               />
             ) : null}
           </Group>
@@ -526,7 +537,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
             <MotionFade className={classes.empty}>
               <Text fw={500}>{selectedOnly ? t('fileList.noSelected') : t('fileList.noMatches')}</Text>
               <div className={classes.emptyActions}>
-                <Button variant="default" onClick={() => update({ search: '', conditions: [], selectedOnly: false })}>{t('filters.clear')}</Button>
+                <Button variant="default" onClick={() => update(selectedOnly ? { selectedOnly: false } : { search: '', conditions: [] })}>{selectedOnly ? backLabel : t('filters.clear')}</Button>
               </div>
             </MotionFade>
           ) : (
@@ -561,6 +572,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
 
       {files > 0 ? (
         <SelectionBar
+          count={files}
           hidden={hidden}
           unavailable={unavailable}
           actions={actions}

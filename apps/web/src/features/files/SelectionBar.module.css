@@ -24,16 +24,13 @@
   pointer-events: auto;
 }
 
-.notes:empty {
-  display: none;
-}
-
 .notes {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--mantine-spacing-xs) var(--mantine-spacing-md);
   min-width: 0;
+  overflow-wrap: anywhere;
   font-size: var(--mantine-font-size-sm);
 }
 

@@ -62,7 +62,7 @@ test.describe('desktop selection dock', () => {
     await expect(rows).toHaveCount(1);
     await expect(rowCheckbox(page, first.file)).toBeChecked();
     const bar = selectionBar(page);
-    await expect(fileBrowser(page).getByText(text('selection.summary', { count: 2 }), { exact: true })).toBeVisible();
+    await expect(bar.getByText(text('actions.scope', { count: 2 }), { exact: true })).toBeVisible();
     await expect(bar.getByRole('button', { name: text('selection.hidden', { count: 1 }), exact: true })).toBeVisible();
     await expectDockedAtBottom(page);
     const clear = fileBrowser(page).getByRole('button', { name: text('selection.clear') });
@@ -75,6 +75,7 @@ test.describe('desktop selection dock', () => {
     await openJob(page, singlesScanId);
     await showAllResults(page);
     await rowCheckbox(page, SINGLES[0].file).check();
+    await expect(selectionBar(page).getByText(text('actions.scope', { count: 1 }), { exact: true })).toBeInViewport({ ratio: 1 });
     await expectDockedAtBottom(page);
   });
 
@@ -104,7 +105,7 @@ test.describe('desktop selection dock', () => {
     }).toPass({ timeout: 15_000 });
     await last.check();
     await expect(last).toBeChecked();
-    await expect(fileBrowser(page).getByText(text('selection.summary', { count: 2 }), { exact: true })).toBeVisible();
+    await expect(selectionBar(page).getByText(text('actions.scope', { count: 2 }), { exact: true })).toBeVisible();
     await expectDockedAtBottom(page);
   });
 });
@@ -141,6 +142,7 @@ test.describe('touch selection actions', () => {
 
   test('keeps whole labels and reaches every action', async ({ page }) => {
     await selectOneFile(page);
+    await expect(selectionBar(page).getByText(text('actions.scope', { count: 1 }), { exact: true })).toBeInViewport({ ratio: 1 });
     await expectWholeLabels(page);
     await expect(fileBrowser(page).getByRole('button', { name: text('selection.clear') })).toBeInViewport({ ratio: 1 });
     for (const key of ACTIONS) {

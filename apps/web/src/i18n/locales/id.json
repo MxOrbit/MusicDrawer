@@ -948,6 +948,7 @@
     "clearSearch": "Hapus pencarian berkas"
   },
   "selection": {
+    "backToMatches": "Kembali ke hasil · {{search}} ({{value}})",
     "summary_one": "{{count, number}} file dipilih",
     "summary_other": "{{count, number}} file dipilih",
     "clear": "Batalkan pilihan",

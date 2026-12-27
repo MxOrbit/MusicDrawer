@@ -964,6 +964,7 @@
     "clearSearch": "Очистить поиск файлов"
   },
   "selection": {
+    "backToMatches": "К результатам · {{search}} ({{value}})",
     "summary_one": "Выбран {{count, number}} файл",
     "summary_other": "Выбрано {{count, number}} файла",
     "summary_few": "Выбрано {{count, number}} файла",

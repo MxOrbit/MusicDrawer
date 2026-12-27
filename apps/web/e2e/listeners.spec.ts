@@ -4,7 +4,7 @@ import { basename } from 'node:path';
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import type { Job, ListenerBatch, ListenerView, Source, WorkflowSummary } from '../src/api/types';
 import {
-  fileBrowser, inspector, queueSection, rowCheckbox, runSelectionAction,
+  fileBrowser, inspector, queueSection, rowCheckbox, runSelectionAction, selectionBar,
   startFolderJob, submitAction,
 } from './support/console.ts';
 import { wavFile } from './support/fixture.ts';
@@ -99,7 +99,7 @@ async function submitLastResult(page: Page, request: APIRequestContext, step: Jo
   const checkbox = rowCheckbox(page, name);
   await checkbox.focus();
   await page.keyboard.press('Space');
-  await expect(fileBrowser(page).getByText(text('selection.summary', { count: 1 }))).toBeVisible();
+  await expect(selectionBar(page).getByText(text('actions.scope', { count: 1 }))).toBeVisible();
   await runSelectionAction(page, text('selection.tagFromSources'));
   const panel = inspector(page);
   await expect(panel.locator('form').getByText(text('actions.scope', { count: 1 }), { exact: true })).toBeVisible();
