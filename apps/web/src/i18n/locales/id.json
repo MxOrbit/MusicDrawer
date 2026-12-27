@@ -599,6 +599,8 @@
     "disc": "nomor cakram"
   },
   "newJob": {
+    "compareSelected": "Hanya berkas terpilih yang dibandingkan satu sama lain. Periksa hasil sebelum menghapus berkas.",
+    "tagSelected": "Cari tag daring untuk berkas terpilih dan tulis tag yang cocok.",
     "rememberConfiguration": "Ingat konfigurasi ini",
     "loadingConfiguration": "Memuat konfigurasi tugas…",
     "configurationLoadFailed": "Konfigurasi tersimpan tidak dapat dimuat.",
@@ -1693,7 +1695,7 @@
   },
   "library": {
     "back": "Pustaka",
-    "run": "Jalankan",
+    "run": "Jalankan di folder ini",
     "scanRunning": "Pemindaian pustaka berjalan · daftar diperbarui saat file diperiksa",
     "viewScan": "Lihat pemindaian",
     "neverScanned": "Belum ada file tercatat untuk {{folder}}.",

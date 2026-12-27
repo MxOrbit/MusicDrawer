@@ -600,6 +600,8 @@
     "disc": "disco"
   },
   "newJob": {
+    "compareSelected": "Solo se comparan los archivos seleccionados. Puedes revisar los resultados antes de borrar nada.",
+    "tagSelected": "Busca etiquetas en línea para los archivos seleccionados y escribe las que coincidan.",
     "rememberConfiguration": "Recordar esta configuración",
     "loadingConfiguration": "Cargando la configuración de la tarea…",
     "configurationLoadFailed": "No se pudo cargar la configuración guardada.",
@@ -1731,7 +1733,7 @@
   },
   "library": {
     "back": "Biblioteca",
-    "run": "Ejecutar",
+    "run": "Ejecutar en esta carpeta",
     "scanRunning": "Escaneo de la biblioteca en curso · la lista se actualiza al revisar los archivos",
     "viewScan": "Ver escaneo",
     "neverScanned": "Todavía no hay archivos registrados para {{folder}}.",

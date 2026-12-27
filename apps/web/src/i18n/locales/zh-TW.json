@@ -599,6 +599,8 @@
     "disc": "碟片編號"
   },
   "newJob": {
+    "compareSelected": "只在所選檔案之間比對。可逐組檢查後再決定是否刪除。",
+    "tagSelected": "只為所選檔案在線上查詢並寫入相符的標籤。",
     "rememberConfiguration": "記住本次設定",
     "loadingConfiguration": "正在讀取任務設定…",
     "configurationLoadFailed": "無法讀取已記住的設定。",
@@ -1693,7 +1695,7 @@
   },
   "library": {
     "back": "音樂庫",
-    "run": "執行",
+    "run": "對目前資料夾執行",
     "scanRunning": "正在掃描音樂庫 · 清單會隨檔案檢查即時更新",
     "viewScan": "檢視掃描",
     "neverScanned": "尚未記錄 {{folder}} 中的檔案。",

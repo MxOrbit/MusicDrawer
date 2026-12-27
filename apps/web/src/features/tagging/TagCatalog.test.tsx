@@ -27,7 +27,7 @@ function renderApp(
 }
 
 async function openTagging(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(await screen.findByRole('button', { name: 'Run' }));
+  await user.click(await screen.findByRole('button', { name: 'Run on folder' }));
   await user.click(await screen.findByRole('menuitem', { name: 'Tag files', hidden: true }));
   const sources = screen.getByRole('combobox', { name: 'Metadata sources' });
   await waitFor(() => expect(sources).toBeEnabled());
@@ -226,7 +226,7 @@ it('preserves the write setting across a slow read and remembers the edited rule
     await gate;
     return saved;
   });
-  await user.click(await screen.findByRole('button', { name: 'Run' }));
+  await user.click(await screen.findByRole('button', { name: 'Run on folder' }));
   await user.click(await screen.findByRole('menuitem', { name: 'Tag files', hidden: true }));
   await waitFor(() => expect(configurationRequests).toHaveLength(1));
   await user.click(remember());

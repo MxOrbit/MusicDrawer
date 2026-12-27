@@ -40,7 +40,7 @@ function threeCopies(overrides = {}, thirdMatch: DuplicateEvidence = 'identical_
 }
 
 async function runFromMenu(user: ReturnType<typeof userEvent.setup>, name: string) {
-  await user.click(await screen.findByRole('button', { name: 'Run' }));
+  await user.click(await screen.findByRole('button', { name: 'Run on folder' }));
   await user.click(await screen.findByRole('menuitem', { name, hidden: true }));
 }
 

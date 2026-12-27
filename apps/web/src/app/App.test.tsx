@@ -39,7 +39,7 @@ function stubClipboard() {
  * still report it as hidden, so the item is found by role without the visibility check.
  */
 async function runMenu(user: User, kind: string) {
-  await user.click(await screen.findByRole('button', { name: 'Run' }));
+  await user.click(await screen.findByRole('button', { name: 'Run on folder' }));
   await user.click(await screen.findByRole('menuitem', { name: kind, hidden: true }));
 }
 
@@ -78,7 +78,7 @@ describe('library', () => {
   it('offers one archive action and records the chosen CUE and attachment policies', async () => {
     const user = userEvent.setup();
     const { created } = renderApp('/?dir=Inbox', { directories: { '': ['Inbox'] } });
-    await user.click(await screen.findByRole('button', { name: 'Run' }));
+    await user.click(await screen.findByRole('button', { name: 'Run on folder' }));
     const archiveMenuItem = await screen.findByRole('menuitem', { name: 'Archive music', hidden: true });
     const menu = archiveMenuItem.closest<HTMLElement>('[role="menu"]')!;
     const commands = within(menu).getAllByRole('menuitem', { hidden: true }).map(item => item.textContent?.trim());

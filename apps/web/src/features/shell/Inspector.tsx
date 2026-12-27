@@ -42,8 +42,7 @@ function useHeading(request: InspectorRequest): Heading {
       if (request.kind === 'archive_music') return { title: t('musicArchive.title') };
       return {
         title: t(`actionTitle.${request.kind}`),
-        subtitle: target.kind === 'files' ? t('actions.scope', { count: target.scope.ids.length })
-          : target.kind === 'missing_tags' ? t('inspector.targetMissing', { count: target.count }) : undefined,
+        subtitle: target.kind === 'missing_tags' ? t('inspector.targetMissing', { count: target.count }) : undefined,
       };
     }
   }

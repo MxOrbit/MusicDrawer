@@ -444,6 +444,8 @@ export const en = {
     disc: 'disc',
   },
   newJob: {
+    compareSelected: 'Only the selected files are compared. You can review matches before deleting anything.',
+    tagSelected: 'Look up tags online for the selected files and write matching tags.',
     kindDescription: {
       find_duplicates:
         'Finds copies of the same recording in the folder and its subfolders. You review each group and choose what to delete afterwards. Nothing is deleted by the scan.',
@@ -1540,7 +1542,7 @@ export const en = {
   },
   library: {
     back: 'Library',
-    run: 'Run',
+    run: 'Run on folder',
     scanRunning: 'Library scan running · the list updates as files are checked',
     viewScan: 'View scan',
     neverScanned: 'No files are recorded for {{folder}} yet.',

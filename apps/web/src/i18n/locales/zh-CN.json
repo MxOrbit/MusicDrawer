@@ -599,6 +599,8 @@
     "disc": "碟号"
   },
   "newJob": {
+    "compareSelected": "只在所选文件之间查重。查重后可逐组查看，再决定是否删除。",
+    "tagSelected": "仅为所选文件在线查找并写入匹配的标签。",
     "rememberConfiguration": "记住本次配置",
     "loadingConfiguration": "正在读取任务配置…",
     "configurationLoadFailed": "无法读取已记住的配置。",
@@ -1693,7 +1695,7 @@
   },
   "library": {
     "back": "音乐库",
-    "run": "运行",
+    "run": "对当前目录运行",
     "scanRunning": "正在扫描音乐库 · 列表会随文件检查实时更新",
     "viewScan": "查看扫描",
     "neverScanned": "尚未记录 {{folder}} 中的文件。",

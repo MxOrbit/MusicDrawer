@@ -600,6 +600,8 @@
     "disc": "disco"
   },
   "newJob": {
+    "compareSelected": "Somente os arquivos selecionados são comparados entre si. Confira os resultados antes de excluir arquivos.",
+    "tagSelected": "Busca as tags dos arquivos selecionados na internet e grava as correspondentes.",
     "rememberConfiguration": "Lembrar esta configuração",
     "loadingConfiguration": "Carregando a configuração da tarefa…",
     "configurationLoadFailed": "Não foi possível carregar a configuração salva.",
@@ -1731,7 +1733,7 @@
   },
   "library": {
     "back": "Biblioteca",
-    "run": "Executar",
+    "run": "Executar nesta pasta",
     "scanRunning": "Verificação da biblioteca em andamento · a lista é atualizada conforme os arquivos são verificados",
     "viewScan": "Ver verificação",
     "neverScanned": "Ainda não há arquivos registrados para {{folder}}.",

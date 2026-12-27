@@ -600,6 +600,8 @@
     "disc": "numéro de disque"
   },
   "newJob": {
+    "compareSelected": "Seuls les fichiers sélectionnés sont comparés entre eux. Vérifiez les résultats avant toute suppression.",
+    "tagSelected": "Recherche en ligne les tags des fichiers sélectionnés et écrit les tags correspondants.",
     "rememberConfiguration": "Mémoriser cette configuration",
     "loadingConfiguration": "Chargement de la configuration de la tâche…",
     "configurationLoadFailed": "Impossible de charger la configuration mémorisée.",
@@ -1731,7 +1733,7 @@
   },
   "library": {
     "back": "Bibliothèque",
-    "run": "Exécuter",
+    "run": "Exécuter sur ce dossier",
     "scanRunning": "Analyse de la bibliothèque en cours · la liste se met à jour au fil des vérifications",
     "viewScan": "Voir l’analyse",
     "neverScanned": "Aucun fichier n’est encore enregistré pour {{folder}}.",

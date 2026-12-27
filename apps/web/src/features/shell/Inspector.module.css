@@ -68,6 +68,39 @@
   flex: 0 0 100%;
 }
 
+.actionFooter {
+  max-height: 55%;
+  overflow-y: auto;
+  flex-shrink: 0;
+  align-items: center;
+}
+
+.scopedAction {
+  max-width: 100%;
+  height: auto;
+  min-height: var(--button-height);
+  padding-block: 6px;
+}
+
+.actionLabel {
+  flex-wrap: wrap;
+  justify-content: center;
+  column-gap: 0.5em;
+  white-space: normal;
+  line-height: 1.35;
+}
+
+.actionLabel,
+.actionScope {
+  overflow-wrap: anywhere;
+}
+
+.actionScope {
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 500;
+  unicode-bidi: isolate;
+}
+
 .pathInput {
   font-family: var(--mantine-font-family-monospace);
   font-size: var(--mantine-font-size-sm);

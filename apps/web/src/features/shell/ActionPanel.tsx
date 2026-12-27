@@ -1,6 +1,6 @@
 import { Alert, Button, Group, Stack, Switch, Text, TextInput } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
 import type { Catalog } from '../../api/refinement';
@@ -25,6 +25,7 @@ import { RuleCopy } from '../rules/RuleCopy';
 import { isTaggingValid, normalizeTagging, type TaggingOptions } from '../tagging/options';
 import { TaggingFields } from '../tagging/TaggingFields';
 import type { ActionTarget } from './inspectorRequest';
+import { useFolderLabel } from './labels';
 import classes from './Inspector.module.css';
 
 interface ActionPanelProps {
@@ -98,6 +99,9 @@ function newJobForm(action: ConsoleJobKind, config: ManualJobConfig | RuleConfig
 /** Starts a job on a folder or on files the user selected, with the options of that kind of job. */
 export function ActionPanel({ action: initialAction, target: initialTarget, onCancel, onCreated }: ActionPanelProps) {
   const { t } = useTranslation();
+  const folderLabel = useFolderLabel();
+  const submitLabel = useId();
+  const submitScope = useId();
   const [{ action, target, scope }] = useState(() => ({ action: initialAction, ...openingScope(initialAction, initialTarget) }));
   const preferences = useJobConfiguration(scope);
   const catalogs = useCatalogs();
@@ -127,8 +131,9 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
   const extrasUnavailable = archive !== undefined && archiveExtrasUnavailable(archive, sourceDirectory);
   const noRule = archive !== undefined && !archive.albums.enabled && !archive.tracks.enabled;
   const invalidCleanup = cleanup !== undefined && (!folder || !isCleanupValid(cleanup));
-  const emptySelection = (target.kind === 'files' && target.scope.ids.length === 0)
-    || (target.kind === 'retry_items' && target.files.length === 0);
+  const selectedCount = target.kind === 'files' ? target.scope.ids.length
+    : target.kind === 'retry_items' ? target.files.length
+    : target.kind === 'missing_tags' ? target.count : undefined;
   const config: RuleConfig | undefined = archiveSettings
     ? { kind: 'archive_music', archive_music: { albums: archiveSettings.albums, tracks: archiveSettings.tracks, update_cue: archiveSettings.update_cue } }
     : tagging ? { kind: 'tag', tagging }
@@ -136,7 +141,7 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
   const archiveReady = !archive || !needsCatalogs(archive) || catalogs.isSuccess;
   const archiveValid = !archive || isMusicArchiveFormValid(archive, catalogs.data, directory);
   const taggingValid = !tagging || (catalogs.isSuccess && isTaggingValid(tagging, catalogs.data));
-  const blocked = !form || loadingRule || emptySelection || extrasUnavailable || noRule
+  const blocked = !form || loadingRule || selectedCount === 0 || extrasUnavailable || noRule
     || !archiveReady || !taggingValid || invalidCleanup;
   const explicitStart = archiving || automaticCleanup;
   const canRemember = target.kind !== 'retry_items';
@@ -191,7 +196,11 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
         <Stack gap={archiving ? 'xs' : 'md'}>
           {archiving ? (
             <Text size="sm" fw={600}>{t(target.kind === 'folder' ? 'musicArchive.folderScope' : 'musicArchive.selectedScope')}</Text>
-          ) : <Text size="sm" c="dimmed">{t(automaticCleanup ? 'cleanup.scanAndCleanDescription' : `newJob.kindDescription.${action}`)}</Text>}
+          ) : folder ? (
+            <Text size="sm" c="dimmed">{t(automaticCleanup ? 'cleanup.scanAndCleanDescription' : `newJob.kindDescription.${action}`)}</Text>
+          ) : (
+            <Text size="sm" c="dimmed">{t(action === 'find_duplicates' ? 'newJob.compareSelected' : 'newJob.tagSelected')}</Text>
+          )}
 
           {target.kind === 'files' ? <ScopeSummary scope={target.scope} /> : null}
           {target.kind === 'retry_items' ? <RetryScopeSummary files={target.files} /> : null}
@@ -243,7 +252,7 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
           ) : null}
         </Stack>
       </div>
-      <div className={classes.footer}>
+      <div className={`${classes.footer} ${classes.actionFooter}`}>
         {archive && <AutomaticDecisionNotice {...archiveDecisionRisks(archive)} />}
         {automaticCleanup && <AutomaticCleanupNotice categories={cleanup.autoClean} />}
         {canRemember && (
@@ -257,8 +266,14 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
           onClick={explicitStart ? submit : undefined}
           loading={createJob.isPending}
           disabled={blocked}
+          classNames={{ root: classes.scopedAction, label: classes.actionLabel }}
+          aria-labelledby={submitLabel}
+          aria-describedby={submitScope}
         >
-          {t(archiving ? 'musicArchive.submit' : automaticCleanup ? 'cleanup.scanAndClean' : `newJob.submit.${action}`)}
+          <span id={submitLabel}>{t(archiving ? 'musicArchive.submit' : automaticCleanup ? 'cleanup.scanAndClean' : `newJob.submit.${action}`)}</span>
+          <span id={submitScope} className={classes.actionScope}>
+            {selectedCount === undefined ? folderLabel(directory) : t('selection.summary', { count: selectedCount })}
+          </span>
         </Button>
       </div>
       <DirectoryPicker opened={pickerOpened} initialPath={directory} onClose={picker.close} onSelect={setDirectory} />
