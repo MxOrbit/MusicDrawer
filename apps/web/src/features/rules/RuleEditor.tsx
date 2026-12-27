@@ -76,6 +76,9 @@ export function RuleEditor({ original, reload, onClose, onSaved, onReferenceNavi
       <Stack className={classes.editorScroll} gap="md">
         <fieldset className={classes.fields} disabled={busy}>
           <Stack gap="md">
+            {!original ? (
+              <Text size="sm">{t('automationSetup.reuse', { folders: t('rules.directories'), plan: t('plans.add') })}</Text>
+            ) : null}
             <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="xs">
               <TextInput
                 label={t('rules.name')}

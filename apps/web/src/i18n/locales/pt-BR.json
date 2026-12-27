@@ -1,4 +1,11 @@
 {
+  "automationSetup": {
+    "start": "Escolha uma pasta → Configure um gatilho → Escolha as tarefas",
+    "next": "Depois de salvar, clique em “{{plan}}” no cartão da pasta para configurar gatilhos e adicionar etapas.",
+    "advanced": "Período de carência de gravação e caminhos ignorados",
+    "reuse": "Use a mesma regra em várias pastas. Depois de salvar, abra “{{folders}}”, clique em “{{plan}}” e selecione a regra em uma etapa do mesmo tipo de tarefa.",
+    "manual": "Para reutilizar as configurações manuais, abra o painel da tarefa e clique em “{{save}}”."
+  },
   "app": {
     "name": "MusicDrawer",
     "skipToContent": "Ir para o conteúdo"

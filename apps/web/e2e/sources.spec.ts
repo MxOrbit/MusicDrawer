@@ -32,6 +32,7 @@ async function addFolder(page: Page, directory: string, ignore?: string): Promis
   await picker.getByRole('button', { name: text('directoryPicker.openFolder', { name: directory }), exact: true }).click();
   await picker.getByRole('button', { name: text('directoryPicker.selectNamed', { name: directory }), exact: true }).click();
   await expect(editor.getByText(folderText(directory), { exact: true })).toBeVisible();
+  await editor.getByText(text('automationSetup.advanced'), { exact: true }).click();
   await editor.getByLabel(text('folderAutomation.grace'), { exact: true }).fill('0');
   if (ignore) await editor.getByLabel(text('folderAutomation.ignore'), { exact: true }).fill(ignore);
   const [response] = await Promise.all([

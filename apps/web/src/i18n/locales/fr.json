@@ -1,4 +1,11 @@
 {
+  "automationSetup": {
+    "start": "Choisir un dossier → Définir un déclencheur → Choisir les tâches",
+    "next": "Après l’enregistrement, cliquez sur « {{plan}} » sur la fiche du dossier pour définir les déclencheurs et ajouter des étapes.",
+    "advanced": "Délai de grâce en écriture et chemins ignorés",
+    "reuse": "Une règle peut servir dans plusieurs dossiers. Après l’enregistrement, ouvrez « {{folders}} », cliquez sur « {{plan}} » et sélectionnez la règle dans une étape du même type de tâche.",
+    "manual": "Pour réutiliser vos réglages manuels, ouvrez le panneau de la tâche et cliquez sur « {{save}} »."
+  },
   "app": {
     "name": "MusicDrawer",
     "skipToContent": "Aller au contenu"

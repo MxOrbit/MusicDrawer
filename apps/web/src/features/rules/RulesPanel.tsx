@@ -82,7 +82,12 @@ export function RulesPanel() {
           </Group>
         </Alert>
       ) : null}
-      {rules.isSuccess && rules.data.length === 0 ? <Text c="var(--md-ink-muted)" size="sm">{t('rules.empty')}</Text> : null}
+      {rules.isSuccess && rules.data.length === 0 ? (
+        <Stack gap="xs">
+          <Text size="sm">{t('automationSetup.reuse', { folders: t('rules.directories'), plan: t('plans.add') })}</Text>
+          <Text size="sm" c="var(--md-ink-muted)">{t('automationSetup.manual', { save: t('rules.saveAs') })}</Text>
+        </Stack>
+      ) : null}
       <ul className={classes.list} role="list" aria-label={t('rules.title')}>
         <AnimatePresence initial={false} mode="popLayout">
           {rules.data?.map((rule) => (

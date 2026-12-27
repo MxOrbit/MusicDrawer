@@ -1,6 +1,6 @@
 import { Alert, Button, Group, NativeSelect, NumberInput, Stack, Switch, Text, Textarea } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Source } from '../../api/types';
 import { MotionDisclosure } from '../../app/MotionDisclosure';
@@ -35,6 +35,7 @@ export function SourceFormModal({ source, sources, onClose, onSaved }: Props) {
   const [includeIgnored, setIncludeIgnored] = useState(savedQuiet?.include_ignored ?? defaultQuiet.include_ignored);
   const [choosing, setChoosing] = useState(false);
   const [attempted, setAttempted] = useState(false);
+  const advanced = useRef<HTMLDetailsElement>(null);
   const save = useSaveSource(source);
   const duplicate = sources.some((entry) => entry.id !== source?.id && entry.config.directory === directory);
   const plans = source?.config.plans ?? [];
@@ -44,6 +45,7 @@ export function SourceFormModal({ source, sources, onClose, onSaved }: Props) {
 
   function submit() {
     setAttempted(true);
+    if (graceSeconds === null && advanced.current) advanced.current.open = true;
     if (save.isPending || graceSeconds === null || duplicate || (hasFileTriggers && quietSeconds === null)) return;
     const quiet = hasFileTriggers && quietSeconds !== null
       ? { seconds: quietSeconds, mode: quietMode, include_ignored: includeIgnored } : savedQuiet;
@@ -74,15 +76,21 @@ export function SourceFormModal({ source, sources, onClose, onSaved }: Props) {
                 {duplicate ? <Text size="sm" c="red" role="alert">{t('errors.source_directory_in_use')}</Text> : null}
               </div>
               <FolderScope directory={directory} sources={sources} preview={!source} />
+              {!source ? <Text size="sm">{t('automationSetup.next', { plan: t('plans.add') })}</Text> : null}
               <Switch label={t('folderAutomation.enable')} aria-label={t('folderAutomation.enable')}
                 description={t('folderAutomation.pauseHint')} checked={enabled}
                 onChange={(event) => setEnabled(event.currentTarget.checked)} />
-              <NumberInput label={t('folderAutomation.grace')} description={t('folderAutomation.graceDescription')}
-                value={grace} onChange={setGrace} min={0} max={MAX_SOURCE_SECONDS}
-                allowNegative={false} allowDecimal={false} clampBehavior="none"
-                error={attempted && graceSeconds === null ? t('folderAutomation.graceInvalid', { max: MAX_SOURCE_SECONDS }) : undefined} />
-              <Textarea label={t('folderAutomation.ignore')} description={t('folderAutomation.ignoreHint')}
-                value={ignore} onChange={(event) => setIgnore(event.currentTarget.value)} autosize minRows={3} maxRows={8} spellCheck={false} />
+              <details ref={advanced} className={classes.warningDisclosure} open={Boolean(source)}>
+                <summary>{t('automationSetup.advanced')}</summary>
+                <Stack gap="sm" mt="xs">
+                  <NumberInput label={t('folderAutomation.grace')} description={t('folderAutomation.graceDescription')}
+                    value={grace} onChange={setGrace} min={0} max={MAX_SOURCE_SECONDS}
+                    allowNegative={false} allowDecimal={false} clampBehavior="none"
+                    error={attempted && graceSeconds === null ? t('folderAutomation.graceInvalid', { max: MAX_SOURCE_SECONDS }) : undefined} />
+                  <Textarea label={t('folderAutomation.ignore')} description={t('folderAutomation.ignoreHint')}
+                    value={ignore} onChange={(event) => setIgnore(event.currentTarget.value)} autosize minRows={3} maxRows={8} spellCheck={false} />
+                </Stack>
+              </details>
               <MotionDisclosure open={hasFileTriggers}>
                 <fieldset className={classes.overrides}>
                   <legend>{t('fileEvents.quiet.title')}</legend>

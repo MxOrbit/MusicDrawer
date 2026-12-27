@@ -1,4 +1,11 @@
 {
+  "automationSetup": {
+    "start": "Ordner auswählen → Auslöser festlegen → Aufgaben auswählen",
+    "next": "Klicke nach dem Speichern auf der Ordnerkarte auf „{{plan}}“, um Auslöser festzulegen und Schritte hinzuzufügen.",
+    "advanced": "Wartezeit nach Schreibvorgängen und ignorierte Pfade",
+    "reuse": "Du kannst eine Regel in mehreren Ordnern verwenden. Öffne nach dem Speichern „{{folders}}“, klicke auf „{{plan}}“ und wähle die Regel in einem Schritt desselben Aufgabentyps aus.",
+    "manual": "Um manuelle Einstellungen zu übernehmen, öffne die manuelle Aufgabe und klicke auf „{{save}}“."
+  },
   "app": {
     "name": "MusicDrawer",
     "skipToContent": "Zum Inhalt springen"

@@ -1,4 +1,11 @@
 {
+  "automationSetup": {
+    "start": "Elige una carpeta → Configura un activador → Elige las tareas",
+    "next": "Después de guardar, pulsa «{{plan}}» en la tarjeta de la carpeta para configurar activadores y añadir pasos.",
+    "advanced": "Período de gracia de escritura y rutas ignoradas",
+    "reuse": "Puedes reutilizar una regla en varias carpetas. Tras guardarla, ve a «{{folders}}», pulsa «{{plan}}» y elige la regla en un paso del mismo tipo de tarea.",
+    "manual": "Para reutilizar la configuración manual, abre el panel de la tarea y pulsa «{{save}}»."
+  },
   "app": {
     "name": "MusicDrawer",
     "skipToContent": "Ir al contenido"

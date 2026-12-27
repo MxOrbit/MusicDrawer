@@ -76,7 +76,7 @@ export function SourcesPanel({ onJobStarted }: { onJobStarted: (job: Job) => voi
             </Group>
           </Alert>
         ) : null}
-        {sources.isSuccess && entries.length === 0 && retained.length === 0 ? <Text c="var(--md-ink-muted)" size="sm">{t('folderAutomation.empty')}</Text> : null}
+        {sources.isSuccess && entries.length === 0 && retained.length === 0 ? <Text c="var(--md-ink-muted)" size="sm">{t('automationSetup.start')}</Text> : null}
         {entries.length > 0 ? (
           <ul className={classes.directoryList} role="list" aria-label={t('rules.directories')}>
             {entries.map((source) => <DirectoryCard key={source.id} source={source} sources={entries}

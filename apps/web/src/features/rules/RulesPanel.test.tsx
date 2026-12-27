@@ -20,6 +20,17 @@ beforeEach(async () => {
   window.history.replaceState({}, '', '/automation?tab=rules');
 });
 
+it('explains how to reuse manual settings and attach a saved rule to a plan', async () => {
+  const { api } = createFakeApi({ jobs: [], items: {}, rules: [] });
+  const user = userEvent.setup();
+  render(<Providers api={api}><AutomationPage /></Providers>);
+  const reuse = t('automationSetup.reuse', { folders: t('rules.directories'), plan: t('plans.add') });
+  expect(await screen.findByText(t('automationSetup.manual', { save: t('rules.saveAs') }))).toBeVisible();
+  expect(screen.getByText(reuse)).toBeVisible();
+  await user.click(screen.getByRole('button', { name: t('rules.create') }));
+  expect(within(await screen.findByRole('dialog')).getByText(reuse)).toBeVisible();
+});
+
 it('creates an archive rule with the same name and saves the business settings without a run scope', async () => {
   const { api } = createFakeApi({ jobs: [], items: {}, rules: [cleanup] });
   const create = vi.spyOn(api, 'createRule');

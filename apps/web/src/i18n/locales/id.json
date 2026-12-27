@@ -1,4 +1,11 @@
 {
+  "automationSetup": {
+    "start": "Pilih folder → Atur pemicu → Pilih tugas yang akan dijalankan",
+    "next": "Setelah menyimpan, klik “{{plan}}” pada kartu folder untuk mengatur pemicu dan menambahkan langkah tugas.",
+    "advanced": "Masa tenggang penulisan dan jalur yang diabaikan",
+    "reuse": "Satu aturan bisa digunakan di beberapa folder. Setelah menyimpan, buka “{{folders}}”, klik “{{plan}}”, lalu pilih aturan pada langkah dengan jenis tugas yang sama.",
+    "manual": "Untuk menggunakan kembali pengaturan manual, buka panel tugas manual dan klik “{{save}}”."
+  },
   "app": {
     "name": "MusicDrawer",
     "skipToContent": "Langsung ke konten"

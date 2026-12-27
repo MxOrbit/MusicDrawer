@@ -36,16 +36,22 @@ it('creates a folder and a single-step plan, previews the schedule and runs it w
 
   const addFolder = screen.getByRole('button', { name: t('folderAutomation.addTitle') });
   await waitFor(() => expect(addFolder).toBeEnabled());
+  expect(screen.getByText(t('automationSetup.start'))).toBeVisible();
   await user.click(addFolder);
   const folder = within(await screen.findByRole('dialog', { name: t('folderAutomation.addTitle') }));
   await user.click(folder.getByRole('button', { name: t('newJob.browse') }));
   const picker = within(await screen.findByRole('dialog', { name: t('directoryPicker.title') }));
   await user.click(await picker.findByRole('button', { name: t('directoryPicker.openFolder', { name: 'Inbox' }) }));
   await user.click(await picker.findByRole('button', { name: t('directoryPicker.selectNamed', { name: 'Inbox' }) }));
+  expect(folder.getByText(t('automationSetup.next', { plan: t('plans.add') }))).toBeVisible();
+  const advanced = folder.getByText(t('automationSetup.advanced'));
+  expect(advanced.closest('details')).not.toHaveAttribute('open');
+  await user.click(advanced);
   fireEvent.change(folder.getByRole('textbox', { name: t('folderAutomation.ignore') }), { target: { value: '#recycle/**\n.cache/**' } });
+  await user.click(advanced);
   await user.click(folder.getByRole('button', { name: t('folderAutomation.save') }));
   await screen.findByText(t('folderAutomation.saved'));
-  expect(sourceRequests[0]).toMatchObject({ method: 'create', config: { directory: 'Inbox', ignore: ['#recycle/**', '.cache/**'], plans: [] } });
+  expect(sourceRequests[0]).toMatchObject({ method: 'create', config: { directory: 'Inbox', grace_seconds: 300, ignore: ['#recycle/**', '.cache/**'], plans: [] } });
 
   await user.click(screen.getByRole('button', { name: t('plans.add') }));
   const editor = within(await screen.findByRole('dialog', { name: t('plans.add') }));

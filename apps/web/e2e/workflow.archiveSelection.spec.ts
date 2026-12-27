@@ -262,6 +262,7 @@ test('runs a saved archive schedule and explains its risks in the collapsed Germ
     const picker = page.getByRole('dialog', { name: text('directoryPicker.title'), exact: true });
     await picker.getByRole('button', { name: text('directoryPicker.openFolder', { name: input }), exact: true }).click();
     await picker.getByRole('button', { name: text('directoryPicker.selectNamed', { name: input }), exact: true }).click();
+    await folderEditor.getByText(text('automationSetup.advanced'), { exact: true }).click();
     await folderEditor.getByLabel(text('folderAutomation.grace'), { exact: true }).fill('0');
     const [created] = await Promise.all([
       page.waitForResponse((response) => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/sources'),

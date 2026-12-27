@@ -2,6 +2,13 @@ import { archiveSelectionReasons, musicArchive } from '../features/musicArchive/
 import { rules } from '../features/rules/en.ts';
 
 export const en = {
+  automationSetup: {
+    start: 'Choose a folder → Set a trigger → Choose which tasks to run',
+    next: 'After saving, click “{{plan}}” on the folder card to set triggers and add task steps.',
+    advanced: 'Write grace period and ignored paths',
+    reuse: 'Reuse a rule across folders. After saving, go to {{folders}}, click “{{plan}}” and choose the rule in a step of the same task type.',
+    manual: 'To reuse your manual settings, open the task and click “{{save}}”.',
+  },
   runWait: {
     reason: {
       contention: 'Resource in use',

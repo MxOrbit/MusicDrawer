@@ -1,4 +1,11 @@
 {
+  "automationSetup": {
+    "start": "Scegli una cartella → Imposta un trigger → Scegli le attività",
+    "next": "Dopo il salvataggio, fai clic su «{{plan}}» nella scheda della cartella per impostare i trigger e aggiungere passaggi.",
+    "advanced": "Periodo di tolleranza per la scrittura e percorsi ignorati",
+    "reuse": "Puoi riutilizzare una regola in più cartelle. Dopo il salvataggio, apri «{{folders}}», fai clic su «{{plan}}» e scegli la regola in un passaggio dello stesso tipo di attività.",
+    "manual": "Per riutilizzare le impostazioni manuali, apri il pannello dell’attività e fai clic su «{{save}}»."
+  },
   "app": {
     "name": "MusicDrawer",
     "skipToContent": "Vai al contenuto"
