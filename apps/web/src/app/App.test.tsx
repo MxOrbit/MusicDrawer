@@ -89,6 +89,7 @@ describe('library', () => {
     expect(cue).toBeChecked();
     await user.click(cue);
     const albums = archiveGroup('By album');
+    await user.click(albums.getByRole('button', { name: 'By album' }));
     await user.click(albums.getByRole('button', { name: 'Album options' }));
     expect(albums.getByRole('radio', { name: 'Keep the best' })).toBeChecked();
     await user.click(albums.getByRole('radio', { name: 'Keep all' }));
@@ -891,6 +892,7 @@ describe('jobs started from the inspector', () => {
     expect(within(inspector()).getByRole('textbox', { name: 'Source folder' })).toHaveValue('/Inbox');
     for (const label of ['By album', 'By track'] as const) {
       const rule = archiveGroup(label);
+      await user.click(rule.getByRole('button', { name: label }));
       await user.click(rule.getByRole('button', { name: 'Edit paths' }));
       await user.selectOptions(rule.getByRole('combobox', { name: 'Folder layout' }), 'keep');
       await user.selectOptions(rule.getByRole('combobox', { name: 'Filename' }), '{title}');
@@ -925,6 +927,7 @@ describe('jobs started from the inspector', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Turn on at least one rule');
     expect(start).toBeDisabled();
     await user.click(tracks.getByRole('switch', { name: 'By track' }));
+    await user.click(tracks.getByRole('button', { name: 'By track' }));
     await user.click(tracks.getByRole('button', { name: 'Edit paths' }));
     await user.selectOptions(tracks.getByRole('combobox', { name: 'Filename' }), 'custom');
     const filename = tracks.getByRole('textbox', { name: 'File name template' });
@@ -1127,6 +1130,7 @@ describe('jobs started from the inspector', () => {
 
     await runMenu(user, 'Archive music');
     const tracks = archiveGroup('By track');
+    await user.click(tracks.getByRole('button', { name: 'By track' }));
     await user.click(tracks.getByRole('button', { name: 'Edit paths' }));
     expect(tracks.getByRole('textbox', { name: 'Destination folder' })).toHaveValue('Music root');
     await user.click(screen.getByRole('button', { name: 'Start archiving' }));
@@ -1157,6 +1161,7 @@ describe('jobs started from the inspector', () => {
     });
     await runMenu(user, 'Archive music');
     const tracks = archiveGroup('By track');
+    await user.click(tracks.getByRole('button', { name: 'By track' }));
     await user.click(tracks.getByRole('button', { name: 'Edit paths' }));
     const template = tracks.getByRole('textbox', { name: 'Folder template' });
     expect(template).toHaveValue('A tracks/{artist}');
@@ -1225,6 +1230,7 @@ describe('jobs started from the inspector', () => {
     expect(within(inspector()).getByText('Selected files only')).toBeInTheDocument();
     expect(archiveGroup('By album').getByRole('switch', { name: 'By album' })).toBeChecked();
     const tracks = archiveGroup('By track');
+    await user.click(tracks.getByRole('button', { name: 'By track' }));
     await user.click(tracks.getByRole('button', { name: 'Edit paths' }));
     expect(tracks.getByRole('textbox', { name: 'Destination folder' })).toHaveValue('Music root');
     expect(tracks.getByRole('combobox', { name: 'Filename' })).toHaveValue('custom');

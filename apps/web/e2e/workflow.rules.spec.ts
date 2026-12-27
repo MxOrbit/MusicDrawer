@@ -4,7 +4,7 @@ import { expect } from '@playwright/test';
 import { openLibrary, openRunPanel, submitAction } from './support/console.ts';
 import { musicPath, waitForCompletion } from './support/jobs.ts';
 import { text } from './support/text.ts';
-import { archiveRule, chooseArchiveDestination } from './support/ui.ts';
+import { openArchiveRule, chooseArchiveDestination } from './support/ui.ts';
 
 test('loads an archive copy, saves a new target and runs it independently of the original', async ({ page, request }) => {
   const directory = 'Rule source';
@@ -22,7 +22,7 @@ test('loads an archive copy, saves a new target and runs it independently of the
   await select.click();
   await page.getByRole('option', { name, exact: true }).click();
   await expect(panel.getByText(text('rules.copied', { name, version: 1 }))).toBeVisible();
-  await chooseArchiveDestination(archiveRule(panel, 'albums'), page, destination);
+  await chooseArchiveDestination(await openArchiveRule(panel, 'albums'), page, destination);
   const jobPosts: string[] = [];
   page.on('request', (request) => {
     if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/jobs') jobPosts.push(request.url());

@@ -83,6 +83,7 @@
     "discogs": "Discogs"
   },
   "musicArchive": {
+    "sameName": "Nama sama",
     "title": "Arsipkan musik",
     "submit": "Mulai pengarsipan",
     "folderScope": "Seluruh folder, termasuk subfolder",

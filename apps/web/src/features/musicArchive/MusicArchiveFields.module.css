@@ -17,31 +17,56 @@
   min-width: 0;
 }
 
-.rule[data-enabled='true'] > :first-child > svg {
-  color: var(--mantine-primary-color-light-color);
-}
-
-.rule svg {
-  flex-shrink: 0;
-}
-
-.toggle {
+.ruleButton {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xs);
   flex: 1;
   min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
 }
 
-.toggle :global(.mantine-Switch-body) {
-  align-items: center;
-  justify-content: space-between;
+.ruleButton:disabled {
+  color: var(--md-ink-muted);
+  cursor: default;
 }
 
-.toggle :global(.mantine-Switch-label) {
-  font-size: var(--mantine-font-size-md);
-  font-weight: 600;
+.ruleButton:focus-visible {
+  outline: 2px solid var(--mantine-primary-color-filled);
+  outline-offset: 2px;
 }
 
-.toggle :global(.mantine-Switch-track) {
+.ruleButton svg,
+.toggle {
   flex-shrink: 0;
+}
+
+.toggle :global(.mantine-Switch-input) {
+  z-index: 1;
+  cursor: pointer;
+}
+
+.ruleButton[aria-expanded='true'] svg:last-child {
+  transform: rotate(180deg);
+}
+
+.ruleSummary,
+.footerSummary {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--mantine-font-size-xs);
+}
+
+/* When both rules are collapsed their summaries are already next to the actions. */
+.form:not(:has(.ruleButton[aria-expanded='true'])) ~ .footerSummary {
+  display: none;
 }
 
 .location {

@@ -83,6 +83,7 @@
     "discogs": "Discogs"
   },
   "musicArchive": {
+    "sameName": "Одинаковое имя",
     "title": "Архивировать музыку",
     "submit": "Начать архивацию",
     "folderScope": "Вся папка с вложенными папками",

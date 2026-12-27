@@ -9,7 +9,7 @@ import {
 import { wavFile } from './support/fixture.ts';
 import { allItems, musicPath, pathExists } from './support/jobs.ts';
 import { folderText, text, useLocale } from './support/text.ts';
-import { archiveRule, chooseArchiveDestination, labelIsWhole, openArchiveSection } from './support/ui.ts';
+import { openArchiveRule, archiveRule, chooseArchiveDestination, labelIsWhole, openArchiveSection } from './support/ui.ts';
 
 const selectionLabel = (key: string) => text(`musicArchive.selection.${key}`);
 
@@ -50,7 +50,7 @@ test('moves an unselected copy into an excluded subfolder and hands off live res
   try {
     const panel = await openRunPanel(page, 'archive_music');
     await archiveRule(panel, 'albums').getByRole('switch').uncheck();
-    const tracks = archiveRule(panel, 'tracks');
+    const tracks = await openArchiveRule(panel, 'tracks');
     const keep = tracks.getByRole('radio', { name: selectionLabel('disposition.keep'), exact: true });
     const remove = tracks.getByRole('radio', { name: selectionLabel('disposition.delete'), exact: true });
     const best = tracks.getByRole('radio', { name: selectionLabel('strategy.best'), exact: true });
@@ -161,7 +161,7 @@ test('records a permanently deleted copy without a live selection action', async
   await openLibrary(page, input);
   const panel = await openRunPanel(page, 'archive_music');
   await archiveRule(panel, 'albums').getByRole('switch').uncheck();
-  const tracks = archiveRule(panel, 'tracks');
+  const tracks = await openArchiveRule(panel, 'tracks');
   await chooseArchiveDestination(tracks, page, output);
   await tracks.getByRole('radio', { name: selectionLabel('strategy.best'), exact: true }).check();
   await tracks.getByRole('radio', { name: selectionLabel('disposition.delete'), exact: true }).check();
@@ -210,7 +210,7 @@ test('explains which differences linked output keeps and which candidate was rej
   await openLibrary(page, input);
   const panel = await openRunPanel(page, 'archive_music');
   await archiveRule(panel, 'albums').getByRole('switch').uncheck();
-  const tracks = archiveRule(panel, 'tracks');
+  const tracks = await openArchiveRule(panel, 'tracks');
   await chooseArchiveDestination(tracks, page, output);
   await tracks.getByText(text('musicArchive.outputLink'), { exact: true }).click();
   await tracks.getByRole('radio', { name: selectionLabel('strategy.best'), exact: true }).check();
@@ -285,8 +285,8 @@ test('runs a saved archive schedule and explains its risks in the collapsed Germ
     const stepLabel = text('plans.stepPosition', { position: 1, task: text('jobKind.archive_music') });
     const step = editor.getByRole('button', { name: stepLabel, exact: true });
     await expect(step).toHaveAttribute('aria-expanded', 'true');
-    const albums = archiveRule(editor, 'albums');
-    const tracks = archiveRule(editor, 'tracks');
+    const albums = await openArchiveRule(editor, 'albums');
+    const tracks = await openArchiveRule(editor, 'tracks');
     await openArchiveSection(albums, 'online');
     const online = albums.getByRole('checkbox', { name: text('archiveAlbums.lookupReleaseDate'), exact: true });
     const relaxed = albums.getByText(text('tagging.matchModes.relaxed'), { exact: true });
@@ -387,7 +387,7 @@ for (const locale of ['de', 'ru']) {
     useLocale(locale);
     try {
       const panel = await openRunPanel(page, 'archive_music');
-      const albums = archiveRule(panel, 'albums');
+      const albums = await openArchiveRule(panel, 'albums');
       await albums.getByRole('radio', { name: selectionLabel('strategy.merge'), exact: true }).check();
       await albums.getByRole('checkbox', { name: selectionLabel('unify'), exact: true }).check();
       await openArchiveSection(albums, 'online');

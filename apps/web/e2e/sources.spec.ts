@@ -4,7 +4,7 @@ import type { AutomationPlan, Job, Schedule, Source, SourceView, WorkflowSummary
 import { SOURCE_FIXTURE, wavFile } from './support/fixture.ts';
 import { allItems, folderFileIds, musicPath, scanFolder, waitForCompletion } from './support/jobs.ts';
 import { folderText, text, useLocale } from './support/text.ts';
-import { archiveRule } from './support/ui.ts';
+import { openArchiveRule } from './support/ui.ts';
 
 const button = (scope: Page | Locator, key: string) => scope.getByRole('button', { name: text(key), exact: true });
 const dialog = (page: Page, key: string) => page.getByRole('dialog', { name: text(key), exact: true });
@@ -310,7 +310,7 @@ test('keeps long paths, archive controls and Save usable at 390px in dark Chines
     const editor = await addPlan(page, directory, name);
     await addStep(editor, 'archive_music');
     const archive = step(editor, 2, 'archive_music');
-    const albums = archiveRule(archive, 'albums');
+    const albums = await openArchiveRule(archive, 'albums');
     const albumSwitch = albums.getByRole('switch', { name: text('musicArchive.albums'), exact: true });
     await albums.getByRole('radio', { name: text('musicArchive.outputMove'), exact: true }).focus();
     await page.keyboard.press('Shift+Tab');

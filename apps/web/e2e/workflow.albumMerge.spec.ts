@@ -7,7 +7,7 @@ import {
 import { wavFile } from './support/fixture.ts';
 import { allItems, fileText, musicPath, pathExists, waitForCompletion } from './support/jobs.ts';
 import { text } from './support/text.ts';
-import { archiveRule, chooseArchiveDestination, openArchiveSection, useOfflineAlbumRule } from './support/ui.ts';
+import { openArchiveRule, chooseArchiveDestination, openArchiveSection, useOfflineAlbumRule } from './support/ui.ts';
 
 test('keeps both tracks when album folders merge and opens a duplicate scan for the target', async ({ page, request }) => {
   const source = 'Merge incoming';
@@ -28,7 +28,7 @@ test('keeps both tracks when album folders merge and opens a duplicate scan for 
 
   await openLibrary(page, source);
   const form = await openRunPanel(page, 'archive_music');
-  const albums = archiveRule(form, 'albums');
+  const albums = await openArchiveRule(form, 'albums');
   await chooseArchiveDestination(albums, page, destination);
   await useOfflineAlbumRule(albums);
   await openArchiveSection(albums, 'advanced');

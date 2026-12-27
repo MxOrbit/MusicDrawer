@@ -5,6 +5,14 @@ export function archiveRule(panel: Locator, branch: 'albums' | 'tracks'): Locato
   return panel.getByRole('group', { name: text(`musicArchive.${branch}`), exact: true });
 }
 
+export async function openArchiveRule(panel: Locator, branch: 'albums' | 'tracks') {
+  const rule = archiveRule(panel, branch);
+  const toggle = rule.getByRole('button', { name: text(`musicArchive.${branch}`), exact: true });
+  await expect(toggle).toBeVisible();
+  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+  return rule;
+}
+
 export async function openArchiveSection(rule: Locator, name: 'edit' | 'advanced' | 'online') {
   const section = rule.getByRole('button', { name: text(`musicArchive.${name}`), exact: true });
   await expect(section).toBeVisible();

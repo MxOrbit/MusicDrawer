@@ -83,6 +83,7 @@
     "discogs": "Discogs"
   },
   "musicArchive": {
+    "sameName": "같은 이름",
     "title": "음악 보관",
     "submit": "보관 시작",
     "folderScope": "폴더 전체(하위 폴더 포함)",

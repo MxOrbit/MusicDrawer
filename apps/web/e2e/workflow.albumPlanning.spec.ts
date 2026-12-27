@@ -5,7 +5,7 @@ import { expectJobCounts, expectReasonCounts, fileBrowser, fileRow, inspector, k
 import { wavFile } from './support/fixture.ts';
 import { allItems, createJob, expectIdSelection, fileText, musicPath, pathExists, scanFolder, waitForCompletion } from './support/jobs.ts';
 import { text } from './support/text.ts';
-import { archiveRule, chooseArchiveDestination, openArchiveSection, useOfflineAlbumRule } from './support/ui.ts';
+import { openArchiveRule, archiveRule, chooseArchiveDestination, openArchiveSection, useOfflineAlbumRule } from './support/ui.ts';
 
 function taggedTrack(folder: string, name: string, album: string, artist: string) {
   mkdirSync(musicPath(folder), { recursive: true });
@@ -102,7 +102,7 @@ test('archives exactly 102 matching tracks from mixed folders across result page
   await runSelectionAction(page, text('musicArchive.title'));
   const panel = inspector(page);
   await expect(panel.getByText(text('actions.scope', { count: ids.size }), { exact: true }).first()).toBeVisible();
-  await chooseArchiveDestination(archiveRule(panel, 'albums'), page, destination);
+  await chooseArchiveDestination(await openArchiveRule(panel, 'albums'), page, destination);
   await panel.getByRole('button', { name: text('controls.cancel'), exact: true }).click();
   await expect(panel).toBeHidden();
   await expect(search).toHaveValue('Track ');
@@ -110,7 +110,7 @@ test('archives exactly 102 matching tracks from mixed folders across result page
   expect(await knownJobIds(request)).toEqual(before);
 
   await runSelectionAction(page, text('musicArchive.title'));
-  const albums = archiveRule(panel, 'albums');
+  const albums = await openArchiveRule(panel, 'albums');
   await chooseArchiveDestination(albums, page, destination);
   await useOfflineAlbumRule(albums);
   const [submission] = await Promise.all([
@@ -148,7 +148,7 @@ test('archives exactly 102 matching tracks from mixed folders across result page
   await rowCheckbox(page, chosen).check();
   await runSelectionAction(page, text('musicArchive.title'));
   await expect(panel.getByText(text('musicArchive.selectedScope'), { exact: true })).toBeVisible();
-  await openArchiveSection(archiveRule(panel, 'albums'), 'edit');
+  await openArchiveSection(await openArchiveRule(panel, 'albums'), 'edit');
   await expect(archiveRule(panel, 'albums').getByRole('textbox', { name: text('archive.destination'), exact: true })).toHaveValue(`/${destination}`);
   await panel.getByRole('button', { name: text('controls.cancel'), exact: true }).click();
   await expect(rowCheckbox(page, chosen)).toBeChecked();
@@ -174,7 +174,7 @@ test('keeps separate album sets and filters an unassigned track without stopping
 
   await openLibrary(page, source);
   const panel = await openRunPanel(page, 'archive_music');
-  const albums = archiveRule(panel, 'albums');
+  const albums = await openArchiveRule(panel, 'albums');
   await chooseArchiveDestination(albums, page, destination);
   await useOfflineAlbumRule(albums);
   await openArchiveSection(albums, 'advanced');
@@ -228,7 +228,7 @@ test('keeps an incomplete custom filename after a folder fallback, and skips whe
   await openLibrary(page, source);
   const panel = await openRunPanel(page, 'archive_music');
   await archiveRule(panel, 'albums').getByRole('switch', { name: text('musicArchive.albums'), exact: true }).uncheck();
-  const tracks = archiveRule(panel, 'tracks');
+  const tracks = await openArchiveRule(panel, 'tracks');
   await chooseArchiveDestination(tracks, page, destination);
   await tracks.getByRole('combobox', { name: text('musicArchive.folder'), exact: true }).selectOption('custom');
   await tracks.getByRole('textbox', { name: text('archive.folderTemplate'), exact: true }).fill('{album}');

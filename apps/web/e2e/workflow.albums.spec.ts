@@ -5,7 +5,7 @@ import { expectJobCounts, fileRow, inspector, knownJobIds, newJobSince, openJob,
 import { GROUP_FIXTURE } from './support/fixture.ts';
 import { allItems, expectIdSelection, musicPath, readFolder, scanFolder } from './support/jobs.ts';
 import { folderText, text, useLocale } from './support/text.ts';
-import { archiveRule, chooseArchiveDestination, labelIsWhole, openArchiveSection, useOfflineAlbumRule } from './support/ui.ts';
+import { openArchiveRule, archiveRule, chooseArchiveDestination, labelIsWhole, openArchiveSection, useOfflineAlbumRule } from './support/ui.ts';
 
 const { source, picks, destination, extraFolder, batchAlbum, picksAlbum } = GROUP_FIXTURE;
 
@@ -19,7 +19,7 @@ async function selectExtraFolder(albums: Locator, page: Page) {
 }
 
 async function configureAlbumRules(panel: Locator, page: Page) {
-  const albums = archiveRule(panel, 'albums');
+  const albums = await openArchiveRule(panel, 'albums');
   await archiveRule(panel, 'tracks').getByRole('switch', { name: text('musicArchive.tracks'), exact: true }).uncheck();
   await chooseArchiveDestination(albums, page, destination);
   await useOfflineAlbumRule(albums);
@@ -38,11 +38,11 @@ test('keeps both archive rules and destination labels readable in every language
   const languages = await picker().evaluate((select: HTMLSelectElement) => Array.from(select.options, option => option.value));
   expect(languages.length).toBeGreaterThan(0);
   const panel = await openRunPanel(page, 'archive_music');
-  const albums = archiveRule(panel, 'albums');
+  const albums = await openArchiveRule(panel, 'albums');
   await openArchiveSection(albums, 'edit');
   await openArchiveSection(albums, 'advanced');
   await albums.getByRole('checkbox', { name: text('groupAlbums.additionalEnable'), exact: true }).check();
-  const firstTracks = archiveRule(panel, 'tracks');
+  const firstTracks = await openArchiveRule(panel, 'tracks');
   await openArchiveSection(firstTracks, 'edit');
   try {
     for (const language of languages) {
@@ -107,7 +107,7 @@ test('switches release modes, preserves the extra folder draft and discards it o
   await panel.getByRole('button', { name: text('controls.cancel'), exact: true }).click();
   await expect(panel).toBeHidden();
   const reset = await openRunPanel(page, 'archive_music');
-  const fresh = archiveRule(reset, 'albums');
+  const fresh = await openArchiveRule(reset, 'albums');
   await openArchiveSection(fresh, 'advanced');
   await expect(fresh.getByRole('checkbox', { name: text('groupAlbums.additionalEnable'), exact: true })).not.toBeChecked();
 });

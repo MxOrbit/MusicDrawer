@@ -83,6 +83,7 @@
     "discogs": "Discogs"
   },
   "musicArchive": {
+    "sameName": "同名檔案",
     "title": "音樂歸檔",
     "submit": "開始歸檔",
     "folderScope": "整個資料夾（含子資料夾）",

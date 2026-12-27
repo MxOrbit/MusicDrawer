@@ -83,6 +83,7 @@
     "discogs": "Discogs"
   },
   "musicArchive": {
+    "sameName": "एक ही नाम",
     "title": "संगीत संग्रहित करें",
     "submit": "संग्रहण शुरू करें",
     "folderScope": "पूरा फ़ोल्डर, उसके सबफ़ोल्डरों सहित",

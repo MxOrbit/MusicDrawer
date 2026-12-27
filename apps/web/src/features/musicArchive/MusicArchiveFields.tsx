@@ -22,6 +22,7 @@ import {
   type AlbumPaths, type MusicArchiveForm, type OutputMode, type Paths,
 } from './options';
 import { conflictLabels, outputLabels, OutputEffects, releaseLabels } from './OutputSummary';
+import { useRuleSummary } from './ArchiveSummary';
 import { ArchiveScopeField } from './ArchiveScopeField';
 import classes from './MusicArchiveFields.module.css';
 
@@ -295,12 +296,13 @@ function AlbumMetadataFields({ rule, update }: { rule: AlbumPaths; update: (patc
   );
 }
 
-function AlbumOptions({ rule, update }: {
+function AlbumOptions({ rule, update, chosen, invalid }: {
+  chosen: ReturnType<typeof chosenCatalogs>;
+  invalid: boolean;
   rule: AlbumPaths;
   update: (patch: Partial<AlbumPaths>) => void;
 }) {
   const { t } = useTranslation();
-  const catalogs = useCatalogs();
   const namingLookup = supportsNamingLookup(rule);
   const online = albumLookupEnabled(rule);
   const strict = usesOnlineAlbumMetadata(rule);
@@ -310,7 +312,6 @@ function AlbumOptions({ rule, update }: {
   const moving = rule.output === 'move';
   const release = effectiveReleaseMode(rule);
   const releases = moving ? ['link', 'copy', 'first'] as const : [rule.output === 'copy' ? 'copy' : 'link', 'first'] as const;
-  const chosen = chosenCatalogs(rule, catalogs.data);
   const onlineSummary = online
     ? [t(`tagging.matchModes.${effectiveMatchMode(rule)}`), rule.preferCache ? t('sourceCache.prefer') : t('sourceCache.bypassed')].join(' · ')
     : rule.lookup ? undefined : t('folderAutomation.disabled');
@@ -318,7 +319,7 @@ function AlbumOptions({ rule, update }: {
     <>
       {namingLookup || rule.unifyAlbumMetadata ? (
         <Disclosure label={t('musicArchive.online')} summary={onlineSummary}
-          invalid={online && (catalogs.isError || !isCatalogChoiceValid(chosen, catalogs.data))}>
+          invalid={invalid}>
           <Checkbox label={t(namingLookup ? 'archiveAlbums.lookupReleaseDate' : 'musicArchive.selection.useOnline')}
             description={lookupHint}
             checked={rule.lookup} onChange={(event) => update({ lookup: event.currentTarget.checked })} />
@@ -392,7 +393,8 @@ function OutputFields({ rule, update }: { rule: Paths | AlbumPaths; update: (pat
   );
 }
 
-function Rule({ label, rule, scope, update, children }: {
+function Rule({ label, rule, scope, update, children, invalid }: {
+  invalid: boolean;
   label: string;
   rule: Paths | AlbumPaths;
   scope: string;
@@ -403,14 +405,30 @@ function Rule({ label, rule, scope, update, children }: {
   const album = 'discMode' in rule;
   const Icon = album ? IconDisc : IconMusic;
   const sample = Object.values(pathErrors(rule)).some(Boolean) ? null : preview(rule);
+  const summary = useRuleSummary(rule);
+  const id = useId();
+  const [opened, { toggle, open }] = useDisclosure(false);
+  useEffect(() => {
+    if (invalid && rule.enabled) open();
+  }, [invalid, rule.enabled, open]);
+  const expanded = rule.enabled && (opened || invalid);
   return (
     <section role="group" className={classes.rule} aria-label={label} data-enabled={rule.enabled}>
       <Group gap="xs" wrap="nowrap">
-        <Icon size={20} aria-hidden />
-        <Switch label={label} labelPosition="left" checked={rule.enabled} role="switch" classNames={{ root: classes.toggle }}
+        <button type="button" className={classes.ruleButton} aria-label={label} aria-expanded={expanded}
+          aria-controls={id} aria-describedby={rule.enabled ? `${id}-summary` : undefined}
+          disabled={!rule.enabled} aria-disabled={invalid || !rule.enabled} onClick={invalid ? undefined : toggle}>
+          <Icon size={20} aria-hidden />
+          <span>
+            <strong>{label}</strong>
+            {rule.enabled && <span id={`${id}-summary`} className={classes.ruleSummary}>{summary}</span>}
+          </span>
+          <IconChevronDown size={16} aria-hidden />
+        </button>
+        <Switch aria-label={label} checked={rule.enabled} role="switch" classNames={{ root: classes.toggle }}
           onChange={(event) => update({ enabled: event.currentTarget.checked })} />
       </Group>
-      <MotionDisclosure open={rule.enabled}>
+      <MotionDisclosure id={id} open={expanded}>
         <Stack gap={6} pt={6}>
           <Text size="sm">{scope}</Text>
           <div className={classes.example} aria-live="polite">
@@ -433,28 +451,34 @@ export function MusicArchiveFields({ value, onChange: commit, showErrors, source
   const onChange = (next: MusicArchiveForm) => commit(updateArchiveForm(value, next));
   const updateAlbums = (patch: Partial<AlbumPaths>) => onChange({ ...value, albums: { ...albums, ...patch } });
   const updateTracks = (patch: Partial<MusicArchiveForm['tracks']>) => onChange({ ...value, tracks: { ...tracks, ...patch } });
+  const catalogs = useCatalogs();
+  const chosen = chosenCatalogs(albums, catalogs.data);
+  const invalidCatalogs = albumLookupEnabled(albums)
+    && (catalogs.isError || !isCatalogChoiceValid(chosen, catalogs.data));
   const bothOff = !albums.enabled && !tracks.enabled;
   const all = !albums.enabled && tracks.includeAlbumTracks;
   const directoryError = (rule: Paths) => {
     const error = dispositionDirectoryError(value, rule, scopeDirectory);
     return showErrors || rule.unitSelection.directory !== null ? error : null;
   };
+  const invalid = (rule: Paths) => Boolean(directoryError(rule))
+    || (showErrors && Object.values(pathErrors(rule)).some(Boolean));
   return (
     <Stack gap="sm" className={classes.form}>
       {sourceDirectory !== undefined ? (
         <ArchiveScopeField form={value} sourceDirectory={sourceDirectory} onChange={onChange} />
       ) : null}
-      <Rule label={t('musicArchive.albums')} rule={albums} scope={t('musicArchive.albumScope')} update={updateAlbums}>
+      <Rule invalid={invalid(albums) || invalidCatalogs} label={t('musicArchive.albums')} rule={albums} scope={t('musicArchive.albumScope')} update={updateAlbums}>
         <UnitSelectionFields rule={albums} update={updateAlbums} directoryError={directoryError(albums)} />
         <AlbumMetadataFields rule={albums} update={updateAlbums} />
         <PathFields rule={albums} update={updateAlbums} showErrors={showErrors}>
           <DiscFields rule={albums} update={updateAlbums} showErrors={showErrors} />
         </PathFields>
         {albums.layout !== 'keep' ? (
-          <AlbumOptions rule={albums} update={updateAlbums} />
+          <AlbumOptions rule={albums} update={updateAlbums} chosen={chosen} invalid={invalidCatalogs} />
         ) : null}
       </Rule>
-      <Rule label={t('musicArchive.tracks')} rule={tracks} scope={t(all ? 'musicArchive.allScope' : 'musicArchive.trackScope')} update={updateTracks}>
+      <Rule invalid={invalid(tracks)} label={t('musicArchive.tracks')} rule={tracks} scope={t(all ? 'musicArchive.allScope' : 'musicArchive.trackScope')} update={updateTracks}>
         <MotionDisclosure open={!albums.enabled}>
           <NativeSelect label={t('musicArchive.trackRange')} value={all ? 'all' : 'loose'}
             data={[{ value: 'loose', label: t('musicArchive.trackScope') }, { value: 'all', label: t('musicArchive.allScope') }]}

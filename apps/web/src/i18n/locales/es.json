@@ -83,6 +83,7 @@
     "discogs": "Discogs"
   },
   "musicArchive": {
+    "sameName": "Mismo nombre",
     "title": "Archivar música",
     "submit": "Iniciar el archivado",
     "folderScope": "Carpeta completa, incluidas las subcarpetas",

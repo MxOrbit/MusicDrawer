@@ -83,6 +83,7 @@
     "discogs": "Discogs"
   },
   "musicArchive": {
+    "sameName": "Gleicher Name",
     "title": "Musik archivieren",
     "submit": "Archivierung starten",
     "folderScope": "Ganzer Ordner einschließlich Unterordner",

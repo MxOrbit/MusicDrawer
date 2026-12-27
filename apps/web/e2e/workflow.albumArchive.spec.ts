@@ -5,7 +5,7 @@ import { expectJobCounts, fileRow, inspector, knownJobIds, newJobSince, openJob,
 import { ALBUM_ARCHIVE_FIXTURE } from './support/fixture.ts';
 import { allItems, expectIdSelection, fileText, musicPath, pathExists, scanFolder } from './support/jobs.ts';
 import { text } from './support/text.ts';
-import { archiveRule, chooseArchiveDestination, openArchiveSection, useOfflineAlbumRule } from './support/ui.ts';
+import { openArchiveRule, archiveRule, chooseArchiveDestination, openArchiveSection, useOfflineAlbumRule } from './support/ui.ts';
 
 const { source, picks, destination, picksDestination, whole, complete, partial, companions } = ALBUM_ARCHIVE_FIXTURE;
 
@@ -13,7 +13,7 @@ test('archives a two-disc album with its attachments and splits another folder b
   await openLibrary(page, source);
   const panel = await openRunPanel(page, 'archive_music');
   await panel.getByRole('switch', { name: text('newJob.rememberConfiguration') }).uncheck();
-  const albums = archiveRule(panel, 'albums');
+  const albums = await openArchiveRule(panel, 'albums');
   await chooseArchiveDestination(albums, page, destination);
   await expect(albums.getByRole('combobox', { name: text('musicArchive.disc'), exact: true })).toHaveValue('auto');
   await expect(albums.getByText(text('musicArchive.discAutoHint'), { exact: true })).toBeVisible();
@@ -61,7 +61,7 @@ test('moves a full and a partial album selection while preserving the unselected
   await openLibrary(page, picks);
   const panel = await startSelectionAction(page, selected, text('musicArchive.title'));
   await expect(panel.locator('form').getByText(text('actions.scope', { count: 3 }), { exact: true })).toBeVisible();
-  const albums = archiveRule(panel, 'albums');
+  const albums = await openArchiveRule(panel, 'albums');
   await chooseArchiveDestination(albums, page, picksDestination);
   const layout = albums.getByRole('combobox', { name: text('musicArchive.folder'), exact: true });
   const layouts = await layout.locator('option').evaluateAll(options => options.map(option => (option as HTMLOptionElement).value));
@@ -152,7 +152,7 @@ test('keeps target extras across a valid source change and persists the switch b
   await expect(remember()).not.toBeChecked();
 
   await archiveRule(panel, 'albums').getByRole('switch', { name: text('musicArchive.albums'), exact: true }).uncheck();
-  await chooseArchiveDestination(archiveRule(panel, 'tracks'), page, target);
+  await chooseArchiveDestination(await openArchiveRule(panel, 'tracks'), page, target);
   const extras = panel.getByRole('checkbox', { name: text('musicArchive.scopeExtras'), exact: true });
   await extras.check();
 

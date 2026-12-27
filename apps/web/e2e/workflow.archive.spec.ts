@@ -5,7 +5,7 @@ import { showAllResults, expectJobCounts, expectReasonCounts, fileBrowser, fileR
 import { ARCHIVE_FIXTURE, wavFile } from './support/fixture.ts';
 import { allItems, expectIdSelection, fileText, jobStatus, musicPath, pathExists, readFolder, scanFolder } from './support/jobs.ts';
 import { text } from './support/text.ts';
-import { archiveRule, chooseArchiveDestination, openArchiveSection, useOfflineAlbumRule } from './support/ui.ts';
+import { openArchiveRule, archiveRule, chooseArchiveDestination, openArchiveSection, useOfflineAlbumRule } from './support/ui.ts';
 
 const { source, picks, destination, artists, picksArtists } = ARCHIVE_FIXTURE;
 
@@ -34,8 +34,8 @@ test('copies both album releases independently while moving loose tracks in the 
   await page.emulateMedia({ colorScheme: 'dark' });
   await openLibrary(page, input);
   const panel = await openRunPanel(page, 'archive_music');
-  const albums = archiveRule(panel, 'albums');
-  const tracks = archiveRule(panel, 'tracks');
+  const albums = await openArchiveRule(panel, 'albums');
+  const tracks = await openArchiveRule(panel, 'tracks');
   await expect(albums.getByRole('button', { name: text('musicArchive.edit'), exact: true })).toHaveAttribute('aria-expanded', 'false');
   const move = albums.getByRole('radio', { name: text('musicArchive.outputMove'), exact: true });
   await move.focus();
@@ -123,7 +123,7 @@ test('reports a skipped link collision then records the numbered link and lyrics
     await openLibrary(page, input);
     const panel = await openRunPanel(page, 'archive_music');
     await archiveRule(panel, 'albums').getByRole('switch', { name: text('musicArchive.albums'), exact: true }).uncheck();
-    const tracks = archiveRule(panel, 'tracks');
+    const tracks = await openArchiveRule(panel, 'tracks');
     await tracks.getByText(text('musicArchive.outputLink'), { exact: true }).click();
     await expect(tracks.getByText(text('musicArchive.linkRisk'), { exact: true })).toBeVisible();
     const policy = tracks.getByRole('combobox', { name: text('musicArchive.outputConflict'), exact: true });
@@ -161,8 +161,8 @@ test('reports a skipped link collision then records the numbered link and lyrics
 test('archives album and loose tracks together and preserves lyrics and occupied files', async ({ page, request }) => {
   await openLibrary(page, source);
   const panel = await openRunPanel(page, 'archive_music');
-  const albums = archiveRule(panel, 'albums');
-  const tracks = archiveRule(panel, 'tracks');
+  const albums = await openArchiveRule(panel, 'albums');
+  const tracks = await openArchiveRule(panel, 'tracks');
   await openArchiveSection(tracks, 'edit');
   await expect(tracks.getByRole('textbox', { name: text('archive.destination'), exact: true })).toHaveValue(text('directoryPicker.root'));
   await expect(tracks.getByText(new RegExp(`^${text('musicArchive.trackScope')}`))).toBeVisible();
@@ -227,7 +227,7 @@ test('archives only the selected files and tags them from their new folders', as
   await expect(panel.locator('form').getByText(text('actions.scope', { count: 2 }), { exact: true })).toBeVisible();
   await expect(panel.getByText(text('musicArchive.selectedHint'), { exact: true })).toBeVisible();
   const albums = archiveRule(panel, 'albums');
-  const tracks = archiveRule(panel, 'tracks');
+  const tracks = await openArchiveRule(panel, 'tracks');
   await expect(panel.getByRole('radiogroup', { name: text('musicArchive.scopeLabel'), exact: true })).toHaveCount(0);
   await albums.getByRole('switch', { name: text('musicArchive.albums'), exact: true }).uncheck();
   await tracks.getByRole('combobox', { name: text('musicArchive.trackRange'), exact: true }).selectOption('all');
@@ -297,7 +297,7 @@ test('rejects a reviewed selection if a file was replaced before submission', as
   const panel = await startSelectionAction(page, ['first.wav', 'second.wav'], text('musicArchive.title'));
   await expect(panel.getByText(text('actions.scope', { count: 2 }), { exact: true }).first()).toBeVisible();
   await archiveRule(panel, 'albums').getByRole('switch', { name: text('musicArchive.albums'), exact: true }).uncheck();
-  const tracks = archiveRule(panel, 'tracks');
+  const tracks = await openArchiveRule(panel, 'tracks');
   await openArchiveSection(tracks, 'edit');
   await tracks.getByRole('combobox', { name: text('musicArchive.folder'), exact: true }).selectOption('keep');
   await tracks.getByRole('combobox', { name: text('musicArchive.name'), exact: true }).selectOption('{title}');

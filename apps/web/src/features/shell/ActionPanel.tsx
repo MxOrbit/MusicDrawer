@@ -14,6 +14,7 @@ import { errorLabel } from '../jobs/labels';
 import { useCreateJob } from '../jobs/queries';
 import { DirectoryPicker } from '../library/DirectoryPicker';
 import { MusicArchiveFields } from '../musicArchive/MusicArchiveFields';
+import { ArchiveSummary } from '../musicArchive/ArchiveSummary';
 import {
   archiveDecisionRisks, archiveExtrasUnavailable, chosenCatalogs, defaultMusicArchiveForm,
   isMusicArchiveFormValid, needsCatalogs, toMusicArchiveForm, toMusicArchiveOptions, type MusicArchiveForm,
@@ -232,6 +233,7 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
                 sourceDirectory={sourceDirectory} scopeDirectory={directory} />
             )}
             {attempted && !archiveValid && !noRule ? <Alert role="alert" color="red">{t('musicArchive.invalid')}</Alert> : null}
+            {archive && <ArchiveSummary value={archive} />}
           </Stack>
 
           {createJob.isError ? (

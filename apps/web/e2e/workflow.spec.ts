@@ -4,7 +4,7 @@ import { copiedPaths, expectJobCounts, fileBrowser, fileRow, jobIdFromUrl, known
 import { COLLISION_PAIRS, EXPECTED_RENAME, EXPECTED_SCAN, FIXTURE_DIRECTORY, UNTAGGED_FILES } from './support/fixture.ts';
 import { allItems, pathExists } from './support/jobs.ts';
 import { text } from './support/text.ts';
-import { archiveRule, openArchiveSection } from './support/ui.ts';
+import { openArchiveRule, openArchiveSection } from './support/ui.ts';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -28,7 +28,7 @@ test('scans a folder that was never scanned and lists what the scan read', async
 test('renames from existing tags and selects exactly the missing-tag files across pages', async ({ page, request }) => {
   const renameId = await startFolderJob(page, request, FIXTURE_DIRECTORY, 'archive_music', async panel => {
     for (const branch of ['albums', 'tracks'] as const) {
-      const rule = archiveRule(panel, branch);
+      const rule = await openArchiveRule(panel, branch);
       await openArchiveSection(rule, 'edit');
       await rule.getByRole('combobox', { name: text('musicArchive.folder'), exact: true }).selectOption('keep');
       await rule.getByRole('combobox', { name: text('musicArchive.name'), exact: true }).selectOption(branch === 'albums' ? '{track} - {title}' : '{artist} - {title}');

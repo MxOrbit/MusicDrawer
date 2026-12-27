@@ -1,4 +1,5 @@
 export const musicArchive = {
+  sameName: 'Same name',
   title: 'Archive music',
   submit: 'Start archiving',
   folderScope: 'Entire folder, including subfolders',

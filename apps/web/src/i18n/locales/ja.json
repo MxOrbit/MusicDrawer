@@ -83,6 +83,7 @@
     "discogs": "Discogs"
   },
   "musicArchive": {
+    "sameName": "同名ファイル",
     "title": "音楽を整理",
     "submit": "整理を開始",
     "folderScope": "フォルダー全体（サブフォルダーを含む）",

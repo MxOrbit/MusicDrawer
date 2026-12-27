@@ -9,6 +9,7 @@ import { filterReasonsFor } from '../jobs/labels';
 import { RunZone } from '../files/FileRow';
 import { ActionPanel } from '../shell/ActionPanel';
 import type { ActionTarget } from '../shell/inspectorRequest';
+import { ArchiveSummary } from './ArchiveSummary';
 import { musicArchive as copy } from './en';
 import { defaultMusicArchiveForm, toMusicArchiveOptions } from './options';
 
@@ -30,10 +31,54 @@ function setup(target: ActionTarget = { kind: 'folder', directory: 'Inbox' }, ex
   return { ...fake, user: userEvent.setup() };
 }
 
-it('keeps both examples and the automatic attachment risk visible with collapsed settings', async () => {
+it('summarizes only active consequences when changing output or disabling a rule', () => {
+  const value = defaultMusicArchiveForm();
+  value.albums.destination = 'Library';
+  value.albums.unitSelection = { strategy: 'merge', disposition: 'delete', directory: null };
+  value.tracks.enabled = false;
+  const { api } = createFakeApi({ jobs: [], items: {} });
+  const summary = () => <Providers api={api}><ArchiveSummary value={value} /></Providers>;
+  const { container, rerender } = render(summary());
+  expect(container).toHaveTextContent('/Library');
+  expect(container).toHaveTextContent(copy.selection.strategy.merge);
+  expect(container).toHaveTextContent(copy.selection.disposition.delete);
+  expect(container).not.toHaveTextContent(copy.tracks);
+  value.albums.output = 'link';
+  rerender(summary());
+  expect(container).toHaveTextContent(copy.outputLink);
+  expect(container).not.toHaveTextContent(copy.selection.strategy.merge);
+  expect(container).not.toHaveTextContent(copy.selection.disposition.delete);
+  value.albums.enabled = false;
+  rerender(summary());
+  expect(container).not.toHaveTextContent(copy.albums);
+});
+
+it('reveals invalid templates on submit even after collapsing the rule', async () => {
+  const { user, created } = setup();
+  const albums = within(await screen.findByRole('group', { name: copy.albums }));
+  const toggle = albums.getByRole('button', { name: copy.albums });
+  await user.click(toggle);
+  await user.click(albums.getByRole('button', { name: copy.edit }));
+  await user.selectOptions(albums.getByRole('combobox', { name: copy.name }), 'custom');
+  const field = { name: appI18n.t('archive.filenameTemplate') };
+  await user.clear(albums.getByRole('textbox', field));
+  await user.click(toggle);
+  await user.click(screen.getByRole('button', { name: copy.submit }));
+  expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  expect(albums.getByRole('textbox', field)).toHaveAttribute('aria-invalid', 'true');
+  expect(created).toHaveLength(0);
+});
+
+it('shows both examples after expanding the rules and keeps attachment risk in sync', async () => {
   const { user, created } = setup();
   const albums = within(await screen.findByRole('group', { name: copy.albums }));
   const tracks = within(screen.getByRole('group', { name: copy.tracks }));
+  const toggle = albums.getByRole('button', { name: copy.albums });
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  expect(toggle).toHaveTextContent(copy.conflictKeepBoth);
+  expect(albums.queryByRole('radio', { name: copy.outputMove })).toBeNull();
+  await user.click(albums.getByRole('button', { name: copy.albums }));
+  await user.click(tracks.getByRole('button', { name: copy.tracks }));
   expect(albums.getByText('/Mira Lane/Night Train/CD2/take03.flac')).toBeVisible();
   expect(tracks.getByText('/Mira Lane/take03.flac')).toBeVisible();
   expect(screen.getAllByRole('note')).toHaveLength(1);
@@ -65,6 +110,7 @@ it('opens the normal form for a frozen selection and submits only effective reme
     } }],
   });
   const albums = within(await screen.findByRole('group', { name: copy.albums }));
+  await user.click(albums.getByRole('button', { name: copy.albums }));
   expect(screen.getByText(copy.selectedScope)).toBeVisible();
   expect(screen.queryByText(copy.folderScope)).toBeNull();
   expect(screen.queryByText(copy.scopeLabel)).not.toBeInTheDocument();
@@ -96,6 +142,7 @@ it('remembers the complete album settings with the strict mode required by onlin
     jobConfigurations: [{ directory: 'Inbox', config: { kind: 'archive_music', archive_music: toMusicArchiveOptions(form) } }],
   });
   const albums = within(await screen.findByRole('group', { name: copy.albums }));
+  await user.click(albums.getByRole('button', { name: copy.albums }));
   const remember = await screen.findByRole('switch', { name: 'Remember this configuration' });
   await waitFor(() => expect(remember).toBeEnabled());
   expect(screen.getAllByRole('switch', { name: 'Remember this configuration' })).toHaveLength(1);
@@ -116,10 +163,12 @@ it('remembers the complete album settings with the strict mode required by onlin
   });
 });
 
-it('uses independent output and conflict settings above the fold and activates submission explicitly', async () => {
+it('uses independent output and conflict settings inside each rule and activates submission explicitly', async () => {
   const { user, created } = setup();
   const albums = within(await screen.findByRole('group', { name: copy.albums }));
+  await user.click(albums.getByRole('button', { name: copy.albums }));
   const tracks = within(screen.getByRole('group', { name: copy.tracks }));
+  await user.click(tracks.getByRole('button', { name: copy.tracks }));
   expect(albums.getByRole('button', { name: copy.edit })).toHaveAttribute('aria-expanded', 'false');
   expect(albums.getByRole('radio', { name: copy.outputMove })).toBeChecked();
   await user.click(albums.getByText(copy.outputCopy, { exact: true }));
@@ -165,6 +214,7 @@ it('requires explicit activation to submit when editing in-place templates', asy
   const albums = within(await screen.findByRole('group', { name: copy.albums }));
   albums.getByRole('switch').focus();
   await user.keyboard('{Enter}');
+  await user.click(albums.getByRole('button', { name: copy.albums }));
   await user.click(albums.getByRole('button', { name: copy.edit }));
   await user.selectOptions(albums.getByRole('combobox', { name: copy.folder }), 'keep');
   await user.selectOptions(albums.getByRole('combobox', { name: copy.name }), 'custom');
@@ -211,6 +261,7 @@ it('revokes the opt-in when a destination is hidden, restored or replaced', asyn
   const albums = within(await screen.findByRole('group', { name: copy.albums }));
   await user.click(albums.getByRole('switch'));
   const tracks = within(screen.getByRole('group', { name: copy.tracks }));
+  await user.click(tracks.getByRole('button', { name: copy.tracks }));
   await user.click(tracks.getByRole('button', { name: copy.edit }));
   const layout = tracks.getByRole('combobox', { name: copy.folder });
   const extras = () => screen.getByRole('checkbox', { name: copy.scopeExtras });

@@ -68,7 +68,7 @@ export interface MusicArchiveForm {
   updateCue: boolean;
 }
 
-function unitSelection(rule: Paths): UnitSelectionForm {
+export function unitSelection(rule: Paths): UnitSelectionForm {
   const { output, unitSelection: selection } = rule;
   const strategy = !rule.enabled || rule.layout === 'keep' || (output === 'link' && selection.strategy === 'merge')
     ? 'independent' : selection.strategy;
