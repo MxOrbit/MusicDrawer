@@ -1,4 +1,7 @@
 {
+  "runSummary": {
+    "reviewFailed": "실패한 파일 {{value}}개 확인"
+  },
   "automationSetup": {
     "start": "폴더 선택 → 트리거 설정 → 실행할 작업 선택",
     "next": "저장 후 폴더 카드에서 ‘{{plan}}’을 눌러 트리거를 설정하고 작업 단계를 추가하세요.",

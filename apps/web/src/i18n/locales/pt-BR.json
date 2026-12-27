@@ -1,4 +1,7 @@
 {
+  "runSummary": {
+    "reviewFailed": "Revisar arquivos com falha: {{value}}"
+  },
   "automationSetup": {
     "start": "Escolha uma pasta → Configure um gatilho → Escolha as tarefas",
     "next": "Depois de salvar, clique em “{{plan}}” no cartão da pasta para configurar gatilhos e adicionar etapas.",

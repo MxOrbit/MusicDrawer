@@ -1,4 +1,7 @@
 {
+  "runSummary": {
+    "reviewFailed": "Vérifier les fichiers en échec : {{value}}"
+  },
   "automationSetup": {
     "start": "Choisir un dossier → Définir un déclencheur → Choisir les tâches",
     "next": "Après l’enregistrement, cliquez sur « {{plan}} » sur la fiche du dossier pour définir les déclencheurs et ajouter des étapes.",

@@ -2,7 +2,8 @@ import { render, screen, within } from '@testing-library/react';
 import { expect, it } from 'vitest';
 import type { JobStage } from '../../api/types';
 import { Providers } from '../../app/Providers';
-import { createFakeApi } from '../../test/fakeApi';
+import { createFakeApi, makeJob } from '../../test/fakeApi';
+import { JobStateLine } from '../queue/JobStateLine';
 import { RunProgress } from './RunProgress';
 
 it('estimates only active, measurable stages in the expanded view after warm-up', () => {
@@ -75,4 +76,33 @@ it('keeps phase progress mounted when reordered or made indeterminate and settle
   rerender(view([{ ...executing, completed: 26, state: 'finished' }]));
   expect(screen.queryByRole('progressbar', { name: 'Processing' })).toBeNull();
   expect(screen.getByText('26 / 100 confirmed')).toBeInTheDocument();
+});
+
+it('keeps finished stages and rates in details while the queue shows current progress or a result', () => {
+  const { api } = createFakeApi({ jobs: [], items: {} });
+  const done: JobStage = { phase: 'enumerating', state: 'finished', completed: 0, total: null, elapsed_ms: 1000, units_per_second: null };
+  const active: JobStage = { ...done, phase: 'executing', state: 'active', completed: 2, total: 3, units_per_second: 2 };
+  const view = (finished: boolean) => {
+    const job = makeJob({
+      state: finished ? 'finished' : 'running', unchanged: 3,
+      stages: [done, { ...active, state: finished ? 'finished' : 'active' }],
+    });
+    return (
+      <Providers api={api}>
+        <section aria-label="Queue"><JobStateLine job={job} compact /></section>
+        <section aria-label="Details"><RunProgress stages={job.stages} /></section>
+      </Providers>
+    );
+  };
+  const { rerender } = render(view(false));
+  const queue = within(screen.getByRole('region', { name: 'Queue' }));
+  const details = within(screen.getByRole('region', { name: 'Details' }));
+  expect(queue.getByRole('progressbar', { name: 'Processing' })).toBeVisible();
+  expect(queue.queryByText('Finding files')).toBeNull();
+  expect(queue.queryByText(/per second/)).toBeNull();
+  rerender(view(true));
+  expect(queue.queryByRole('list')).toBeNull();
+  expect(queue.getByText('3 files')).toBeVisible();
+  expect(details.getByText('Finding files')).toBeVisible();
+  expect(details.getByText(/per second/)).toBeVisible();
 });

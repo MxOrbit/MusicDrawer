@@ -1,4 +1,7 @@
 {
+  "runSummary": {
+    "reviewFailed": "Revisar archivos con errores: {{value}}"
+  },
   "automationSetup": {
     "start": "Elige una carpeta → Configura un activador → Elige las tareas",
     "next": "Después de guardar, pulsa «{{plan}}» en la tarjeta de la carpeta para configurar activadores y añadir pasos.",

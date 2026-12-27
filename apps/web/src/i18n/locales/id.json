@@ -1,4 +1,7 @@
 {
+  "runSummary": {
+    "reviewFailed": "Periksa file yang gagal: {{value}}"
+  },
   "automationSetup": {
     "start": "Pilih folder → Atur pemicu → Pilih tugas yang akan dijalankan",
     "next": "Setelah menyimpan, klik “{{plan}}” pada kartu folder untuk mengatur pemicu dan menambahkan langkah tugas.",

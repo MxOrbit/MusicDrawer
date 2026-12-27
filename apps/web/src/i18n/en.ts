@@ -2,6 +2,9 @@ import { archiveSelectionReasons, musicArchive } from '../features/musicArchive/
 import { rules } from '../features/rules/en.ts';
 
 export const en = {
+  runSummary: {
+    reviewFailed: 'Review failed files: {{value}}',
+  },
   automationSetup: {
     start: 'Choose a folder → Set a trigger → Choose which tasks to run',
     next: 'After saving, click “{{plan}}” on the folder card to set triggers and add task steps.',

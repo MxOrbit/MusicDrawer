@@ -1,4 +1,7 @@
 {
+  "runSummary": {
+    "reviewFailed": "Fehlgeschlagene Dateien prüfen: {{value}}"
+  },
   "automationSetup": {
     "start": "Ordner auswählen → Auslöser festlegen → Aufgaben auswählen",
     "next": "Klicke nach dem Speichern auf der Ordnerkarte auf „{{plan}}“, um Auslöser festzulegen und Schritte hinzuzufügen.",

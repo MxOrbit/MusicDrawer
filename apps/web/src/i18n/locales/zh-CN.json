@@ -1,4 +1,7 @@
 {
+  "runSummary": {
+    "reviewFailed": "查看失败的 {{value}} 个文件"
+  },
   "automationSetup": {
     "start": "选择目录 → 设置触发条件 → 选择要执行的任务",
     "next": "保存后，在目录卡片上点击「{{plan}}」，设置触发条件并添加任务步骤。",

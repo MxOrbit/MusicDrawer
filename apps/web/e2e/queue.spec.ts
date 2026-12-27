@@ -107,7 +107,7 @@ test('keeps stages mounted as partial waits become a full wait', async ({ page }
   const fillRatio = await fill.evaluate((el) => el.getBoundingClientRect().width / el.parentElement!.getBoundingClientRect().width);
   expect(fillRatio).toBeCloseTo(execution.completed / execution.total, 3);
   await expect(known.locator('..')).toContainText(text('runProgress.elapsed', { time: '01:00' }));
-  await expect(known.locator('..')).toContainText(text('runProgress.rate', { rate: 20.77 }));
+  await expect(known.locator('..')).not.toContainText(text('runProgress.rate', { rate: 20.77 }));
   await expect(unknown.locator('..')).toHaveAttribute('data-state', 'active');
   await expect(unknown).toHaveAttribute('data-test-observed-progress', 'original');
 

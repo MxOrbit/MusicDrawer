@@ -95,7 +95,7 @@ function StageProgress({ stage, compact, cancelling, running }: {
             immediate={immediate}
           />
         </Text>
-        {(reserveEstimate || units_per_second != null) && (
+        {(reserveEstimate || (!compact && units_per_second != null)) && (
           <Text component="span" size="xs" c="dimmed" className={reserveEstimate ? classes.rate : undefined}>
             {units_per_second != null && (
               <AnimatedNumber

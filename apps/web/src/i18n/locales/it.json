@@ -1,4 +1,7 @@
 {
+  "runSummary": {
+    "reviewFailed": "Controlla i file non riusciti: {{value}}"
+  },
   "automationSetup": {
     "start": "Scegli una cartella → Imposta un trigger → Scegli le attività",
     "next": "Dopo il salvataggio, fai clic su «{{plan}}» nella scheda della cartella per impostare i trigger e aggiungere passaggi.",

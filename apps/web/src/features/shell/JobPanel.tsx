@@ -1,6 +1,7 @@
 import { Alert, Button, Group, Loader, Stack, Text } from '@mantine/core';
 import { useTranslation } from 'react-i18next';
 import { useMatch } from 'react-router';
+import { RunProgress } from '../jobs/RunProgress';
 import { JobAttempts } from '../jobs/JobAttempts';
 import { JobFailureAlert } from '../jobs/FileDiagnostics';
 import { JobRecoveryNotice } from '../jobs/JobRecoveryNotice';
@@ -23,8 +24,9 @@ export function JobPanel({ jobId, onClose }: { jobId: string; onClose: () => voi
         {job.data !== undefined ? (
           <Stack gap="lg">
             <RunStatusBadges run={job.data} />
+            <RunProgress stages={job.data.stages} running={job.data.state === 'running'} />
             {onJobPage ? null : <>
-              <JobStateLine job={job.data} />
+              <JobStateLine job={job.data} hideStages />
               <JobFailureAlert job={job.data} />
               <JobRecoveryNotice job={job.data} />
             </>}
