@@ -5,7 +5,6 @@ mod sqlite;
 use anyhow::{Result, bail, ensure};
 use serde::de::DeserializeOwned;
 use sqlx::{ColumnIndex, Decode, PgPool, Row, SqlitePool, Type};
-use std::collections::BTreeMap;
 
 use crate::domain::{
     diagnostics::{FileError, JobFileDetails},
@@ -667,49 +666,6 @@ impl Store {
             let rows = query.fetch_all(&mut *tx).await?;
             tx.commit().await?;
             rows.iter().map(decode_item).collect()
-        })
-    }
-
-    pub async fn reason_counts(&self, id: &str) -> Result<BTreeMap<String, i64>> {
-        use crate::domain::organization::album_root_for;
-        use futures_util::TryStreamExt;
-        use std::collections::HashSet;
-
-        with_pool!(&self.pool, pool, {
-            let mut tx = pool.begin().await?;
-            let mut counts = BTreeMap::new();
-            let mut folders = HashSet::new();
-            {
-                let mut rows = sqlx::query_as::<_, (String, i64, Option<String>)>(
-                    "SELECT reason, COUNT(*), CASE WHEN reason = 'album_mixed_releases'
-                        THEN actual_path END AS mixed_path
-                     FROM job_items WHERE job_id = $1 AND reason IS NOT NULL
-                     GROUP BY reason, mixed_path
-                     UNION ALL
-                     SELECT a.reason, COUNT(*), NULL FROM job_album_actions a
-                     JOIN job_items i ON i.id = a.result_id
-                     WHERE i.job_id = $1 AND i.reason IS DISTINCT FROM a.reason GROUP BY a.reason
-                     UNION ALL
-                     SELECT 'missing_tags', COUNT(*), NULL FROM job_items i
-                     WHERE i.job_id = $1 AND i.reason IS DISTINCT FROM 'missing_tags'
-                       AND i.missing <> '[]'
-                       AND EXISTS (SELECT 1 FROM jobs WHERE id = $1 AND kind = 'archive_music')
-                     HAVING COUNT(*) > 0",
-                )
-                .bind(id)
-                .fetch(&mut *tx);
-                while let Some((reason, count, path)) = rows.try_next().await? {
-                    *counts.entry(reason).or_insert(0) += count;
-                    if let Some(path) = path {
-                        folders.insert(album_root_for(&path));
-                    }
-                }
-            }
-            if !folders.is_empty() {
-                counts.insert("album_mixed_directories".into(), folders.len() as i64);
-            }
-            tx.commit().await?;
-            Ok(counts)
         })
     }
 

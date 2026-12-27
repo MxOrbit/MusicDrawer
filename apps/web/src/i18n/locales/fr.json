@@ -1606,16 +1606,17 @@
     "refine": "Modifier les tags"
   },
   "outcome": {
+    "removeRestriction": "Retirer le filtre de résultat",
+    "expandReason": "Tous les résultats · {{value}} correspondances",
     "all": "Tous les résultats {{formatted}}",
     "byReason": "Filtrer par motif",
     "noData": "Aucune donnée",
     "noneSelectedHint": "Aucun type de résultat n’est sélectionné, donc aucun résultat n’est affiché.",
     "showAll": "Afficher tous les résultats",
     "reset": "Rétablir par défaut",
-    "wholeJob": "Les nombres portent sur toute la tâche, pas sur la recherche ou les filtres de tags actuels.",
+    "wholeJob": "Les totaux par résultat couvrent toute la tâche. Les nombres par motif tiennent compte des résultats sélectionnés, de la recherche et des tags.",
     "blocked": "Bloqué par des fichiers associés",
-    "needsReview": "Vérification manuelle requise",
-    "byIssue": "Filtrer par problème"
+    "needsReview": "Vérification manuelle requise"
   },
   "observation": {
     "discovered": "Nouveau",

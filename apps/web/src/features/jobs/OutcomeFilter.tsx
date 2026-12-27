@@ -1,12 +1,17 @@
 import { Button, Chip, NativeSelect, Text } from '@mantine/core';
+import { useQuery } from '@tanstack/react-query';
 import { useDebouncedCallback } from '@mantine/hooks';
 import { useEffect, useRef, useState, type MouseEvent, type PointerEvent, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { Job, JobOutcome, JobOutcomeCount, ReasonCounts } from '../../api/types';
+import { useApi } from '../../api/ApiProvider';
+import { isJobActive, type Job, type JobOutcome, type JobOutcomeCount, type ReasonCounts } from '../../api/types';
+import { jobView, useViewState } from '../console/viewStore';
+import { jobListQuery } from '../files/model';
 import { useFormatters } from '../../i18n/format';
 import { filterReasonsFor, reasonLabel } from './labels';
+import { jobKeys } from './queries';
 import {
-  applicableOutcomes, ISSUE_OUTCOMES, orderedOutcomes, OUTCOME_COLORS, outcomeLabel, sameOutcomes, type IssueOutcome, type OutcomeChoice,
+  applicableOutcomes, orderedOutcomes, OUTCOME_COLORS, outcomeLabel, sameOutcomes, type OutcomeChoice,
 } from './outcomes';
 import classes from '../pages/Page.module.css';
 import chipClasses from './OutcomeFilter.module.css';
@@ -43,7 +48,6 @@ export interface OutcomeFilterProps {
   reasonRef?: Ref<HTMLSelectElement>;
   hasBusyTimeouts?: boolean;
   onOutcomes: (outcomes: JobOutcome[]) => void;
-  onIssue: (outcome: IssueOutcome | null) => void;
   onPendingChange: (pending: boolean) => void;
   /** Shows every result type of the job, also types that appear later. The reason goes too, because it would still hide rows. */
   onShowAll: () => void;
@@ -51,7 +55,7 @@ export interface OutcomeFilterProps {
 }
 
 /** Which result types of a job the list shows. Every type is its own checkbox, so any mix can be chosen. */
-export function OutcomeFilter({ job, outcomes, counts, reason, reasonCounts, reasonRef, hasBusyTimeouts, onOutcomes, onIssue, onPendingChange, onShowAll, onReason }: OutcomeFilterProps) {
+export function OutcomeFilter({ job, outcomes, counts, reason, reasonCounts, reasonRef, hasBusyTimeouts, onOutcomes, onPendingChange, onShowAll, onReason }: OutcomeFilterProps) {
   const { t } = useTranslation();
   const format = useFormatters();
   const perOutcome = new Map(counts?.map(({ outcome, count }) => [outcome, count]));
@@ -76,8 +80,8 @@ export function OutcomeFilter({ job, outcomes, counts, reason, reasonCounts, rea
     return () => onPendingChange(false);
   }, [pending, onPendingChange]);
   const allOn = reason === '' && offered.every((outcome) => shown.includes(outcome));
-  const issue = outcomes !== 'all' && outcomes.length === 1
-    ? ISSUE_OUTCOMES.find((outcome) => outcome === outcomes[0]) : undefined;
+  const [state, update] = useViewState(jobView(job.id));
+  const restricted = checked.length < offered.length;
   const recorded = Object.entries(reasonCounts ?? {})
     // Tagging already has an outcome chip for results with no data.
     .filter(([code, count]) => code !== 'tag_no_data' && count > 0)
@@ -87,6 +91,23 @@ export function OutcomeFilter({ job, outcomes, counts, reason, reasonCounts, rea
     : filterReasonsFor(job.kind);
   // Counts arrive separately. Keep the existing options at the same positions when they do.
   const reasons = [...new Set([...offeredReasons, ...recorded, ...(reason ? [reason] : [])])];
+
+  const hasFilters = state.search !== '' || state.conditions.length > 0;
+  const excludesRows = counts?.some(({ outcome, count }) => count > 0 && !checked.includes(outcome)) ?? restricted;
+  const scoped = excludesRows || hasFilters;
+  const api = useApi();
+  // Each reason is a possible replacement for the current one. Changing it reuses the same counts.
+  const query = jobListQuery({ ...state, reason: '' });
+  const filtered = useQuery({
+    queryKey: [...jobKeys.reasonCounts(job.id), query],
+    queryFn: ({ signal }) => api.getReasonCounts(job.id, signal, query),
+    enabled: scoped && reasons.length > 0 && !pending && !isJobActive(job),
+    retry: false,
+  });
+  const matches = pending ? undefined : scoped ? filtered.data : reasonCounts;
+  const totalForReason = reasonCounts?.[reason] ?? 0;
+  const conflict = reason && restricted && totalForReason > 0
+    && matches !== undefined && (matches[reason] ?? 0) === 0;
 
   const commit = (from: Outcomes, next: readonly JobOutcome[]) => {
     setPreview(null);
@@ -167,26 +188,6 @@ export function OutcomeFilter({ job, outcomes, counts, reason, reasonCounts, rea
       >
         {total === undefined ? t('outcome.showAll') : t('outcome.all', { count: total, formatted: format.number(total) })}
       </Button>
-      <NativeSelect
-        size="xs"
-        classNames={{ root: chipClasses.reason, input: chipClasses.reasonInput }}
-        aria-label={t('outcome.byIssue', { defaultValue: 'Filter by issue' })}
-        value={issue ?? ''}
-        onChange={(event) => {
-          gesture.current = null;
-          commitLater.cancel();
-          setPreview(null);
-          mouseActivation.current = false;
-          onIssue(ISSUE_OUTCOMES.find((outcome) => outcome === event.currentTarget.value) ?? null);
-        }}
-        data={[
-          { value: '', label: t('outcome.byIssue', { defaultValue: 'Filter by issue' }) },
-          ...ISSUE_OUTCOMES.map((outcome) => ({
-            value: outcome,
-            label: t('fileOrganization.reasonCount', { reason: outcomeLabel(t, job.kind, outcome), value: countFor(outcome) }),
-          })),
-        ]}
-      />
       {reasons.length > 0 ? (
         <NativeSelect
           ref={reasonRef}
@@ -199,14 +200,20 @@ export function OutcomeFilter({ job, outcomes, counts, reason, reasonCounts, rea
             { value: '', label: t('outcome.byReason') },
             ...reasons.map((code) => {
               const label = reasonLabel(t, code);
-              const count = reasonCounts?.[code] ?? 0;
+              const count = matches?.[code] ?? 0;
+              const value = matches && (count > 0 || reasonCounts?.[code]) ? format.number(count) : '';
               return {
                 value: code,
-                label: count > 0 ? t('fileOrganization.reasonCount', { reason: label, value: format.number(count) }) : label,
+                label: value ? t('fileOrganization.reasonCount', { reason: label, value }) : label,
               };
             }),
           ]}
         />
+      ) : null}
+      {conflict ? (
+        <Button size="compact-sm" variant="light" onClick={() => update({ outcomes: 'all' })}>
+          {hasFilters ? t('outcome.removeRestriction') : t('outcome.expandReason', { value: format.number(totalForReason) })}
+        </Button>
       ) : null}
       <Text size="xs" c="dimmed">{t('outcome.wholeJob')}</Text>
     </div>

@@ -1568,16 +1568,17 @@
     "refine": "Tags bearbeiten"
   },
   "outcome": {
+    "removeRestriction": "Ergebnisfilter aufheben",
+    "expandReason": "Alle Ergebnisse · {{value}} Treffer",
     "all": "Alle Ergebnisse {{formatted}}",
     "byReason": "Nach Grund filtern",
     "noData": "Keine Daten",
     "noneSelectedHint": "Es ist kein Ergebnistyp ausgewählt, deshalb werden keine Ergebnisse angezeigt.",
     "showAll": "Alle Ergebnisse anzeigen",
     "reset": "Auf Standard zurücksetzen",
-    "wholeJob": "Die Zahlen gelten für den ganzen Auftrag, nicht für die aktuelle Suche oder die Tag-Filter.",
+    "wholeJob": "Die Ergebnistypen zeigen die Gesamtzahlen des Auftrags. Die Gründe berücksichtigen Ergebnistypen, Suche und Tags.",
     "blocked": "Durch zugehörige Dateien blockiert",
-    "needsReview": "Manuelle Prüfung erforderlich",
-    "byIssue": "Nach Problem filtern"
+    "needsReview": "Manuelle Prüfung erforderlich"
   },
   "observation": {
     "discovered": "Neu",

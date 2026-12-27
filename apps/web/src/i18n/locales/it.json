@@ -1606,16 +1606,17 @@
     "refine": "Modifica tag"
   },
   "outcome": {
+    "removeRestriction": "Rimuovi il filtro sul risultato",
+    "expandReason": "Tutti i risultati · {{value}} corrispondenze",
     "all": "Tutti i risultati {{formatted}}",
     "byReason": "Filtra per motivo",
     "noData": "Nessun dato",
     "noneSelectedHint": "Nessun tipo di risultato è selezionato, quindi non viene mostrato alcun risultato.",
     "showAll": "Mostra tutti i risultati",
     "reset": "Ripristina predefiniti",
-    "wholeJob": "I conteggi riguardano l’intero lavoro, non la ricerca o i filtri tag attuali.",
+    "wholeJob": "I totali per esito riguardano tutta l’attività. I conteggi per motivo tengono conto degli esiti selezionati, della ricerca e dei tag.",
     "blocked": "Bloccato da file correlati",
-    "needsReview": "Revisione manuale necessaria",
-    "byIssue": "Filtra per problema"
+    "needsReview": "Revisione manuale necessaria"
   },
   "observation": {
     "discovered": "Nuovo",

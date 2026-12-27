@@ -434,6 +434,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** Count reasons across the whole run by default, or within the supplied file filters. */
         get: operations["reason_counts"];
         put?: never;
         post?: never;
@@ -3974,7 +3975,31 @@ export interface operations {
     };
     reason_counts: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Directory relative to the music root. Empty selects the root. */
+                directory?: string;
+                /** @description Case-insensitive substring of the filename or path. Library searches also match track titles and album names. */
+                q?: string;
+                title?: string;
+                artist?: string;
+                album?: string;
+                album_artist?: string;
+                date?: string;
+                disc?: number;
+                track?: number;
+                /** @description Restrict job results by the reason recorded during the run. */
+                reason?: string;
+                /** @description Restrict job results by their status during the run. */
+                status?: components["schemas"]["ItemStatus"];
+                /** @description Restrict library-scan results by their observed change. */
+                observation?: components["schemas"]["InventoryChange"];
+                /** @description Comma-separated job outcomes. A row can match any selected outcome. An empty value matches none. */
+                outcomes?: string;
+                /** @description Include normally hidden no-op job results. */
+                include_unchanged?: boolean;
+                offset?: number;
+                limit?: number;
+            };
             header?: never;
             path: {
                 id: string;
@@ -3991,6 +4016,14 @@ export interface operations {
                     "application/json": {
                         [key: string]: number;
                     };
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             404: {

@@ -212,6 +212,19 @@ async fn archive_moves_loose_tracks_and_can_tag_only_its_missing_results() -> Re
         counts,
         json!({"album_track_excluded":1,"album_collision_kept":1,"missing_tags":1})
     );
+    for (query, expected) in [
+        (
+            "outcomes=updated&q=occupied",
+            json!({"album_collision_kept":1}),
+        ),
+        ("outcomes=failed&q=occupied", json!({})),
+        ("outcomes=missing_tags", json!({"missing_tags":1})),
+        ("outcomes=", json!({})),
+    ] {
+        let uri = format!("/api/jobs/{}/reason-counts?{query}", job.id);
+        let result = request(&app, "GET", &uri, Value::Null).await?;
+        assert_eq!(result, (StatusCode::OK, expected), "{query}");
+    }
     let rerun = submit_job(&app, body).await?;
     assert_eq!(
         (rerun.updated, rerun.unchanged, rerun.skipped, rerun.failed),

@@ -268,7 +268,6 @@ function JobResults({ job }: { job: Job }) {
               reasonRef={reasonRef}
               hasBusyTimeouts={busyTimeouts > 0}
               onOutcomes={chooseOutcomes}
-              onIssue={(outcome) => update({ outcomes: outcome === null ? null : [outcome], reason: '', selectedOnly: false })}
               onPendingChange={setOutcomePending}
               onShowAll={() => update({ outcomes: 'all', reason: '' })}
               onReason={(reason) => {

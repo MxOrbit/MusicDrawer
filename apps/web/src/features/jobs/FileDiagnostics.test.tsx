@@ -571,8 +571,8 @@ describe('why a job result came out as it did', () => {
         'job-1/row-2': { file_errors: [{ stage: 'read', message: 'Permission denied on the root result' }], sources: [] },
       },
     });
-    const issues = await screen.findByRole('combobox', { name: 'Filter by issue' });
-    await user.selectOptions(issues, 'blocked');
+    const blocked = await screen.findByRole('checkbox', { name: /^Blocked by related files/ });
+    await user.dblClick(blocked);
     await waitFor(() => expect(screen.queryByRole('button', { name: 'View root.flac' })).not.toBeInTheDocument());
     const panel = await openRow(user, 'View a.flac');
     expect(await panel.findByText('Inbox/a.LRC')).toBeVisible();
@@ -580,7 +580,7 @@ describe('why a job result came out as it did', () => {
     await user.click(await panel.findByText(root.path));
     expect(await panel.findByText('Permission denied on the root result')).toBeVisible();
     expect(detailRequests.at(-1)).toEqual({ jobId: 'job-1', rowId: 'row-2' });
-    expect(issues).toHaveValue('blocked');
+    expect(blocked).toBeChecked();
     expect(new URLSearchParams(window.location.search).get('step')).toBe('chosen');
     expect(new URLSearchParams(window.location.search).get('file')).toBe('row-1');
 

@@ -1887,6 +1887,68 @@ impl Store {
         })
     }
 
+    pub async fn reason_counts(&self, id: &str) -> Result<BTreeMap<String, i64>> {
+        self.job_reason_counts(id, None).await
+    }
+
+    pub(crate) async fn job_reason_counts(
+        &self,
+        id: &str,
+        scope: Option<(&str, &FileFilter)>,
+    ) -> Result<BTreeMap<String, i64>> {
+        use crate::domain::organization::album_root_for;
+        use futures_util::TryStreamExt;
+        use std::collections::HashSet;
+
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let mut counts = BTreeMap::new();
+            let mut folders = HashSet::new();
+            {
+                let mut query = QueryBuilder::new(
+                    "WITH scoped AS (SELECT i.id, i.reason, i.actual_path, i.missing",
+                );
+                if let Some((root, filter)) = scope {
+                    list_scope!(query, root, Some(id), filter);
+                } else {
+                    query
+                        .push(" FROM job_items i WHERE i.job_id = ")
+                        .push_bind(id);
+                }
+                query
+                    .push(
+                        ") SELECT reason, COUNT(*), CASE WHEN reason = 'album_mixed_releases'
+                        THEN actual_path END AS mixed_path
+                     FROM scoped WHERE reason IS NOT NULL GROUP BY reason, mixed_path
+                     UNION ALL
+                     SELECT a.reason, COUNT(*), NULL FROM job_album_actions a
+                     JOIN scoped i ON i.id = a.result_id
+                     WHERE i.reason IS DISTINCT FROM a.reason GROUP BY a.reason
+                     UNION ALL
+                     SELECT 'missing_tags', COUNT(*), NULL FROM scoped i
+                     WHERE i.reason IS DISTINCT FROM 'missing_tags' AND i.missing <> '[]'
+                       AND EXISTS (SELECT 1 FROM jobs WHERE id = ",
+                    )
+                    .push_bind(id)
+                    .push(" AND kind = 'archive_music') HAVING COUNT(*) > 0");
+                let mut rows = query
+                    .build_query_as::<(String, i64, Option<String>)>()
+                    .fetch(&mut *tx);
+                while let Some((reason, count, path)) = rows.try_next().await? {
+                    *counts.entry(reason).or_insert(0) += count;
+                    if let Some(path) = path {
+                        folders.insert(album_root_for(&path));
+                    }
+                }
+            }
+            if !folders.is_empty() {
+                counts.insert("album_mixed_directories".into(), folders.len() as i64);
+            }
+            tx.commit().await?;
+            Ok(counts)
+        })
+    }
+
     pub async fn job_outcome_counts(
         &self,
         root: &str,

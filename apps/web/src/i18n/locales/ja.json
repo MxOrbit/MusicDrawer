@@ -1568,16 +1568,17 @@
     "refine": "タグを編集"
   },
   "outcome": {
+    "removeRestriction": "結果の種類の絞り込みを解除",
+    "expandReason": "結果の種類を問わず {{value}} 件を表示",
     "all": "すべての結果 {{formatted}}",
     "byReason": "理由で絞り込む",
     "noData": "データなし",
     "noneSelectedHint": "結果の種類が選択されていないため、結果は表示されません。",
     "showAll": "すべての結果を表示",
     "reset": "初期設定に戻す",
-    "wholeJob": "件数はジョブ全体のものです。現在の検索やタグフィルターは反映されません。",
+    "wholeJob": "結果の種類別の件数はジョブ全体、理由別の件数は選択した結果の種類と検索条件、タグで絞り込んだ件数です。",
     "blocked": "関連ファイルにより未完了",
-    "needsReview": "手動確認が必要",
-    "byIssue": "問題で絞り込む"
+    "needsReview": "手動確認が必要"
   },
   "observation": {
     "discovered": "新規",

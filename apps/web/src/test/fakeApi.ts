@@ -903,18 +903,18 @@ export function createFakeApi(state: FakeApiState) {
       for (const { result } of jobRows(id)) counts.set(result.outcome, (counts.get(result.outcome) ?? 0) + 1);
       return JOB_OUTCOMES.flatMap((outcome) => (counts.has(outcome) ? [{ outcome, count: counts.get(outcome) as number }] : []));
     },
-    async getReasonCounts(id) {
+    async getReasonCounts(id, _signal, query) {
       reasonCountRequests.push(id);
       const counts: Record<string, number> = {};
       const { kind } = getJob(id);
-      for (const { result } of jobRows(id)) {
+      for (const { result } of query ? jobMatches(id, query) : jobRows(id)) {
         const reasons = new Set(resultReasons(result));
         if (kind === 'archive_music' && result.missing.length > 0) reasons.add('missing_tags');
         for (const reason of reasons) {
           counts[reason] = (counts[reason] ?? 0) + 1;
         }
       }
-      return { ...counts, ...state.reasonCounts?.[id] };
+      return query ? counts : { ...counts, ...state.reasonCounts?.[id] };
     },
     async listDuplicateGroups(id, query) {
       duplicateRequests.push({ jobId: id, ...query });

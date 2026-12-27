@@ -1568,16 +1568,17 @@
     "refine": "編輯標籤"
   },
   "outcome": {
+    "removeRestriction": "取消結果類型限制",
+    "expandReason": "取消結果類型限制，查看 {{value}} 筆",
     "all": "所有結果 {{formatted}}",
     "byReason": "依原因篩選",
     "noData": "無資料",
     "noneSelectedHint": "未選擇任何結果類型，因此不顯示任何結果。",
     "showAll": "顯示所有結果",
     "reset": "還原預設",
-    "wholeJob": "數量統計整個工作，不受目前搜尋或標籤篩選影響。",
+    "wholeJob": "結果類型顯示整個工作的數量，原因筆數則依勾選的結果類型、搜尋和標籤條件統計。",
     "blocked": "關聯受阻",
-    "needsReview": "待人工處理",
-    "byIssue": "依問題篩選"
+    "needsReview": "待人工處理"
   },
   "observation": {
     "discovered": "新增",

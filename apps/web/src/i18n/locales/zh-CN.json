@@ -1568,16 +1568,17 @@
     "refine": "编辑标签"
   },
   "outcome": {
+    "removeRestriction": "取消结果类型限制",
+    "expandReason": "取消结果类型限制，查看 {{value}} 条",
     "all": "全部结果 {{formatted}}",
     "byReason": "按原因筛选",
     "noData": "无数据",
     "noneSelectedHint": "未选择任何结果类型，因此不显示任何结果。",
     "showAll": "显示全部结果",
     "reset": "恢复默认",
-    "wholeJob": "数量统计整个任务，不受当前搜索或标签筛选影响。",
+    "wholeJob": "结果类型显示整个任务的数量，原因计数按已勾选的结果类型、搜索和标签条件统计。",
     "blocked": "关联受阻",
-    "needsReview": "待人工处理",
-    "byIssue": "按问题筛选"
+    "needsReview": "待人工处理"
   },
   "observation": {
     "discovered": "新增",

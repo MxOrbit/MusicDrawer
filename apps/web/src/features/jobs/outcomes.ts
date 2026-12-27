@@ -22,8 +22,6 @@ export const JOB_OUTCOMES: readonly JobOutcome[] = [
 /** What a job shows until the user chooses result types. Unchanged results need no attention. */
 export const DEFAULT_OUTCOMES: readonly JobOutcome[] = JOB_OUTCOMES.filter((outcome) => outcome !== 'unchanged');
 
-export const ISSUE_OUTCOMES = ['failed', 'blocked', 'needs_review'] as const;
-export type IssueOutcome = (typeof ISSUE_OUTCOMES)[number];
 
 const SCAN_OUTCOMES: readonly JobOutcome[] = [
   'discovered',

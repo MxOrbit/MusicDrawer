@@ -688,14 +688,28 @@ async fn job_outcomes(
     Ok(Json(counts))
 }
 
-#[utoipa::path(get, path="/api/jobs/{id}/reason-counts", params(("id"=String, Path)), responses(
-    (status=200, body=BTreeMap<String, i64>), (status=404, body=ErrorBody)))]
+/// Count reasons across the whole run by default, or within the supplied file filters.
+#[utoipa::path(get, path="/api/jobs/{id}/reason-counts", params(("id"=String, Path), library::BrowseQuery), responses(
+    (status=200, body=BTreeMap<String, i64>), (status=400, body=ErrorBody), (status=404, body=ErrorBody)))]
 async fn reason_counts(
     State(app): State<Application>,
     Path(id): Path<String>,
+    query: Result<Query<library::BrowseQuery>, QueryRejection>,
 ) -> Result<Json<BTreeMap<String, i64>>, ApiError> {
+    let Query(query) = query.map_err(library::query_error)?;
+    let (filter, _, _) = query.page()?;
     lookup(&app, &id).await?;
-    Ok(Json(app.store.reason_counts(&id).await.map_err(internal)?))
+    let scope = if filter == Default::default() {
+        None
+    } else {
+        Some((app.inventory_root_key().map_err(internal)?, &filter))
+    };
+    Ok(Json(
+        app.store
+            .job_reason_counts(&id, scope)
+            .await
+            .map_err(internal)?,
+    ))
 }
 
 #[utoipa::path(get, path="/api/jobs/{id}/events", params(("id"=String, Path)), responses(

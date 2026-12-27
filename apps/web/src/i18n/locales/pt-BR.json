@@ -1606,16 +1606,17 @@
     "refine": "Editar tags"
   },
   "outcome": {
+    "removeRestriction": "Remover filtro de resultado",
+    "expandReason": "Todos os resultados · {{value}} correspondências",
     "all": "Todos os resultados {{formatted}}",
     "byReason": "Filtrar por motivo",
     "noData": "Sem dados",
     "noneSelectedHint": "Nenhum tipo de resultado está selecionado, então nenhum resultado é exibido.",
     "showAll": "Mostrar todos os resultados",
     "reset": "Restaurar padrão",
-    "wholeJob": "As contagens cobrem a tarefa inteira, não a busca nem os filtros de tags atuais.",
+    "wholeJob": "Os totais por resultado abrangem toda a tarefa. A contagem por motivo considera os resultados selecionados, a busca e as tags.",
     "blocked": "Bloqueado por arquivos relacionados",
-    "needsReview": "Revisão manual necessária",
-    "byIssue": "Filtrar por problema"
+    "needsReview": "Revisão manual necessária"
   },
   "observation": {
     "discovered": "Novo",

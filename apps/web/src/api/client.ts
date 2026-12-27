@@ -480,8 +480,10 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       return unwrap(await client.GET('/api/jobs/{id}/outcomes', { params: { path: { id } }, signal }));
     },
 
-    async getReasonCounts(id: string, signal?: AbortSignal): Promise<ReasonCounts> {
-      return unwrap(await client.GET('/api/jobs/{id}/reason-counts', { params: { path: { id } }, signal }));
+    async getReasonCounts(id: string, signal?: AbortSignal, query?: ListQuery): Promise<ReasonCounts> {
+      return unwrap(await client.GET('/api/jobs/{id}/reason-counts', {
+        params: { path: { id }, query: query && queryFields(query) }, signal,
+      }));
     },
   };
 

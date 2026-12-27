@@ -1568,16 +1568,17 @@
     "refine": "태그 편집"
   },
   "outcome": {
+    "removeRestriction": "결과 유형 필터 해제",
+    "expandReason": "모든 결과 유형에서 {{value}}개 보기",
     "all": "모든 결과 {{formatted}}",
     "byReason": "사유로 필터",
     "noData": "데이터 없음",
     "noneSelectedHint": "선택한 결과 유형이 없어 표시할 결과가 없습니다.",
     "showAll": "모든 결과 표시",
     "reset": "기본값으로 되돌리기",
-    "wholeJob": "개수는 현재 검색이나 태그 필터가 아니라 작업 전체 기준입니다.",
+    "wholeJob": "결과 유형별 개수는 전체 작업 기준입니다. 사유별 개수에는 선택한 결과 유형과 검색어, 태그가 반영됩니다.",
     "blocked": "관련 파일로 인해 차단됨",
-    "needsReview": "수동 검토 필요",
-    "byIssue": "문제로 필터"
+    "needsReview": "수동 검토 필요"
   },
   "observation": {
     "discovered": "신규",

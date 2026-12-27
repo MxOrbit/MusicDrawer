@@ -1606,16 +1606,17 @@
     "refine": "Editar etiquetas"
   },
   "outcome": {
+    "removeRestriction": "Quitar el filtro de resultado",
+    "expandReason": "Todos los resultados · {{value}} coincidencias",
     "all": "Todos los resultados {{formatted}}",
     "byReason": "Filtrar por motivo",
     "noData": "Sin datos",
     "noneSelectedHint": "No hay ningún tipo de resultado seleccionado, así que no se muestra ningún resultado.",
     "showAll": "Mostrar todos los resultados",
     "reset": "Restablecer valores predeterminados",
-    "wholeJob": "Los recuentos son de toda la tarea, no de la búsqueda ni de los filtros de etiquetas actuales.",
+    "wholeJob": "Las cifras por resultado abarcan toda la tarea. Las de motivos reflejan los resultados seleccionados, la búsqueda y las etiquetas.",
     "blocked": "Bloqueado por archivos relacionados",
-    "needsReview": "Revisión manual necesaria",
-    "byIssue": "Filtrar por problema"
+    "needsReview": "Revisión manual necesaria"
   },
   "observation": {
     "discovered": "Nuevo",

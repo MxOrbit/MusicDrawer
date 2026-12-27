@@ -48,23 +48,46 @@ it('switches issues exclusively using server counts and retains search and check
   const { itemRequests, store } = renderJob();
   const search = await screen.findByRole('searchbox');
   await user.type(search, 'track');
-  const issues = screen.getByRole('combobox', { name: 'Filter by issue' });
-  expect(await within(issues).findByRole('option', { name: 'Failed (1)' })).toBeInTheDocument();
-  expect(within(issues).getByRole('option', { name: 'Blocked by related files (1)' })).toBeInTheDocument();
-  expect(within(issues).getByRole('option', { name: 'Needs manual review (1)' })).toBeInTheDocument();
-
-  await user.selectOptions(issues, 'failed');
+  expect(screen.queryByRole('combobox', { name: 'Filter by issue' })).not.toBeInTheDocument();
+  await user.dblClick(await screen.findByRole('checkbox', { name: /^Failed 1/ }));
   await waitFor(() => expect(itemRequests.at(-1)?.query).toMatchObject({ outcomes: ['failed'], q: 'track' }));
   await selectFile(user, 1);
-  await user.selectOptions(issues, 'blocked');
+  await user.dblClick(screen.getByRole('checkbox', { name: /^Blocked by related files 1/ }));
   await waitFor(() => expect(itemRequests.at(-1)?.query).toMatchObject({ outcomes: ['blocked'], q: 'track' }));
   await selectFile(user, 2);
-  await user.selectOptions(issues, 'needs_review');
+  await user.dblClick(screen.getByRole('checkbox', { name: /^Needs manual review 1/ }));
   await waitFor(() => expect(itemRequests.at(-1)?.query).toMatchObject({ outcomes: ['needs_review'], q: 'track' }));
   await selectFile(user, 3);
   expect(await screen.findByRole('checkbox', { name: 'Select track-0003.flac' })).toBeChecked();
   expect(store.read(jobView('job-1')).selected).toEqual(['file-1', 'file-2', 'file-3']);
   expect(screen.queryByRole('button', { name: 'Retry selected files' })).not.toBeInTheDocument();
+});
+
+it('removes only the outcome restriction when a reason conflicts with it', async () => {
+  const user = userEvent.setup();
+  const { store, itemRequests, api } = renderJob();
+  const reasonRequests = vi.spyOn(api, 'getReasonCounts');
+  const view = jobView('job-1');
+  await user.type(await screen.findByRole('searchbox'), 'track');
+  await waitFor(() => expect(itemRequests.at(-1)?.query.q).toBe('track'));
+  reasonRequests.mockClear();
+  await user.dblClick(await screen.findByRole('checkbox', { name: /^Failed 1/ }));
+  await waitFor(() => expect(itemRequests.at(-1)?.query).toMatchObject({ outcomes: ['failed'], q: 'track' }));
+  await selectFile(user, 1);
+  const picker = screen.getByRole('combobox', { name: 'Filter by reason' }) as HTMLSelectElement;
+  await waitFor(() => expect(picker.querySelector('option[value="archive_dependency_failed"]')?.textContent).toMatch(/\(0\)$/));
+  expect(picker.querySelector('option[value="read_failed"]')?.textContent).toMatch(/\(1\)$/);
+  await user.selectOptions(picker, 'archive_dependency_failed');
+  const expand = await screen.findByRole('button', { name: appI18n.t('outcome.removeRestriction') });
+  expect(reasonRequests.mock.calls.map(([, , query]) => query)).toEqual([
+    { outcomes: ['failed'], q: 'track', conditions: [] },
+  ]);
+  expect(picker.selectedOptions[0]?.textContent).toMatch(/\(0\)$/);
+  await user.click(expand);
+  expect(await screen.findByRole('button', { name: 'View track-0002.flac' })).toBeVisible();
+  expect(store.read(view)).toMatchObject({
+    outcomes: 'all', reason: 'archive_dependency_failed', search: 'track', selected: ['file-1'],
+  });
 });
 
 it.each(['archive_music', 'tag', 'find_duplicates'] as const)('submits the standard %s form with the exact validated IDs', async (kind) => {

@@ -1568,16 +1568,17 @@
     "refine": "Edit tag"
   },
   "outcome": {
+    "removeRestriction": "Hapus filter hasil",
+    "expandReason": "Semua hasil · {{value}} cocok",
     "all": "Semua hasil {{formatted}}",
     "byReason": "Filter menurut alasan",
     "noData": "Tanpa data",
     "noneSelectedHint": "Tidak ada jenis hasil yang dipilih, jadi tidak ada hasil yang ditampilkan.",
     "showAll": "Tampilkan semua hasil",
     "reset": "Kembalikan ke default",
-    "wholeJob": "Jumlah mencakup seluruh tugas, bukan pencarian atau filter tag saat ini.",
+    "wholeJob": "Jumlah per hasil mencakup seluruh tugas. Jumlah per alasan mengikuti hasil yang dipilih, pencarian, dan tag.",
     "blocked": "Terhalang oleh berkas terkait",
-    "needsReview": "Perlu ditinjau manual",
-    "byIssue": "Filter menurut masalah"
+    "needsReview": "Perlu ditinjau manual"
   },
   "observation": {
     "discovered": "Baru",
