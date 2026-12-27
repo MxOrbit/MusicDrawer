@@ -1039,8 +1039,12 @@ export function createFakeApi(state: FakeApiState) {
       if (state.jobConfigurationFailure !== undefined) throw state.jobConfigurationFailure;
       const directory = configurationDirectory(scope.kind, scope.directory ?? '', scope.selection);
       const byDirectory = configurations.get(scope.kind);
-      const config = byDirectory?.get(directory) ?? Array.from(byDirectory?.values() ?? []).at(-1) ?? null;
-      return { config: structuredClone(config) };
+      const source = byDirectory?.has(directory) ? directory : Array.from(byDirectory?.keys() ?? []).at(-1);
+      return {
+        config: source === undefined ? null : structuredClone(byDirectory?.get(source) ?? null),
+        source_directory: source,
+        selection_directory: scope.selection ? directory : undefined,
+      };
     },
     async listCatalogs() {
       return (state.refinement?.catalogs ?? ['musicbrainz']) as Catalog[];

@@ -41,23 +41,34 @@ impl Store {
         kind: JobKind,
         directory: &str,
     ) -> Result<Option<ManualJobConfig>> {
+        Ok(self
+            .manual_job_config_with_source(root, kind, directory)
+            .await?
+            .map(|(_, config)| config))
+    }
+
+    pub(crate) async fn manual_job_config_with_source(
+        &self,
+        root: &str,
+        kind: JobKind,
+        directory: &str,
+    ) -> Result<Option<(String, ManualJobConfig)>> {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
-            let saved: Option<String> = sqlx::query_scalar(
-                "SELECT COALESCE(
-                     (SELECT config FROM manual_job_configs
-                      WHERE root_key = $1 AND kind = $2 AND directory = $3),
-                     (SELECT config FROM manual_job_configs
-                      WHERE root_key = $1 AND kind = $2 ORDER BY position DESC LIMIT 1)
-                 )",
+            let saved: Option<(String, String)> = sqlx::query_as(
+                "SELECT directory, config FROM manual_job_configs
+                 WHERE root_key = $1 AND kind = $2
+                 ORDER BY (directory = $3) DESC, position DESC LIMIT 1",
             )
             .bind(root)
             .bind(configuration_kind(kind))
             .bind(directory)
-            .fetch_one(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await?;
             tx.commit().await?;
-            Ok(saved.as_deref().map(serde_json::from_str).transpose()?)
+            saved
+                .map(|(source, config)| Ok((source, serde_json::from_str(&config)?)))
+                .transpose()
         })
     }
 }

@@ -886,7 +886,7 @@ async fn release_preferences_follow_live_reviewed_targets_and_new_acceptances() 
     assert_eq!(reviewed["target_count"], 3);
     assert_eq!(
         fixture.refinement_preferences(&[&moved, &peer]).await?,
-        json!({"config":null})
+        json!({"config":null,"selection_directory":"Inbox"})
     );
 
     fs::rename(root.join(MOVING), root.join(MOVED))?;
@@ -901,7 +901,7 @@ async fn release_preferences_follow_live_reviewed_targets_and_new_acceptances() 
         .await?;
     assert_eq!(
         fixture.refinement_preferences(&[&peer]).await?,
-        json!({"config":null})
+        json!({"config":null,"selection_directory":"Inbox/A/y"})
     );
     fixture.scan().await?;
     assert_eq!(fixture.file_id(MOVED).await?, moved);
@@ -929,8 +929,13 @@ async fn release_preferences_follow_live_reviewed_targets_and_new_acceptances() 
         );
     }
 
-    let saved_false = json!({"config":{"kind":"refine","prefer_cache":false}});
-    let saved_true = json!({"config":{"kind":"refine","prefer_cache":true}});
+    let saved = |source: &str, selected: &str, prefer_cache: bool| {
+        json!({
+            "config": {"kind":"refine", "prefer_cache":prefer_cache},
+            "source_directory": source,
+            "selection_directory": selected,
+        })
+    };
     let retired_job = fixture
         .accept_with_memory(&retired_only, Some(true))
         .await?;
@@ -948,7 +953,7 @@ async fn release_preferences_follow_live_reviewed_targets_and_new_acceptances() 
         );
         assert_eq!(
             fixture.refinement_preferences(&[&unmatched]).await?,
-            saved_false
+            saved("Inbox/A", "Inbox/AB", false)
         );
         fixture
             .wait_job_status(&accepted.id, JobStatus::Completed)
@@ -975,18 +980,18 @@ async fn release_preferences_follow_live_reviewed_targets_and_new_acceptances() 
         .await?;
     assert_eq!(
         fixture.refinement_preferences(&[&moved, &peer]).await?,
-        saved_false
+        saved("Inbox/A", "Inbox/A", false)
     );
-    let fallback_selections: &[&[&str]] = &[
-        &[&moved],
-        &[&replacement],
-        &[&unmatched],
-        &[&unmatched, &later],
+    let fallback_selections: &[(&[&str], &str)] = &[
+        (&[&moved], "Inbox/A/x"),
+        (&[&replacement], "Inbox/Old"),
+        (&[&unmatched], "Inbox/AB"),
+        (&[&unmatched, &later], "Inbox"),
     ];
-    for ids in fallback_selections {
+    for (ids, directory) in fallback_selections {
         assert_eq!(
             fixture.refinement_preferences(ids).await?,
-            saved_true,
+            saved("Inbox/Later", directory, true),
             "{ids:?}"
         );
     }

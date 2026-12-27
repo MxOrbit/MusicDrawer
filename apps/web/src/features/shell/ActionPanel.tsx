@@ -113,6 +113,7 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
   const [draft, setDraft] = useState<JobForm>();
   const [dirty, setDirty] = useState(false);
   const [loadingRule, setLoadingRule] = useState(false);
+  const [usingRule, setUsingRule] = useState(false);
   const createJob = useCreateJob(onCreated);
   const archiving = action === 'archive_music';
   const folder = target.kind === 'folder';
@@ -152,6 +153,7 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
   }
 
   function loadRule(next?: RuleConfig) {
+    setUsingRule(next !== undefined);
     const copy = next && newJobForm(action, next, folder, catalogs.data);
     setDraft(copy?.kind === 'archive_music' && archive
       ? { ...copy, value: { ...copy.value, mode: archive.mode, includeTargetExtras: false } }
@@ -229,6 +231,11 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
 
           {!form && <Text size="xs" c="dimmed" role="status">{t('newJob.loadingConfiguration')}</Text>}
           {preferences.error && <Text size="xs" c="red" role="alert">{readFailure}</Text>}
+          {!usingRule && preferences.sourceDirectory != null && (
+            <Text size="xs" c="dimmed" className={classes.configSource}>
+              {t('newJob.loadedFrom', { folder: folderLabel(preferences.sourceDirectory) })}
+            </Text>
+          )}
           {config && <RuleCopy config={config} valid={archiveReady && archiveValid && taggingValid && !invalidCleanup} dirty={dirty} disabled={createJob.isPending}
             onLoad={loadRule} onLoading={setLoadingRule} />}
           <Stack gap="xs" inert={loadingRule || createJob.isPending}>

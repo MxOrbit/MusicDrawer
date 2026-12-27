@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useApi } from '../../api/ApiProvider';
-import type { JobPreferenceScope, ManualJobConfig } from '../../api/types';
+import type { JobPreferenceResponse, JobPreferenceScope } from '../../api/types';
 
-interface ConfigurationRead {
+interface ConfigurationRead extends JobPreferenceResponse {
   request: JobPreferenceScope;
-  config: ManualJobConfig | null;
   error: Error | null;
 }
 
@@ -30,8 +29,8 @@ export function useJobConfiguration(request: JobPreferenceScope | null) {
 
     async function read(scope: JobPreferenceScope) {
       try {
-        const { config } = await api.getJobConfiguration(scope, signal);
-        if (!signal.aborted) setResult({ request: scope, config, error: null });
+        const response = await api.getJobConfiguration(scope, signal);
+        if (!signal.aborted) setResult({ request: scope, ...response, error: null });
       } catch (error) {
         if (!signal.aborted) {
           setResult({ request: scope, config: null, error: error instanceof Error ? error : new Error(String(error)) });
@@ -59,6 +58,8 @@ export function useJobConfiguration(request: JobPreferenceScope | null) {
   const current = result?.request === request ? result : undefined;
   return {
     config: current?.config ?? null,
+    sourceDirectory: current?.source_directory,
+    selectionDirectory: current?.selection_directory,
     pending: request !== null && current === undefined,
     error: current?.error ?? null,
     remember: choice.key === key ? choice.value : readRemember(key),

@@ -134,6 +134,12 @@ impl From<JobPreferenceKind> for JobKind {
 struct JobPreferenceResponse {
     #[schema(required = true)]
     config: Option<ManualJobConfig>,
+    /// Folder whose saved settings were returned, including a fallback from another folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_directory: Option<String>,
+    /// Common parent of the resolved selection. An empty path denotes the music root.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selection_directory: Option<String>,
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -239,6 +245,7 @@ async fn job_preferences(
         .verified_inventory_root()
         .await
         .map_err(preference_scope_error)?;
+    let selected = scope.selection.is_some();
     let directory = match scope.selection {
         Some(selection) => {
             let (ids, _) = resolve_selection(&app, kind, &mut scope.directory, selection).await?;
@@ -251,14 +258,19 @@ async fn job_preferences(
             scope.directory
         }
     };
-    let config = app
+    let (source_directory, config) = app
         .store
-        .manual_job_config(root, kind, &directory)
+        .manual_job_config_with_source(root, kind, &directory)
         .await
-        .map_err(internal)?;
+        .map_err(internal)?
+        .unzip();
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
-        Json(JobPreferenceResponse { config }),
+        Json(JobPreferenceResponse {
+            config,
+            source_directory,
+            selection_directory: selected.then_some(directory),
+        }),
     ))
 }
 

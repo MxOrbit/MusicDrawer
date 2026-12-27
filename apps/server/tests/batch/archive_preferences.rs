@@ -115,6 +115,11 @@ async fn archive_configuration_follows_accepted_manual_submissions() -> Result<(
     assert_ne!(a, b);
     assert_eq!(configuration(&app, scope("A")).await?, a);
     assert_eq!(configuration(&app, scope("C")).await?, b);
+    for (directory, source) in [("A", "A"), ("C", "B")] {
+        let (_, response) =
+            request(&app, "POST", "/api/jobs/preferences", scope(directory)).await?;
+        assert_eq!(response["source_directory"], source);
+    }
     let temporary = submit_job(&app, manual("A", "One-off/{artist}", false)).await?;
     assert_eq!(
         temporary

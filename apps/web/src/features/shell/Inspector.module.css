@@ -90,6 +90,7 @@
   line-height: 1.35;
 }
 
+.configSource,
 .actionLabel,
 .actionScope {
   overflow-wrap: anywhere;

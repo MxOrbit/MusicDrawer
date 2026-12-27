@@ -8217,6 +8217,20 @@
                 "$ref": "#/components/schemas/ManualJobConfig"
               }
             ]
+          },
+          "selection_directory": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Common parent of the resolved selection. An empty path denotes the music root."
+          },
+          "source_directory": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Folder whose saved settings were returned, including a fallback from another folder."
           }
         }
       },

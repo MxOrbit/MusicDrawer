@@ -446,6 +446,7 @@ export const en = {
   newJob: {
     compareSelected: 'Only the selected files are compared. You can review matches before deleting anything.',
     tagSelected: 'Look up tags online for the selected files and write matching tags.',
+    loadedFrom: 'Settings loaded from {{folder}}',
     kindDescription: {
       find_duplicates:
         'Finds copies of the same recording in the folder and its subfolders. You review each group and choose what to delete afterwards. Nothing is deleted by the scan.',

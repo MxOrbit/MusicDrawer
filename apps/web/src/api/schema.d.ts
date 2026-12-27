@@ -1836,6 +1836,10 @@ export interface components {
         JobPreferenceKind: "scan" | "cleanup_scan" | "find_duplicates" | "tag" | "refine" | "archive_music";
         JobPreferenceResponse: {
             config: null | components["schemas"]["ManualJobConfig"];
+            /** @description Common parent of the resolved selection. An empty path denotes the music root. */
+            selection_directory?: string | null;
+            /** @description Folder whose saved settings were returned, including a fallback from another folder. */
+            source_directory?: string | null;
         };
         JobPreferenceScope: {
             directory?: string;

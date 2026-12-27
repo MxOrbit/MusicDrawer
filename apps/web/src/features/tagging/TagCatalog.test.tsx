@@ -65,7 +65,7 @@ describe('manual tag sources and fields', () => {
     await user.click(screen.getByRole('button', { name: 'Start tagging' }));
 
     await waitFor(() => expect(created).toEqual([{ kind: 'tag', directory: '', remember_configuration: true, tagging: defaultTaggingOptions(catalogs) }]));
-    expect(await api.getJobConfiguration({ kind: 'tag' })).toEqual({ config: { kind: 'tag', tagging: defaultTaggingOptions(catalogs) } });
+    expect(await api.getJobConfiguration({ kind: 'tag' })).toEqual({ source_directory: '', config: { kind: 'tag', tagging: defaultTaggingOptions(catalogs) } });
   });
 
   it('submits the exact source order and chosen fields without remembering them', async () => {
@@ -134,7 +134,7 @@ describe('manual tag sources and fields', () => {
     await waitFor(() => expect(created[1]).toMatchObject({
       remember_configuration: false, tagging: { ...saved, match_mode: 'strict' },
     }));
-    expect(await api.getJobConfiguration({ kind: 'tag' })).toEqual({ config: { kind: 'tag', tagging: saved } });
+    expect(await api.getJobConfiguration({ kind: 'tag' })).toEqual({ source_directory: '', config: { kind: 'tag', tagging: saved } });
   });
 
   it('keeps the saved configuration when the form is cancelled or submission fails', async () => {
@@ -155,7 +155,7 @@ describe('manual tag sources and fields', () => {
     await user.click(screen.getByRole('button', { name: 'Start tagging' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(/could not be started/);
     expect(created[0]).toMatchObject({ remember_configuration: true, tagging: { match_mode: 'strict' } });
-    expect(await api.getJobConfiguration({ kind: 'tag' })).toEqual({ config });
+    expect(await api.getJobConfiguration({ kind: 'tag' })).toEqual({ source_directory: '', config });
   });
 
   it('runs with default sources when the saved configuration cannot be read', async () => {
@@ -246,6 +246,6 @@ it('preserves the write setting across a slow read and remembers the edited rule
   const revised = { ...tagging, prefer_cache: false };
   await user.click(screen.getByRole('button', { name: 'Start tagging' }));
   await waitFor(() => expect(created[0]).toMatchObject({ tagging: revised, remember_configuration: true }));
-  expect(await api.getJobConfiguration({ kind: 'tag' })).toEqual({ config: { kind: 'tag', tagging: revised } });
+  expect(await api.getJobConfiguration({ kind: 'tag' })).toEqual({ source_directory: '', config: { kind: 'tag', tagging: revised } });
   expect((await api.getRule('rule-1')).config).toEqual(copy);
 });

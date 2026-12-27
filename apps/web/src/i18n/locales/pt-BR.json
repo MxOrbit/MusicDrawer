@@ -602,6 +602,7 @@
   "newJob": {
     "compareSelected": "Somente os arquivos selecionados são comparados entre si. Confira os resultados antes de excluir arquivos.",
     "tagSelected": "Busca as tags dos arquivos selecionados na internet e grava as correspondentes.",
+    "loadedFrom": "Configurações carregadas de {{folder}}",
     "rememberConfiguration": "Lembrar esta configuração",
     "loadingConfiguration": "Carregando a configuração da tarefa…",
     "configurationLoadFailed": "Não foi possível carregar a configuração salva.",

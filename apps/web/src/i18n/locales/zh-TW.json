@@ -601,6 +601,7 @@
   "newJob": {
     "compareSelected": "只在所選檔案之間比對。可逐組檢查後再決定是否刪除。",
     "tagSelected": "只為所選檔案在線上查詢並寫入相符的標籤。",
+    "loadedFrom": "已載入 {{folder}} 的設定",
     "rememberConfiguration": "記住本次設定",
     "loadingConfiguration": "正在讀取任務設定…",
     "configurationLoadFailed": "無法讀取已記住的設定。",

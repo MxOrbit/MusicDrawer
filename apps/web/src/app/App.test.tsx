@@ -1042,8 +1042,8 @@ describe('jobs started from the inspector', () => {
     const submitted = { ...tagging, match_mode: 'relaxed' };
     await waitFor(() => expect(created).toEqual([{ kind: 'tag', directory: 'B', remember_configuration: true, tagging: submitted }]));
     expect(configurationRequests).toEqual([{ kind: 'tag', directory: 'A' }]);
-    expect(await api.getJobConfiguration({ kind: 'tag', directory: 'A' })).toEqual({ config: { kind: 'tag', tagging } });
-    expect(await api.getJobConfiguration({ kind: 'tag', directory: 'B' })).toEqual({ config: { kind: 'tag', tagging: submitted } });
+    expect(await api.getJobConfiguration({ kind: 'tag', directory: 'A' })).toEqual({ source_directory: 'A', config: { kind: 'tag', tagging } });
+    expect(await api.getJobConfiguration({ kind: 'tag', directory: 'B' })).toEqual({ source_directory: 'B', config: { kind: 'tag', tagging: submitted } });
   });
 
   it('tags the selected files by ID, keeps them selected and links to the new job', async () => {
@@ -1110,7 +1110,7 @@ describe('jobs started from the inspector', () => {
     );
     expect(itemRequests.every((request) => request.offset < count)).toBe(true);
     await expect(api.getJobConfiguration({ kind: 'tag', directory: 'Inbox' })).resolves.toEqual({
-      config: { kind: 'tag', tagging: defaultTaggingOptions() },
+      source_directory: 'Inbox', config: { kind: 'tag', tagging: defaultTaggingOptions() },
     });
   });
 
@@ -1180,7 +1180,7 @@ describe('jobs started from the inspector', () => {
       archive_music: { tracks: { directory_template: 'Revised/{artist}', filename_template: '{title}' } },
     }));
     const read = (directory: string) => api.getJobConfiguration({ kind: 'archive_music', directory });
-    expect(await read('A')).toEqual({ config: a.config });
+    expect(await read('A')).toEqual({ source_directory: 'A', config: a.config });
     expect(await read('AB')).toMatchObject({ config: configured('AB', 'Revised/{artist}').config });
     expect(await read('New')).toEqual(await read('AB'));
   });
