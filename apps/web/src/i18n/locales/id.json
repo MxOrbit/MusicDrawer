@@ -983,7 +983,7 @@
     "retryChanged": "Cakupan percobaan ulang berubah. Tinjau berkas yang dipilih lalu coba lagi.",
     "retryInvalid": "Pilih berkas yang gagal, serta berkas gagal yang menjadi penyebab terhalangnya berkas.",
     "retryFailed": "Berkas yang dipilih tidak dapat divalidasi.",
-    "retrySelected": "Coba ulang berkas yang dipilih",
+    "retrySelected": "Coba lagi untuk berkas terpilih ({{value}})",
     "validatingRetry": "Memeriksa berkas yang dipilih…"
   },
   "tagging": {
@@ -1429,8 +1429,8 @@
     "cancelledResumable": "Dibatalkan. Hasil sejauh ini disimpan.",
     "cancelledKept": "Dibatalkan. Hasil sejauh ini disimpan. Tugas ini tidak dapat dilanjutkan.",
     "interrupted": "Layanan dimulai ulang selama tugas ini. Hasil sejauh ini disimpan.",
-    "resume": "Lanjutkan file yang belum selesai",
-    "resumeHint": "Melanjutkan file yang belum selesai dengan pengaturan awal.",
+    "resume": "Lanjutkan file yang belum selesai di tugas awal",
+    "resumeHint": "Pengaturan tugas awal tetap digunakan apa pun pilihan saat ini.",
     "resumeFailed": "Tugas tidak dapat dilanjutkan.",
     "scanAgain": "Pindai {{folder}} lagi"
   },

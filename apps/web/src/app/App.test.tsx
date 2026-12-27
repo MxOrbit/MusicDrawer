@@ -1615,7 +1615,7 @@ describe('queue, resume and history', () => {
       jobs: [resumedJob, a, b],
       queue: (jobs) => [b, a, ...jobs.filter((job) => job.id === resumedJob.id && job.state === 'queued')].map((job) => makeQueueNode(job)),
     });
-    await user.click(await screen.findByRole('button', { name: 'Continue unfinished files' }));
+    await user.click(await screen.findByRole('button', { name: 'Continue unfinished files in the original job' }));
     const active = within(await screen.findByRole('table', { name: 'Active' }));
     await waitFor(() => expect(active.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual(['/jobs/b', '/jobs/a', '/jobs/resume']));
     const sidebar = within(screen.getByRole('region', { name: 'Job queue' }));
@@ -1630,9 +1630,9 @@ describe('queue, resume and history', () => {
     });
 
     expect(await screen.findByText('Cancelled. Results so far are kept.')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Continue unfinished files' }));
+    await user.click(screen.getByRole('button', { name: 'Continue unfinished files in the original job' }));
     await waitFor(() => expect(resumed).toEqual(['job-1']));
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Continue unfinished files' })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Continue unfinished files in the original job' })).not.toBeInTheDocument());
     const queue = within(screen.getByRole('region', { name: 'Job queue' }));
     expect((await queue.findByRole('link', { name: /Tag files/ })).closest('li')).toHaveTextContent('Queued');
   });
@@ -1642,7 +1642,7 @@ describe('queue, resume and history', () => {
     const { created } = renderApp('/jobs/job-1', { jobs: [makeJob({ kind: 'scan', state: 'cancelled', can_resume: false, recovery: 'unavailable', directory: 'Inbox' })], items: { 'job-1': [] } });
 
     expect(await screen.findByText(/This job can't be resumed\./)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Continue unfinished files' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Continue unfinished files in the original job' })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Scan /Inbox again' }));
     expect(await within(inspector()).findByRole('textbox', { name: 'Folder' })).toHaveValue('/Inbox');
     await user.click(screen.getByRole('button', { name: 'Start scan' }));
@@ -1655,7 +1655,7 @@ describe('queue, resume and history', () => {
       jobs: [makeJob({ kind: 'tag', state: 'finished', result: 'failed', reason: 'retry_exhausted', can_resume: true, recovery: 'resume' })],
     });
     expect(await screen.findByText('The retry limit was reached.')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Continue unfinished files' }));
+    await user.click(screen.getByRole('button', { name: 'Continue unfinished files in the original job' }));
     await waitFor(() => expect(resumed).toEqual(['job-1']));
   });
 
@@ -1679,7 +1679,7 @@ describe('queue, resume and history', () => {
     });
 
     expect(await screen.findByText('The service restarted during this job. Results so far are kept.')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Continue unfinished files' }));
+    await user.click(screen.getByRole('button', { name: 'Continue unfinished files in the original job' }));
     await waitFor(() => expect(resumed).toEqual(['job-1']));
   });
 
@@ -1691,9 +1691,9 @@ describe('queue, resume and history', () => {
       resumeFailure: new ApiError(500, 'internal', 'internal'),
     });
 
-    await user.click(await screen.findByRole('button', { name: 'Continue unfinished files' }));
+    await user.click(await screen.findByRole('button', { name: 'Continue unfinished files in the original job' }));
     expect(await screen.findByRole('alert')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Continue unfinished files' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Continue unfinished files in the original job' })).toBeInTheDocument();
   });
 
   it('pins active jobs and filters history by lifecycle, result and trigger while retaining reminders', async () => {

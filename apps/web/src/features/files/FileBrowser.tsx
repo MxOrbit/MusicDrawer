@@ -399,7 +399,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   const actions: BarAction[] = [
     ...(retryKind !== null && !containsNonRetryable ? [{
       id: 'retry',
-      label: t('selection.retrySelected', { defaultValue: 'Retry selected files' }),
+      label: t('selection.retrySelected', { value: files }),
       icon: IconRefresh,
       pinned: true,
       disabled: busy || searchPending || outcomePending || stale,

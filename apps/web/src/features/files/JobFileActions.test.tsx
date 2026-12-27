@@ -34,13 +34,13 @@ async function selectFile(user: ReturnType<typeof userEvent.setup>, index: numbe
 
 async function openRetry(user: ReturnType<typeof userEvent.setup>) {
   const bar = await screen.findByRole('region', { name: 'Actions for selected files' });
-  const button = within(bar).queryByRole('button', { name: 'Retry selected files' });
+  const button = within(bar).queryByRole('button', { name: /^Retry selected files \(\d+\)$/ });
   if (button) {
     await user.click(button);
     return;
   }
   await user.click(within(bar).getByRole('button', { name: 'More' }));
-  await user.click(await screen.findByRole('menuitem', { name: 'Retry selected files', hidden: true }));
+  await user.click(await screen.findByRole('menuitem', { name: /^Retry selected files \(\d+\)$/, hidden: true }));
 }
 
 it('switches issues exclusively using server counts and retains search and checked IDs', async () => {
@@ -60,7 +60,7 @@ it('switches issues exclusively using server counts and retains search and check
   await selectFile(user, 3);
   expect(await screen.findByRole('checkbox', { name: 'Select track-0003.flac' })).toBeChecked();
   expect(store.read(jobView('job-1')).selected).toEqual(['file-1', 'file-2', 'file-3']);
-  expect(screen.queryByRole('button', { name: 'Retry selected files' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /^Retry selected files \(\d+\)$/ })).not.toBeInTheDocument();
 });
 
 it('removes only the outcome restriction when a reason conflicts with it', async () => {

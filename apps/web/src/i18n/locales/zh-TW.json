@@ -983,7 +983,7 @@
     "retryChanged": "重試範圍已變更。請核對所選檔案後重試。",
     "retryInvalid": "請選取失敗的檔案。若有受阻檔案，也請一併選取導致其受阻的失敗檔案。",
     "retryFailed": "無法驗證所選檔案。",
-    "retrySelected": "重試所選檔案",
+    "retrySelected": "重試所選的 {{value}} 個檔案",
     "validatingRetry": "正在檢查所選檔案…"
   },
   "tagging": {
@@ -1429,8 +1429,8 @@
     "cancelledResumable": "已取消。目前的結果已保留。",
     "cancelledKept": "已取消。目前的結果已保留。此工作無法繼續。",
     "interrupted": "此工作執行期間服務已重新啟動。目前的結果已保留。",
-    "resume": "繼續未完成的檔案",
-    "resumeHint": "使用原有設定繼續處理未完成的檔案。",
+    "resume": "繼續處理原始任務中未完成的檔案",
+    "resumeHint": "沿用原始任務設定，不受目前選取範圍影響。",
     "resumeFailed": "無法繼續該工作。",
     "scanAgain": "重新掃描 {{folder}}"
   },

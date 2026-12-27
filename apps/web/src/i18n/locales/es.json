@@ -997,7 +997,7 @@
     "retryChanged": "El alcance del reintento cambió. Revisa los archivos seleccionados y vuelve a intentarlo.",
     "retryInvalid": "Selecciona los archivos con error e incluye también los archivos con error que bloquean otros archivos.",
     "retryFailed": "No se pudieron validar los archivos seleccionados.",
-    "retrySelected": "Reintentar con los archivos seleccionados",
+    "retrySelected": "Reintentar con los archivos seleccionados ({{value}})",
     "validatingRetry": "Comprobando los archivos seleccionados…"
   },
   "tagging": {
@@ -1457,8 +1457,8 @@
     "cancelledResumable": "Cancelado. Se conservan los resultados hasta ahora.",
     "cancelledKept": "Cancelado. Se conservan los resultados hasta ahora. Esta tarea no se puede reanudar.",
     "interrupted": "El servicio se reinició durante esta tarea. Se conservan los resultados hasta ahora.",
-    "resume": "Continuar los archivos pendientes",
-    "resumeHint": "Continúa los archivos pendientes con la configuración original.",
+    "resume": "Continuar con los archivos pendientes de la tarea original",
+    "resumeHint": "Se usará la configuración original sin tener en cuenta la selección actual.",
     "resumeFailed": "No se pudo reanudar la tarea.",
     "scanAgain": "Volver a escanear {{folder}}"
   },

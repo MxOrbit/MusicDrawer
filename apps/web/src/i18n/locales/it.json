@@ -997,7 +997,7 @@
     "retryChanged": "L’ambito del nuovo tentativo è cambiato. Controlla i file selezionati e riprova.",
     "retryInvalid": "Seleziona i file non riusciti e includi anche i file non riusciti che bloccano altri file.",
     "retryFailed": "Impossibile verificare i file selezionati.",
-    "retrySelected": "Riprova con i file selezionati",
+    "retrySelected": "Riprova con i file selezionati ({{value}})",
     "validatingRetry": "Verifica dei file selezionati…"
   },
   "tagging": {
@@ -1457,8 +1457,8 @@
     "cancelledResumable": "Annullato. I risultati ottenuti sono conservati.",
     "cancelledKept": "Annullato. I risultati ottenuti sono conservati. Questo lavoro non può essere ripreso.",
     "interrupted": "Il servizio si è riavviato durante questo lavoro. I risultati ottenuti sono conservati.",
-    "resume": "Continua i file non completati",
-    "resumeHint": "Continua i file non completati con le impostazioni originali.",
+    "resume": "Continua con i file incompleti dell’attività originale",
+    "resumeHint": "Verranno usate le impostazioni originali indipendentemente dalla selezione attuale.",
     "resumeFailed": "Impossibile riprendere il lavoro.",
     "scanAgain": "Scansiona di nuovo {{folder}}"
   },

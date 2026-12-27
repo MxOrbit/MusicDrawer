@@ -983,7 +983,7 @@
     "retryChanged": "Der Umfang der Wiederholung hat sich geändert. Prüfe die ausgewählten Dateien und versuche es erneut.",
     "retryInvalid": "Wähle fehlgeschlagene Dateien und auch die fehlgeschlagenen Dateien aus, die andere Dateien blockieren.",
     "retryFailed": "Die ausgewählten Dateien konnten nicht geprüft werden.",
-    "retrySelected": "Ausgewählte Dateien erneut versuchen",
+    "retrySelected": "Ausgewählte Dateien erneut versuchen ({{value}})",
     "validatingRetry": "Ausgewählte Dateien werden geprüft…"
   },
   "tagging": {
@@ -1429,8 +1429,8 @@
     "cancelledResumable": "Abgebrochen. Bisherige Ergebnisse bleiben erhalten.",
     "cancelledKept": "Abgebrochen. Bisherige Ergebnisse bleiben erhalten. Dieser Auftrag lässt sich nicht fortsetzen.",
     "interrupted": "Der Dienst wurde während dieses Auftrags neu gestartet. Bisherige Ergebnisse bleiben erhalten.",
-    "resume": "Unfertige Dateien fortsetzen",
-    "resumeHint": "Setzt die unfertigen Dateien mit den ursprünglichen Einstellungen fort.",
+    "resume": "Unfertige Dateien des ursprünglichen Auftrags weiterbearbeiten",
+    "resumeHint": "Die ursprünglichen Einstellungen gelten unabhängig von der aktuellen Auswahl.",
     "resumeFailed": "Der Auftrag konnte nicht fortgesetzt werden.",
     "scanAgain": "{{folder}} erneut scannen"
   },

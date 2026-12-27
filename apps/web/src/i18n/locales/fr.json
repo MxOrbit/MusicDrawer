@@ -997,7 +997,7 @@
     "retryChanged": "La portée de la nouvelle tentative a changé. Vérifiez les fichiers sélectionnés, puis réessayez.",
     "retryInvalid": "Sélectionnez les fichiers en échec et incluez également les fichiers en échec qui bloquent d’autres fichiers.",
     "retryFailed": "Impossible de vérifier les fichiers sélectionnés.",
-    "retrySelected": "Réessayer avec les fichiers sélectionnés",
+    "retrySelected": "Réessayer avec les fichiers sélectionnés ({{value}})",
     "validatingRetry": "Vérification des fichiers sélectionnés…"
   },
   "tagging": {
@@ -1457,8 +1457,8 @@
     "cancelledResumable": "Annulé. Les résultats obtenus sont conservés.",
     "cancelledKept": "Annulé. Les résultats obtenus sont conservés. Cette tâche ne peut pas être reprise.",
     "interrupted": "Le service a redémarré pendant cette tâche. Les résultats obtenus sont conservés.",
-    "resume": "Reprendre les fichiers restants",
-    "resumeHint": "Reprend les fichiers restants avec les réglages d’origine.",
+    "resume": "Reprendre les fichiers en attente de la tâche initiale",
+    "resumeHint": "Les paramètres initiaux s’appliquent indépendamment de la sélection actuelle.",
     "resumeFailed": "La tâche n’a pas pu être reprise.",
     "scanAgain": "Réanalyser {{folder}}"
   },
