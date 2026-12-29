@@ -1022,28 +1022,37 @@ fn missing_predicate(pool: &Pool, tag: MissingTag) -> &'static str {
         (MissingTag::Artist, _) => "COALESCE(f.artist, '') = ''",
         (MissingTag::Album, _) => "COALESCE(f.album, '') = ''",
         (MissingTag::Artwork, Pool::Sqlite(_)) => "json_extract(f.media, '$.has_cover') = 0",
-        (MissingTag::Artwork, Pool::Postgres(_)) => "(f.media::jsonb ->> 'has_cover') = 'false'",
+        (MissingTag::Artwork, Pool::Postgres(_)) => "NOT flags.has_cover",
         (MissingTag::Lyrics, Pool::Sqlite(_)) => {
             "COALESCE(json_extract(f.media, '$.lyrics_bytes'), 0) = 0
              AND COALESCE(json_extract(f.media, '$.lyrics_unknown'), 0) = 0"
         }
         (MissingTag::Lyrics, Pool::Postgres(_)) => {
-            "COALESCE(f.media::jsonb ->> 'lyrics_bytes', '0') = '0'
-             AND COALESCE(f.media::jsonb ->> 'lyrics_unknown', 'false') = 'false'"
+            "COALESCE(flags.lyrics_bytes, 0) = 0 AND NOT COALESCE(flags.lyrics_unknown, false)"
         }
     }
 }
 
 macro_rules! list_scope {
-    ($pool:expr, $query:ident, $root:expr, $job:expr, $filter:expr) => {{
+    ($pool:expr, $query:ident, $root:expr, $job:expr, $filter:expr) => {
+        list_scope!($pool, $query, $root, $job, $filter, false)
+    };
+    ($pool:expr, $query:ident, $root:expr, $job:expr, $filter:expr, $count_missing:expr) => {{
         let filter = $filter;
+        // Decode the JSON text once per file, including when counting all five fields together.
+        let needs_flags = $count_missing || matches!(filter.missing, Some(MissingTag::Artwork | MissingTag::Lyrics));
+        let flags = if needs_flags && matches!($pool, Pool::Postgres(_)) {
+            " CROSS JOIN LATERAL json_to_record(f.media::json)
+              AS flags(has_cover boolean, lyrics_bytes numeric, lyrics_unknown boolean)"
+        } else {
+            ""
+        };
         if let Some(job) = $job {
             job_outcome_scope!($query, $root, job);
             $query.push(
                 " LEFT JOIN inventory_files f ON f.id = i.file_id AND f.root_key = i.root_key
-                  LEFT JOIN job_file_details d ON d.result_id = i.id
-                  WHERE TRUE",
-            );
+                  LEFT JOIN job_file_details d ON d.result_id = i.id",
+            ).push(flags).push(" WHERE TRUE");
             if filter.reason.as_deref() == Some("missing_tags") {
                 $query.push(" AND (i.reason = 'missing_tags' OR i.archive_missing IS NOT NULL)");
             } else if let Some(
@@ -1091,7 +1100,9 @@ macro_rules! list_scope {
             }
         } else {
             $query
-                .push(" FROM inventory_files f WHERE f.root_key = ")
+                .push(" FROM inventory_files f")
+                .push(flags)
+                .push(" WHERE f.root_key = ")
                 .push_bind($root)
                 .push(" AND f.")
                 .push(ACTIVE);
@@ -1739,7 +1750,7 @@ impl Store {
                     .push(missing_predicate(&self.pool, tag))
                     .push(")");
             }
-            list_scope!(&self.pool, query, root, None::<&str>, &scope);
+            list_scope!(&self.pool, query, root, None::<&str>, &scope, true);
             let (max_revision, total, title, artist, album, artwork, lyrics) = query
                 .build_query_as::<(i64, i64, i64, i64, i64, i64, i64)>()
                 .fetch_one(&mut *tx)
