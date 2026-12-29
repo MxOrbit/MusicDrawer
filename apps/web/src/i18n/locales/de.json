@@ -1,5 +1,6 @@
 {
   "runSummary": {
+    "tagged": "Aktualisierte Dateien · {{updated, number}} von {{total, number}}",
     "read": "Gelesene Dateien: {{value}}",
     "groups": "Duplikatgruppen: {{value}}",
     "atLeast": "Duplikatgruppen: mindestens {{value}}",
@@ -1784,6 +1785,7 @@
     "close": "Wiedergabe beenden"
   },
   "jobResult": {
+    "noErrors": "Keine Fehler",
     "succeeded": "Alle erfolgreich",
     "failed": "Alle fehlgeschlagen"
   },

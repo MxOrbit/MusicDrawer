@@ -81,7 +81,7 @@ export function HistoryPage() {
   const { graph, jobs, entries, error, pending, refresh } = useQueue();
   const history = useJobHistory(true);
   const activeHeadingId = useId();
-  const [kind, setKind] = useState('');
+  const [kind, setKind] = useState<JobKind | ''>('');
   const [state, setState] = useState('');
   const [result, setResult] = useState('');
   const [trigger, setTrigger] = useState('');
@@ -112,12 +112,12 @@ export function HistoryPage() {
       <div className={classes.header}>
         <h2 className={classes.title} tabIndex={-1}>{t('history.heading')}</h2>
         <div className={classes.actions}>
-          <NativeSelect size="xs" aria-label={t('history.kind')} value={kind} onChange={(event) => setKind(event.currentTarget.value)}
+          <NativeSelect size="xs" aria-label={t('history.kind')} value={kind} onChange={(event) => setKind(event.currentTarget.value as JobKind | '')}
             data={[{ value: '', label: t('history.allKinds') }, ...KINDS.map((value) => ({ value, label: t(`jobKind.${value}`) }))]} />
           <NativeSelect size="xs" aria-label={t('history.status')} value={state} onChange={(event) => setState(event.currentTarget.value)}
             data={[{ value: '', label: t('history.allStatuses') }, ...STATES.map((value) => ({ value, label: t(`jobStatus.${value}`) }))]} />
           <NativeSelect size="xs" aria-label={t('history.result')} value={result} onChange={(event) => setResult(event.currentTarget.value)}
-            data={[{ value: '', label: t('history.allResults') }, ...RESULTS.map((value) => ({ value, label: runResultLabel(t, value) }))]} />
+            data={[{ value: '', label: t('history.allResults') }, ...RESULTS.map((value) => ({ value, label: runResultLabel(t, value, kind) }))]} />
           <NativeSelect size="xs" aria-label={t('history.trigger')} value={trigger} onChange={(event) => setTrigger(event.currentTarget.value)}
             data={[{ value: '', label: t('history.allTriggers') }, ...TRIGGERS.map((value) => ({
               value, label: value === 'scan_added' || value === 'filesystem' ? t(`origin.trigger.${value}`) : t(`trigger.${value}`),

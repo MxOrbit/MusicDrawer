@@ -227,6 +227,21 @@ test('fills just the missing album and refreshes the remaining files without rep
   await expect(browser.getByRole('listitem')).toHaveCount(1);
   await expect(browser.getByRole('listitem')).toContainText('Unlisted.wav');
   await expect(selectionBar(page)).toBeHidden();
+
+  const summary = text('runSummary.tagged', { updated: 2, total: 3 });
+  await page.setViewportSize({ width: 1366, height: 800 });
+  const href = `/jobs/${job.id}`;
+  const queued = page.getByRole('listitem').filter({ has: page.locator(`a[href="${href}"]`) });
+  await expect(queued.getByText(summary)).toBeVisible();
+  await queued.getByRole('link').click();
+  const main = page.getByRole('main');
+  await expect(main.getByText(summary)).toBeVisible();
+  await expect(main.getByText(text('jobResult.noErrors'), { exact: true })).toBeVisible();
+  await expect(main.getByText(text('jobResult.succeeded'), { exact: true })).toHaveCount(0);
+  await page.goto('/jobs');
+  const history = main.getByRole('row').filter({ has: page.locator(`a[href="${href}"]`) });
+  await expect(history.getByText(summary)).toBeVisible();
+  await expect(history.getByText(text('jobResult.noErrors'))).toBeVisible();
 });
 
 test('finds two-disc albums by tags, preserves the library search, and keeps selection scopes exact', async ({ page, request }) => {

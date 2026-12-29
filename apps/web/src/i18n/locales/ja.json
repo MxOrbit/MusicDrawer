@@ -1,5 +1,6 @@
 {
   "runSummary": {
+    "tagged": "{{total, number}} 件中 {{updated, number}} 件を更新",
     "read": "読み込み済み：{{value}} ファイル",
     "groups": "重複グループ：{{value}} 件",
     "atLeast": "重複グループ：少なくとも {{value}} 件",
@@ -1784,6 +1785,7 @@
     "close": "再生を停止"
   },
   "jobResult": {
+    "noErrors": "エラーなし",
     "succeeded": "すべて成功",
     "failed": "すべて失敗"
   },

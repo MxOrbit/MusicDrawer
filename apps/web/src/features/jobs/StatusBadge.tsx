@@ -3,7 +3,7 @@ import { IconChevronRight } from '@tabler/icons-react';
 import { motion } from 'motion/react';
 import { useTranslation } from 'react-i18next';
 import type { CleanupOperation } from '../../api/cleanup';
-import type { ItemStatus, JobKind, JobResult, JobRun, JobState } from '../../api/types';
+import type { ItemStatus, Job, JobKind, JobResult, JobState } from '../../api/types';
 import { useReducedUiMotion } from '../../app/motion';
 import { runResultLabel } from './labels';
 import classes from './JobRunStatus.module.css';
@@ -47,7 +47,7 @@ const RUN_RESULT_COLORS: Record<JobResult, string> = {
 };
 
 export function RunStatusBadges({ run, compact = false, onReview }: {
-  run: Pick<JobRun, 'state' | 'result' | 'reminders'>;
+  run: Pick<Job, 'state' | 'result' | 'reminders'> & { kind?: JobKind };
   compact?: boolean;
   onReview?: () => void;
 }) {
@@ -63,7 +63,7 @@ export function RunStatusBadges({ run, compact = false, onReview }: {
   return (
     <Group gap={4} className={classes.runBadges}>
       {badge(t(`jobStatus.${state}`), RUN_STATE_COLORS[state], state)}
-      {result === null ? null : badge(runResultLabel(t, result), RUN_RESULT_COLORS[result], result)}
+      {result === null ? null : badge(runResultLabel(t, result, run.kind), RUN_RESULT_COLORS[result], result)}
       {reminders.needs_review > 0 && (onReview ? (
         <Badge component="button" type="button" className={`${classes.runBadge} ${classes.reviewBadge} mantine-focus-auto`}
           color="yellow" variant="light" size={size} aria-haspopup="dialog"

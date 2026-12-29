@@ -1,5 +1,6 @@
 {
   "runSummary": {
+    "tagged": "Fichiers mis à jour · {{updated, number}} sur {{total, number}}",
     "read": "Fichiers lus : {{value}}",
     "groups": "Groupes de doublons : {{value}}",
     "atLeast": "Groupes de doublons : au moins {{value}}",
@@ -1823,6 +1824,7 @@
     "close": "Arrêter la lecture"
   },
   "jobResult": {
+    "noErrors": "Aucune erreur",
     "succeeded": "Tout a réussi",
     "failed": "Tout a échoué"
   },

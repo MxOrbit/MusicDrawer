@@ -1,5 +1,6 @@
 {
   "runSummary": {
+    "tagged": "파일 {{total, number}}개 중 {{updated, number}}개 업데이트",
     "read": "읽은 파일 {{value}}개",
     "groups": "중복 그룹 {{value}}개",
     "atLeast": "중복 그룹 최소 {{value}}개",
@@ -1784,6 +1785,7 @@
     "close": "재생 중지"
   },
   "jobResult": {
+    "noErrors": "오류 없음",
     "succeeded": "모두 성공",
     "failed": "모두 실패"
   },

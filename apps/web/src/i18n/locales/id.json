@@ -1,5 +1,6 @@
 {
   "runSummary": {
+    "tagged": "File diperbarui · {{updated, number}} dari {{total, number}}",
     "read": "File yang dibaca: {{value}}",
     "groups": "Grup duplikat: {{value}}",
     "atLeast": "Grup duplikat: setidaknya {{value}}",
@@ -1784,6 +1785,7 @@
     "close": "Hentikan pemutaran"
   },
   "jobResult": {
+    "noErrors": "Tanpa kesalahan",
     "succeeded": "Semua berhasil",
     "failed": "Semua gagal"
   },

@@ -3,6 +3,7 @@ import { rules } from '../features/rules/en.ts';
 
 export const en = {
   runSummary: {
+    tagged: 'Files updated · {{updated, number}} of {{total, number}}',
     read: 'Files read: {{value}}',
     groups: 'Duplicate groups: {{value}}',
     atLeast: 'Duplicate groups: at least {{value}}',
@@ -43,6 +44,7 @@ export const en = {
     relatedIncomplete: '{{count, number}} blocked by related files',
   },
   jobResult: {
+    noErrors: 'No errors',
     succeeded: 'All succeeded',
     failed: 'All failed',
   },

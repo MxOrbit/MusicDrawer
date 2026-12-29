@@ -1,6 +1,6 @@
 import type { TFunction } from 'i18next';
 import type { ApiError } from '../../api/errors';
-import { processedCount, type FileResult, type Job, type JobKind, type JobResult, type JobRun } from '../../api/types';
+import { processedCount, type FileResult, type Job, type JobKind, type JobResult } from '../../api/types';
 
 export function jobScopeLabel(t: TFunction, job: Job): string {
   if (job.selected_count != null) return t('actions.scope', { count: job.selected_count });
@@ -10,20 +10,25 @@ export function jobScopeLabel(t: TFunction, job: Job): string {
 /** Music archiving can also have a folder result for recovered attachments. */
 export function progressLabel(t: TFunction, job: Job, compact: boolean): string {
   const count = processedCount(job);
+  if (job.kind === 'tag' && count > 0) {
+    return t('runSummary.tagged', { updated: job.updated, total: count });
+  }
   if (job.kind === 'archive_music') {
     return t('detail.resultCount', { count });
   }
   return t(compact ? 'queue.processed' : 'detail.processedSoFar', { count });
 }
 
-export function runResultLabel(t: TFunction, result: JobResult): string {
+export function runResultLabel(t: TFunction, result: JobResult, kind?: JobKind | ''): string {
+  // A successful lookup can still end without a match or a write.
+  if (kind === 'tag' && result === 'succeeded') return t('jobResult.noErrors');
   return result === 'succeeded' || result === 'failed' ? t(`jobResult.${result}`) : t(`jobStatus.${result}`);
 }
 
 /** For native selects and other status summaries that can only contain text. */
-export function runStatusLabel(t: TFunction, { state, result, reminders }: Pick<JobRun, 'state' | 'result' | 'reminders'>): string {
+export function runStatusLabel(t: TFunction, { kind, state, result, reminders }: Pick<Job, 'kind' | 'state' | 'result' | 'reminders'>): string {
   const labels = [t(`jobStatus.${state}`)];
-  if (result !== null) labels.push(runResultLabel(t, result));
+  if (result !== null) labels.push(runResultLabel(t, result, kind));
   if (reminders.needs_review > 0) labels.push(t('jobReminders.needsReview', { count: reminders.needs_review }));
   if (reminders.related_incomplete > 0) labels.push(t('jobReminders.relatedIncomplete', { count: reminders.related_incomplete }));
   return labels.join(' · ');

@@ -1,5 +1,6 @@
 {
   "runSummary": {
+    "tagged": "已更新 {{updated, number}} / {{total, number}} 个文件",
     "read": "已读 {{value}} 个文件",
     "groups": "发现 {{value}} 组重复",
     "atLeast": "发现至少 {{value}} 组重复",
@@ -1784,6 +1785,7 @@
     "close": "停止播放"
   },
   "jobResult": {
+    "noErrors": "无报错",
     "succeeded": "全部成功",
     "failed": "全部失败"
   },

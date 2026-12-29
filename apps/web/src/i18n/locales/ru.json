@@ -1,5 +1,6 @@
 {
   "runSummary": {
+    "tagged": "Обновлено файлов · {{updated, number}} из {{total, number}}",
     "read": "Прочитано файлов: {{value}}",
     "groups": "Групп дубликатов: {{value}}",
     "atLeast": "Групп дубликатов: не менее {{value}}",
@@ -1862,6 +1863,7 @@
     "close": "Остановить воспроизведение"
   },
   "jobResult": {
+    "noErrors": "Без ошибок",
     "succeeded": "Всё успешно",
     "failed": "Всё с ошибкой"
   },

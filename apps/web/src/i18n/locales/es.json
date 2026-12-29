@@ -1,5 +1,6 @@
 {
   "runSummary": {
+    "tagged": "Archivos actualizados · {{updated, number}} de {{total, number}}",
     "read": "Archivos leídos: {{value}}",
     "groups": "Grupos de duplicados: {{value}}",
     "atLeast": "Grupos de duplicados: al menos {{value}}",
@@ -1823,6 +1824,7 @@
     "close": "Detener la reproducción"
   },
   "jobResult": {
+    "noErrors": "Sin errores",
     "succeeded": "Todo con éxito",
     "failed": "Todo falló"
   },
