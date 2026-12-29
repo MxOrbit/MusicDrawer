@@ -954,7 +954,7 @@
     "lyricsUnknown": "Liedtexte oder Untertitel konnten nicht geprüft werden",
     "noTags": "Keine Tags oder Cover gefunden",
     "updatedFields": "Aktualisierte Felder",
-    "remainingFields": "Fehlende Felder",
+    "remainingFields": "Nach dem Lauf noch fehlend",
     "search": "Auftragsdateien durchsuchen",
     "clearSearch": "Dateisuche zurücksetzen"
   },
@@ -1344,7 +1344,7 @@
     "tagFieldsHeading": "Tag-Ergebnisse",
     "partialFiles": "Teilweise aktualisierte Dateien ({{count, number}})",
     "updatedFields": "Aktualisierte Felder",
-    "remainingFields": "Weiterhin fehlende Felder",
+    "remainingFields": "Nach diesem Lauf fehlende Felder",
     "sourceOrder": "Reihenfolge der Quellen",
     "selectedFields": "Ausgewählte Felder",
     "providers": "Anbieteraktivität",

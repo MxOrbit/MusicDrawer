@@ -243,6 +243,17 @@ test('fills just the missing album and refreshes the remaining files without rep
   await expect(main.getByText(summary)).toBeVisible();
   await expect(main.getByText(text('jobResult.noErrors'), { exact: true })).toBeVisible();
   await expect(main.getByText(text('jobResult.succeeded'), { exact: true })).toHaveCount(0);
+
+  const remaining = main.getByRole('listitem').filter({ hasText: 'Unlisted.wav' });
+  await remaining.getByRole('button', { name: text('viewer.open', { name: 'Unlisted.wav' }) }).click();
+  await panel.getByRole('textbox', { name: text('editorCommon.fields.album'), exact: true }).fill('Hand-entered album');
+  await panel.getByRole('button', { name: text('fileEdit.save'), exact: true }).click();
+  await expect(panel).toBeHidden();
+  await expect(remaining).toContainText('Hand-entered album');
+  await expect(remaining).toContainText(text('files.remainingFields'));
+  await expect(remaining).toContainText(text('reasons.no_match'));
+  await expect(main.getByText(summary)).toBeVisible();
+
   await page.goto('/jobs');
   const history = main.getByRole('row').filter({ has: page.locator(`a[href="${href}"]`) });
   await expect(history.getByText(summary)).toBeVisible();

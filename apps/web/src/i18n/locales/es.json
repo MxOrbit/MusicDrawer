@@ -962,7 +962,7 @@
     "lyricsUnknown": "No se pudieron verificar las letras o los subtítulos",
     "noTags": "No se encontraron etiquetas ni portada",
     "updatedFields": "Campos actualizados",
-    "remainingFields": "Campos pendientes",
+    "remainingFields": "Faltaba tras esta ejecución",
     "search": "Buscar archivos de la tarea",
     "clearSearch": "Borrar búsqueda de archivos"
   },
@@ -1366,7 +1366,7 @@
     "tagFieldsHeading": "Resultados de etiquetado",
     "partialFiles": "Archivos actualizados parcialmente ({{count, number}})",
     "updatedFields": "Campos actualizados",
-    "remainingFields": "Campos que aún faltan",
+    "remainingFields": "Campos que faltaban tras esta ejecución",
     "sourceOrder": "Orden de las fuentes",
     "selectedFields": "Campos seleccionados",
     "providers": "Actividad de las fuentes",

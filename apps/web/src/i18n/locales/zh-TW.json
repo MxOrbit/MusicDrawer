@@ -954,7 +954,7 @@
     "lyricsUnknown": "無法確認歌詞或字幕",
     "noTags": "找不到標籤或封面",
     "updatedFields": "已更新欄位",
-    "remainingFields": "仍缺少的欄位",
+    "remainingFields": "本次處理後仍缺",
     "search": "搜尋任務檔案",
     "clearSearch": "清除檔案搜尋"
   },
@@ -1344,7 +1344,7 @@
     "tagFieldsHeading": "標籤補全結果",
     "partialFiles": "部分補全的檔案（{{count, number}} 個）",
     "updatedFields": "已更新欄位",
-    "remainingFields": "仍缺欄位",
+    "remainingFields": "本次處理後仍缺少的欄位",
     "sourceOrder": "來源順序",
     "selectedFields": "所選欄位",
     "providers": "來源活動",

@@ -3,7 +3,7 @@ import { useIsMutating, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, type ReactNode } from 'react';
 import { useApi } from '../../api/ApiProvider';
 import { isJobActive, type Job } from '../../api/types';
-import { libraryKeys } from '../files/queries';
+import { refreshCurrentFiles } from '../files/queries';
 import { jobKeys, useJobs } from '../jobs/queries';
 import { useListeners } from '../listeners/useListeners';
 import { indexQueue, type QueueGraph } from './graph';
@@ -78,9 +78,9 @@ export function QueueProvider({ children }: { children: ReactNode }) {
         || before.reminders.related_incomplete !== job.reminders.related_incomplete);
     });
     if (terminalChanges.length > 0) void client.invalidateQueries({ queryKey: jobKeys.history });
-    const deletionFinished = terminalChanges.some((job) => job.kind === 'library_delete');
-    if (deletionFinished) {
-      void client.invalidateQueries({ queryKey: libraryKeys.all });
+    // Also cover a short edit that finishes before this tab receives its first inventory event.
+    if (terminalChanges.some((job) => job.kind === 'library_delete' || job.kind === 'refine' || job.kind === 'tag')) {
+      refreshCurrentFiles(client);
       void client.invalidateQueries({ queryKey: ['viewer'] });
     }
   }, [client, jobMap, jobs.data]);

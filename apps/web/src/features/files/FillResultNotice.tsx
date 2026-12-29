@@ -1,6 +1,4 @@
 import { Anchor, CloseButton, Group, Loader, Text } from '@mantine/core';
-import { useQueryClient } from '@tanstack/react-query';
-import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import { isJobActive, processedCount, type Job } from '../../api/types';
@@ -9,20 +7,13 @@ import { JobStream } from '../jobs/JobStreams';
 import { progressLabel, reasonLabel, runStatusLabel } from '../jobs/labels';
 import { useReasonCounts } from '../jobs/queries';
 import classes from './FileBrowser.module.css';
-import { libraryKeys } from './queries';
 
 /** The run describes what was written. The list below keeps showing what is currently missing. */
 export function FillResultNotice({ job, onDismiss }: { job: Job; onDismiss: () => void }) {
   const { t } = useTranslation();
   const format = useFormatters();
-  const client = useQueryClient();
   const active = isJobActive(job);
   const counts = useReasonCounts(job, job.updated < processedCount(job)).data;
-
-  useEffect(() => {
-    // A short job can finish before the first inventory event reaches this tab.
-    if (!active) void client.invalidateQueries({ queryKey: libraryKeys.all });
-  }, [active, client, job.id]);
 
   const summary = [];
   if (job.result !== 'succeeded') summary.push(runStatusLabel(t, job));

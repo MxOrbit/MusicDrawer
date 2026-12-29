@@ -962,7 +962,7 @@
     "lyricsUnknown": "Não foi possível verificar as letras ou legendas",
     "noTags": "Nenhuma tag ou capa encontrada",
     "updatedFields": "Campos atualizados",
-    "remainingFields": "Campos pendentes",
+    "remainingFields": "Ausentes após esta execução",
     "search": "Buscar arquivos da tarefa",
     "clearSearch": "Limpar busca de arquivos"
   },
@@ -1366,7 +1366,7 @@
     "tagFieldsHeading": "Resultados da etiquetagem",
     "partialFiles": "Arquivos atualizados parcialmente ({{count, number}})",
     "updatedFields": "Campos atualizados",
-    "remainingFields": "Campos ainda ausentes",
+    "remainingFields": "Campos ausentes após esta execução",
     "sourceOrder": "Ordem das fontes",
     "selectedFields": "Campos selecionados",
     "providers": "Atividade das fontes",

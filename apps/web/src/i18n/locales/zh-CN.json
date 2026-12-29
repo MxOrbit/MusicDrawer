@@ -954,7 +954,7 @@
     "lyricsUnknown": "歌词或字幕无法确认",
     "noTags": "未找到标签或封面",
     "updatedFields": "已更新字段",
-    "remainingFields": "仍缺少的字段",
+    "remainingFields": "本次处理后仍缺",
     "search": "搜索任务文件",
     "clearSearch": "清除文件搜索"
   },
@@ -1344,7 +1344,7 @@
     "tagFieldsHeading": "刮削结果",
     "partialFiles": "部分补全的文件（{{count, number}} 个）",
     "updatedFields": "已更新字段",
-    "remainingFields": "仍缺字段",
+    "remainingFields": "本次处理后仍缺少的字段",
     "sourceOrder": "来源顺序",
     "selectedFields": "所选字段",
     "providers": "来源活动",

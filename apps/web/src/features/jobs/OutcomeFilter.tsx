@@ -100,6 +100,7 @@ export function OutcomeFilter({ job, outcomes, counts, reason, reasonCounts, rea
   const query = jobListQuery({ ...state, reason: '' }, job.kind);
   const filtered = useQuery({
     queryKey: [...jobKeys.reasonCounts(job.id), query],
+    meta: { currentFiles: hasFilters },
     queryFn: ({ signal }) => api.getReasonCounts(job.id, signal, query),
     enabled: scoped && reasons.length > 0 && !pending && !isJobActive(job),
     retry: false,

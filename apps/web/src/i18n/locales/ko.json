@@ -954,7 +954,7 @@
     "lyricsUnknown": "가사 또는 자막을 확인할 수 없음",
     "noTags": "태그와 커버가 없음",
     "updatedFields": "업데이트된 필드",
-    "remainingFields": "누락된 필드",
+    "remainingFields": "이 작업 후 누락된 항목",
     "search": "작업 파일 검색",
     "clearSearch": "파일 검색 지우기"
   },
@@ -1344,7 +1344,7 @@
     "tagFieldsHeading": "태그 결과",
     "partialFiles": "일부만 업데이트된 파일 ({{count, number}}개)",
     "updatedFields": "업데이트된 필드",
-    "remainingFields": "여전히 누락된 필드",
+    "remainingFields": "이 작업 후에도 누락된 필드",
     "sourceOrder": "소스 순서",
     "selectedFields": "선택한 필드",
     "providers": "소스 활동",

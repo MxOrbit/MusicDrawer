@@ -1,4 +1,4 @@
-import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useDebouncedValue } from '@mantine/hooks';
 import { useEffect, useMemo } from 'react';
 import { useApi } from '../../api/ApiProvider';
@@ -36,6 +36,7 @@ export function useListRows(source: FileSource, query: ListQuery, enabled = true
   const api = useApi();
   const result = useInfiniteQuery({
     queryKey: [...sourceKey(source), 'rows', query],
+    meta: { currentFiles: true },
     enabled,
     initialPageParam: 0,
     queryFn: async ({ pageParam, signal }): Promise<ListRow[]> =>
@@ -72,6 +73,7 @@ export function useSelectedRows(source: FileSource, ids: readonly string[], enab
   const prefix = [...sourceKey(source), 'records'];
   const result = useQuery({
     queryKey: [...prefix, selectionKey(ids)],
+    meta: { currentFiles: true },
     enabled,
     queryFn: async ({ signal }): Promise<ListRow[]> => {
       if (source.kind === 'job') {
@@ -112,6 +114,7 @@ export function useSelectionReview(source: FileSource, query: ListQuery, selecte
   const reviewKey = (selection: readonly string[]) => [...sourceKey(source), 'review', query, selectionKey(selection)];
   const review = useQuery({
     queryKey: reviewKey(ids),
+    meta: { currentFiles: true },
     enabled: !countOnly,
     queryFn: ({ signal }) =>
       source.kind === 'library' ? api.selectLibraryFiles(query, ids, signal) : api.selectJobFiles(source.jobId, query, ids, signal),
@@ -144,6 +147,15 @@ export function useSelectionReview(source: FileSource, query: ListQuery, selecte
   return { data, current, matching, counts: libraryCounts, rememberDeselection };
 }
 
+/** Job rows join the current inventory. Their recorded outcomes and attempts are historical. */
+export function refreshCurrentFiles(client: QueryClient) {
+  void client.invalidateQueries({ queryKey: libraryKeys.all });
+  void client.invalidateQueries({
+    queryKey: jobFileKeys.everyJob,
+    predicate: (query) => query.meta?.currentFiles === true,
+  });
+}
+
 /** Refreshes the file lists when the library changes on the server. */
 export function useLibraryEvents(enabled = true) {
   const queryClient = useQueryClient();
@@ -155,20 +167,16 @@ export function useLibraryEvents(enabled = true) {
     let revision: number | null = null;
     let hasOpened = false;
     events.addEventListener('open', () => {
-      if (hasOpened) {
-        void queryClient.invalidateQueries({ queryKey: libraryKeys.all });
-      }
+      if (hasOpened) refreshCurrentFiles(queryClient);
       hasOpened = true;
     });
     events.addEventListener('library', (event) => {
       try {
         const next = (JSON.parse((event as MessageEvent<string>).data) as { revision: number }).revision;
-        if (revision !== null && next !== revision) {
-          void queryClient.invalidateQueries({ queryKey: libraryKeys.all });
-        }
+        if (revision !== null && next !== revision) refreshCurrentFiles(queryClient);
         revision = next;
       } catch {
-        void queryClient.invalidateQueries({ queryKey: libraryKeys.all });
+        refreshCurrentFiles(queryClient);
       }
     });
     return () => events.close();

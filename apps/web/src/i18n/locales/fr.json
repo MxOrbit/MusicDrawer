@@ -962,7 +962,7 @@
     "lyricsUnknown": "Vérification des paroles ou sous-titres impossible",
     "noTags": "Aucun tag ni pochette",
     "updatedFields": "Champs mis à jour",
-    "remainingFields": "Champs manquants",
+    "remainingFields": "Manquants après cette exécution",
     "search": "Rechercher dans les fichiers de la tâche",
     "clearSearch": "Effacer la recherche de fichiers"
   },
@@ -1366,7 +1366,7 @@
     "tagFieldsHeading": "Résultats du balisage",
     "partialFiles": "Fichiers mis à jour partiellement ({{count, number}})",
     "updatedFields": "Champs mis à jour",
-    "remainingFields": "Champs encore manquants",
+    "remainingFields": "Champs manquants après cette exécution",
     "sourceOrder": "Ordre des sources",
     "selectedFields": "Champs sélectionnés",
     "providers": "Activité des sources",

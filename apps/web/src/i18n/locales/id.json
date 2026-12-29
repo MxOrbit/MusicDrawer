@@ -954,7 +954,7 @@
     "lyricsUnknown": "Lirik atau takarir tidak dapat diverifikasi",
     "noTags": "Tidak ditemukan tag atau sampul",
     "updatedFields": "Kolom yang diperbarui",
-    "remainingFields": "Kolom yang belum terisi",
+    "remainingFields": "Masih kosong setelah proses ini",
     "search": "Cari berkas tugas",
     "clearSearch": "Hapus pencarian berkas"
   },
@@ -1344,7 +1344,7 @@
     "tagFieldsHeading": "Hasil pemberian tag",
     "partialFiles": "Berkas yang diperbarui sebagian ({{count, number}})",
     "updatedFields": "Kolom diperbarui",
-    "remainingFields": "Kolom yang masih kosong",
+    "remainingFields": "Kolom yang masih kosong setelah proses ini",
     "sourceOrder": "Urutan sumber",
     "selectedFields": "Kolom yang dipilih",
     "providers": "Aktivitas sumber",

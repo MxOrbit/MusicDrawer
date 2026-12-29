@@ -954,7 +954,7 @@
     "lyricsUnknown": "बोल या सबटाइटल की पुष्टि नहीं हो सकी",
     "noTags": "कोई टैग या कवर नहीं मिला",
     "updatedFields": "अपडेट किए गए फ़ील्ड",
-    "remainingFields": "बाकी फ़ील्ड",
+    "remainingFields": "इस बार के बाद भी खाली",
     "search": "कार्य की फ़ाइलें खोजें",
     "clearSearch": "फ़ाइल खोज साफ़ करें"
   },
@@ -1344,7 +1344,7 @@
     "tagFieldsHeading": "टैगिंग के नतीजे",
     "partialFiles": "आंशिक रूप से अपडेट की गई फ़ाइलें ({{count, number}})",
     "updatedFields": "अपडेट किए गए फ़ील्ड",
-    "remainingFields": "अब भी खाली फ़ील्ड",
+    "remainingFields": "इस बार के बाद भी खाली फ़ील्ड",
     "sourceOrder": "स्रोतों का क्रम",
     "selectedFields": "चुने गए फ़ील्ड",
     "providers": "स्रोत गतिविधि",

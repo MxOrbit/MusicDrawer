@@ -954,7 +954,7 @@
     "lyricsUnknown": "歌詞・字幕を確認できませんでした",
     "noTags": "タグやジャケット画像が見つかりませんでした",
     "updatedFields": "更新済みの項目",
-    "remainingFields": "不足している項目",
+    "remainingFields": "処理時に補完できなかった項目",
     "search": "ジョブのファイルを検索",
     "clearSearch": "ファイル検索をクリア"
   },
@@ -1344,7 +1344,7 @@
     "tagFieldsHeading": "タグ付けの結果",
     "partialFiles": "一部更新されたファイル（{{count, number}} 件）",
     "updatedFields": "更新された項目",
-    "remainingFields": "不足している項目",
+    "remainingFields": "この処理後も未設定だった項目",
     "sourceOrder": "ソースの順序",
     "selectedFields": "選択した項目",
     "providers": "ソースの利用状況",

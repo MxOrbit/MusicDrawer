@@ -962,7 +962,7 @@
     "lyricsUnknown": "Impossibile verificare testi o sottotitoli",
     "noTags": "Nessun tag o copertina",
     "updatedFields": "Campi aggiornati",
-    "remainingFields": "Campi mancanti",
+    "remainingFields": "Mancanti dopo questa esecuzione",
     "search": "Cerca nei file dell’attività",
     "clearSearch": "Cancella la ricerca dei file"
   },
@@ -1366,7 +1366,7 @@
     "tagFieldsHeading": "Risultati dei tag",
     "partialFiles": "File aggiornati parzialmente ({{count, number}})",
     "updatedFields": "Campi aggiornati",
-    "remainingFields": "Campi ancora mancanti",
+    "remainingFields": "Campi mancanti dopo questa esecuzione",
     "sourceOrder": "Ordine delle fonti",
     "selectedFields": "Campi selezionati",
     "providers": "Attività delle fonti",
