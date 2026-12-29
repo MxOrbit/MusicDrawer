@@ -1556,7 +1556,7 @@
       "artwork": "내장 커버 없음",
       "lyrics": "가사 없음"
     },
-    "noMissing": "이 결과에서 읽을 수 있는 파일 중 이 항목이 누락된 파일이 없습니다.",
+    "noMissing": "이 결과에서 ‘{{field}}’ 항목이 누락된 곡을 찾지 못했습니다.",
     "selectedOnly": "선택 항목만",
     "clear": "필터 지우기",
     "searchPlaceholder": "파일 이름, 경로, 제목, 아티스트 또는 앨범",

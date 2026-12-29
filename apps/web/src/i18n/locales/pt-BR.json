@@ -1590,7 +1590,7 @@
       "artwork": "Sem capa incorporada",
       "lyrics": "Sem letra"
     },
-    "noMissing": "Nenhum arquivo legível destes resultados está sem este campo.",
+    "noMissing": "Não há valores ausentes para “{{field}}” nestes resultados.",
     "selectedOnly": "Somente selecionados",
     "clear": "Limpar filtros",
     "searchPlaceholder": "Nome do arquivo, caminho, título, artista ou álbum",

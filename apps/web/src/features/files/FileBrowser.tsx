@@ -18,7 +18,7 @@ import { useApi } from '../../api/ApiProvider';
 import type { SelectionResult } from '../../api/client';
 import type { ListQuery, MissingTag } from '../../api/query';
 import { ApiError } from '../../api/errors';
-import { isJobActive, type FileJobKind, type Job, type JobKind } from '../../api/types';
+import { isJobActive, processedCount, type FileJobKind, type Job, type JobKind } from '../../api/types';
 import { MotionFade } from '../../app/MotionFade';
 import { useViewState, useViewStore } from '../console/viewStore';
 import { selectedTagFieldLabel } from '../jobs/labels';
@@ -503,7 +503,10 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   const showMatchCount = !showMissingFilters || !!state.missing;
   const fillField = showMissingFilters && review.counts?.max_revision != null && matching && !failed && !emptyList
     && (!hasSelection || (review.current && !selectionOutsideFilter)) ? state.missing : undefined;
-  const noMissing = state.missing && review.counts && review.counts.total > 0 && review.counts[state.missing] === 0;
+  const hasTagResults = job?.kind === 'tag' && !active && processedCount(job) > 0
+    && !state.search && !state.reason && !state.conditions.length && (state.outcomes === null || state.outcomes === 'all');
+  const noMissingInLibrary = state.missing && review.counts && review.counts.total > 0 && review.counts[state.missing] === 0;
+  const emptyField = hasTagResults || noMissingInLibrary ? state.missing : undefined;
 
   const backLabel = t('selection.backToMatches', {
     search: state.search || t('fileList.label'),
@@ -616,7 +619,11 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
         {emptyList ? (
           selectedOnly || (filtersActive && !emptyStateFirst) ? (
             <MotionFade className={classes.empty}>
-              <Text fw={500}>{selectedOnly ? t('fileList.noSelected') : noMissing ? t('filters.noMissing') : t('fileList.noMatches')}</Text>
+              <Text fw={500} role="status">
+                {selectedOnly ? t('fileList.noSelected') : emptyField
+                  ? t('filters.noMissing', { field: selectedTagFieldLabel(t, emptyField) })
+                  : t('fileList.noMatches')}
+              </Text>
               <div className={classes.emptyActions}>
                 {selectedOnly ? (
                   <Button variant="default" onClick={() => update({ selectedOnly: false })}>{backLabel}</Button>

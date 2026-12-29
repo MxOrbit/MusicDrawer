@@ -257,6 +257,7 @@ test('fills just the missing album and refreshes the remaining files without rep
   await panel.getByRole('button', { name: text('fileEdit.save'), exact: true }).click();
   await expect(panel).toBeHidden();
   await expect(remaining).toHaveCount(0);
+  await expect(browser.getByText(text('filters.noMissing', { field: text('refinement.fields.album') }))).toBeVisible();
   await browser.getByRole('button', { name: text('filters.clearMissing') }).click();
   await expect(remaining).toContainText('Hand-entered album');
   await expect(remaining).toContainText(text('files.remainingFields'));

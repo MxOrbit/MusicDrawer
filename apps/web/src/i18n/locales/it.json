@@ -1590,7 +1590,7 @@
       "artwork": "Senza copertina incorporata",
       "lyrics": "Senza testo"
     },
-    "noMissing": "Questo campo è presente in tutti i file leggibili tra i risultati.",
+    "noMissing": "In questi risultati non ci sono valori mancanti per «{{field}}».",
     "selectedOnly": "Solo selezionati",
     "clear": "Cancella filtri",
     "searchPlaceholder": "Nome file, percorso, titolo, artista o album",

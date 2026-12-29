@@ -1404,7 +1404,7 @@ export const en = {
       artwork: 'No embedded cover',
       lyrics: 'No lyrics',
     },
-    noMissing: 'No missing values found for this field.',
+    noMissing: 'No missing values found for “{{field}}” in these results.',
     selectedOnly: 'Selected only',
     clear: 'Clear filters',
     searchPlaceholder: 'Filename, path, title, artist or album',

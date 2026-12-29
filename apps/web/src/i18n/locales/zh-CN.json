@@ -1556,7 +1556,7 @@
       "artwork": "缺内嵌封面",
       "lyrics": "缺歌词"
     },
-    "noMissing": "未发现缺少这项信息的歌曲。",
+    "noMissing": "当前结果里未发现缺少「{{field}}」的歌曲。",
     "selectedOnly": "仅已选择",
     "clear": "清除筛选",
     "searchPlaceholder": "文件名、路径、标题、艺术家或专辑",

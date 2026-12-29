@@ -1590,7 +1590,7 @@
       "artwork": "Sans pochette intégrée",
       "lyrics": "Sans paroles"
     },
-    "noMissing": "Ce champ ne manque dans aucun fichier lisible de ces résultats.",
+    "noMissing": "Aucune valeur manquante pour « {{field}} » dans ces résultats.",
     "selectedOnly": "Sélection uniquement",
     "clear": "Effacer les filtres",
     "searchPlaceholder": "Nom de fichier, chemin, titre, artiste ou album",

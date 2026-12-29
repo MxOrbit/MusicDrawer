@@ -1556,7 +1556,7 @@
       "artwork": "Tanpa sampul tertanam",
       "lyrics": "Tanpa lirik"
     },
-    "noMissing": "Semua file yang dapat dibaca dalam hasil ini sudah memiliki kolom tersebut.",
+    "noMissing": "Tidak ditemukan nilai “{{field}}” yang kosong dalam hasil ini.",
     "selectedOnly": "Hanya terpilih",
     "clear": "Hapus filter",
     "searchPlaceholder": "Nama file, jalur, judul, artis, atau album",

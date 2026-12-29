@@ -1556,7 +1556,7 @@
       "artwork": "Ohne eingebettetes Cover",
       "lyrics": "Ohne Liedtext"
     },
-    "noMissing": "Bei keiner lesbaren Datei in diesen Ergebnissen fehlt dieses Feld.",
+    "noMissing": "Für „{{field}}“ fehlen in diesen Ergebnissen keine Werte.",
     "selectedOnly": "Nur ausgewählte",
     "clear": "Filter zurücksetzen",
     "searchPlaceholder": "Dateiname, Pfad, Titel, Interpret oder Album",

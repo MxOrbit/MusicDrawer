@@ -1590,7 +1590,7 @@
       "artwork": "Sin portada incrustada",
       "lyrics": "Sin letra"
     },
-    "noMissing": "A ningún archivo legible de estos resultados le falta este campo.",
+    "noMissing": "No faltan valores de «{{field}}» en estos resultados.",
     "selectedOnly": "Solo seleccionados",
     "clear": "Borrar filtros",
     "searchPlaceholder": "Nombre de archivo, ruta, título, artista o álbum",

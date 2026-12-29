@@ -1556,7 +1556,7 @@
       "artwork": "缺內嵌封面",
       "lyrics": "缺歌詞"
     },
-    "noMissing": "未找到缺少這項資訊的歌曲。",
+    "noMissing": "目前結果中未找到缺少「{{field}}」的歌曲。",
     "selectedOnly": "僅已選取",
     "clear": "清除篩選",
     "searchPlaceholder": "檔名、路徑、標題、演出者或專輯",
