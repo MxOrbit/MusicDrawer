@@ -665,6 +665,64 @@ async fn single_file_scan_follows_a_move_when_the_source_path_is_reused() -> Res
 }
 
 #[tokio::test]
+async fn missing_counts_and_selection_use_current_inventory() -> Result<()> {
+    let library = Library::new().await?;
+    library.wav("A/one.wav", None)?;
+    library.wav("A/two.wav", Some("Second"))?;
+    library.wav("A+/three.wav", None)?;
+    fs::write(library.root.join("A/two.lrc"), b"[00:00.10]Fixture\n")?;
+    let scan = library.scan("").await?;
+    let files = library.records("directory=A").await?;
+    assert_eq!(files.len(), 2);
+    for tag in ["title", "artist", "album", "lyrics"] {
+        let query = format!("directory=A&missing={tag}");
+        assert_eq!(library.records(&query).await?, files[..1]);
+        let items = library.items(&scan, &query).await?;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].file_id.as_ref(), Some(&files[0].id));
+    }
+    assert_eq!(library.records("directory=A&missing=artwork").await?, files);
+    let (status, counts) = library
+        .get("/api/library/missing-counts?directory=A&missing=title&limit=0&offset=9")
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{counts}");
+    assert_eq!(
+        counts,
+        json!({"total":2,"title":1,"artist":1,"album":1,"artwork":2,"lyrics":1})
+    );
+    let (status, counts) = library.get("/api/library/missing-counts?directory=A&q=second&artist=fixture%20artist&album=live&track=3").await?;
+    assert_eq!(status, StatusCode::OK, "{counts}");
+    assert_eq!(
+        counts,
+        json!({"total":1,"title":0,"artist":0,"album":0,"artwork":1,"lyrics":0})
+    );
+    for path in [
+        "/api/library/selection".to_owned(),
+        format!("/api/jobs/{scan}/selection"),
+    ] {
+        let (status, selection) = library
+            .send(
+                Method::POST,
+                &path,
+                Some(json!({"directory":"A","missing":"lyrics"})),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{selection}");
+        assert_eq!(selection["ids"], json!([files[0].id]));
+    }
+    for endpoint in ["files", "missing-counts"] {
+        assert_eq!(
+            library
+                .get(&format!("/api/library/{endpoint}?missing=invalid"))
+                .await?
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn browses_verified_current_files_and_captures_filtered_ids() -> Result<()> {
     let library = Library::new().await?;
     for (path, title) in [

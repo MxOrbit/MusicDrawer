@@ -1574,6 +1574,15 @@
     "groupsLabel": "Grupos de colunas"
   },
   "filters": {
+    "missing": "Metadados ausentes",
+    "without": {
+      "title": "Sem título",
+      "artist": "Sem artista",
+      "album": "Sem álbum",
+      "artwork": "Sem capa incorporada",
+      "lyrics": "Sem letra"
+    },
+    "noMissing": "Nenhum arquivo legível destes resultados está sem este campo.",
     "selectedOnly": "Somente selecionados",
     "clear": "Limpar filtros",
     "searchPlaceholder": "Nome do arquivo, caminho, título, artista ou álbum",

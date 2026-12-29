@@ -118,6 +118,53 @@ async function addedJobs(request: APIRequestContext, before: ReadonlySet<string>
   return jobs.filter((job) => !before.has(job.id));
 }
 
+test('counts missing tags across pages and selects only matches in the current artist search', async ({ page, request }) => {
+  const directory = 'Library metadata filters';
+  const artist = 'Fadó Band';
+  mkdirSync(musicPath(directory));
+  for (let index = 0; index < 103; index++) {
+    writeFileSync(musicPath(`${directory}/${index}.wav`), wavFile({
+      title: `Take ${index}`,
+      artist: index === 102 ? 'Someone else' : artist,
+      album: index === 101 ? 'Complete' : undefined,
+    }));
+  }
+  await scanFolder(request, directory);
+  await openLibrary(page, directory);
+  const browser = fileBrowser(page);
+  const search = browser.getByRole('searchbox');
+  await search.fill('FADÓ');
+  const missing = browser.getByRole('button', { name: `${text('filters.without.album')} 101`, exact: true });
+  await missing.click();
+  await expect(missing).toHaveAttribute('aria-pressed', 'true');
+  await expect(browser.getByText(text('fileList.matching', { count: 101 }), { exact: true })).toBeVisible();
+  await expect(browser.getByRole('button', {
+    name: `${text('filters.without.artwork')} 102`, exact: true,
+  })).toBeVisible();
+  await expect(browser.getByRole('button', { name: `${text('filters.without.artist')} 0`, exact: true })).toBeDisabled();
+
+  const selected = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/library/selection'
+    && !('selected_ids' in response.request().postDataJSON()));
+  const selectAll = browser.getByRole('checkbox', { name: text('fileList.selectMatching'), exact: true });
+  await selectAll.click();
+  const snapshot = await selected;
+  await expect(selectAll).toBeChecked();
+  expect(snapshot.request().postDataJSON()).toEqual({ directory, q: 'FADÓ', missing: 'album' });
+  const records = await albumRecords(request, directory, '');
+  const expected = records.filter((file) => !file.path.endsWith('/101.wav') && !file.path.endsWith('/102.wav'));
+  expect(expected).toHaveLength(101);
+  expect((await snapshot.json()).ids.sort()).toEqual(expected.map((file) => file.id).sort());
+  await expect(selectionBar(page).getByText(text('actions.scope', { count: 101 }))).toBeVisible();
+
+  await page.reload();
+  await expect(search).toHaveValue('FADÓ');
+  await expect(missing).toHaveAttribute('aria-pressed', 'true');
+  await browser.getByRole('button', { name: text('outcome.all', { formatted: '102' }) }).click();
+  await expect(browser.getByText(text('fileList.matching', { count: 102 }), { exact: true })).toBeVisible();
+  await expect(search).toHaveValue('FADÓ');
+  await expect(selectionBar(page).getByText(text('actions.scope', { count: 101 }))).toBeVisible();
+});
+
 test('finds two-disc albums by tags, preserves the library search, and keeps selection scopes exact', async ({ page, request }) => {
   const directory = 'T08.5 album navigation';
   const album = 'Moonstone Tag Album';

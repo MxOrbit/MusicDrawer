@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useMemo, useSyncExternalStore } from 'react';
-import { TAG_FILTER_FIELDS, type TagCondition } from '../../api/query';
+import { MISSING_TAGS, TAG_FILTER_FIELDS, type MissingTag, type TagCondition } from '../../api/query';
 import { parseCleanupView, type CleanupView } from '../cleanup/view';
 import { JOB_OUTCOMES, type OutcomeChoice } from '../jobs/outcomes';
 
@@ -8,6 +8,7 @@ export interface ViewState {
   directory: string;
   search: string;
   conditions: readonly TagCondition[];
+  missing?: MissingTag;
   /** The result types a job view shows. Null shows every type except unchanged, `'all'` shows every type including ones that appear later. An empty list shows none. */
   outcomes: OutcomeChoice;
   /** A narrower reason of a job view. Empty applies no reason. */
@@ -62,6 +63,7 @@ function parseState(raw: string | null): ViewState {
     return {
       directory: typeof stored.directory === 'string' ? stored.directory : '',
       search: typeof stored.search === 'string' ? stored.search : '',
+      missing: MISSING_TAGS.find((field) => field === stored.missing),
       conditions: Array.isArray(stored.conditions)
         ? stored.conditions.filter(
             (condition): condition is TagCondition =>

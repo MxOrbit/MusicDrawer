@@ -13,7 +13,8 @@ use crate::domain::{
     inventory::{
         CachedMedia, FileFilter, FileRecord, FileResult, FileScanResult, FileVersion,
         InventoryChange, InventoryInput, InventoryObservation, JobFile, JobOutcome,
-        JobOutcomeCount, ObservationChange, Publish, RetrySelectionError, SelectionReview,
+        JobOutcomeCount, MissingTag, MissingTagCounts, ObservationChange, Publish,
+        RetrySelectionError, SelectionReview,
     },
     jobs::{ItemStatus, Job, JobItem, JobKind, JobStatus, ManualJobConfig},
     media::{Media, MediaCache},
@@ -1007,8 +1008,27 @@ macro_rules! review_retry_selection {
     }};
 }
 
+// Text columns are already trimmed at publication. Media is stored as JSON text.
+fn missing_predicate(pool: &Pool, tag: MissingTag) -> &'static str {
+    match (tag, pool) {
+        (MissingTag::Title, _) => "COALESCE(f.title, '') = ''",
+        (MissingTag::Artist, _) => "COALESCE(f.artist, '') = ''",
+        (MissingTag::Album, _) => "COALESCE(f.album, '') = ''",
+        (MissingTag::Artwork, Pool::Sqlite(_)) => "json_extract(f.media, '$.has_cover') = 0",
+        (MissingTag::Artwork, Pool::Postgres(_)) => "(f.media::jsonb ->> 'has_cover') = 'false'",
+        (MissingTag::Lyrics, Pool::Sqlite(_)) => {
+            "COALESCE(json_extract(f.media, '$.lyrics_bytes'), 0) = 0
+             AND COALESCE(json_extract(f.media, '$.lyrics_unknown'), 0) = 0"
+        }
+        (MissingTag::Lyrics, Pool::Postgres(_)) => {
+            "COALESCE(f.media::jsonb ->> 'lyrics_bytes', '0') = '0'
+             AND COALESCE(f.media::jsonb ->> 'lyrics_unknown', 'false') = 'false'"
+        }
+    }
+}
+
 macro_rules! list_scope {
-    ($query:ident, $root:expr, $job:expr, $filter:expr) => {{
+    ($pool:expr, $query:ident, $root:expr, $job:expr, $filter:expr) => {{
         let filter = $filter;
         if let Some(job) = $job {
             job_outcome_scope!($query, $root, job);
@@ -1068,6 +1088,9 @@ macro_rules! list_scope {
                 .push_bind($root)
                 .push(" AND f.")
                 .push(ACTIVE);
+        }
+        if let Some(tag) = filter.missing {
+            $query.push(" AND f.availability = 'available' AND ").push(missing_predicate($pool, tag));
         }
         if let Some(directory) = filter
             .directory
@@ -1687,6 +1710,43 @@ impl Store {
         })
     }
 
+    pub async fn missing_tag_counts(
+        &self,
+        root: &str,
+        filter: &FileFilter,
+    ) -> Result<MissingTagCounts> {
+        let mut scope = filter.clone();
+        scope.missing = None;
+        with_pool!(&self.pool, pool, {
+            let mut tx = pool.begin().await?;
+            let mut query = QueryBuilder::new("SELECT COUNT(*)");
+            for tag in [
+                MissingTag::Title,
+                MissingTag::Artist,
+                MissingTag::Album,
+                MissingTag::Artwork,
+                MissingTag::Lyrics,
+            ] {
+                query
+                    .push(", COUNT(*) FILTER (WHERE f.availability = 'available' AND ")
+                    .push(missing_predicate(&self.pool, tag))
+                    .push(")");
+            }
+            list_scope!(&self.pool, query, root, None::<&str>, &scope);
+            let (total, title, artist, album, artwork, lyrics): (i64, i64, i64, i64, i64, i64) =
+                query.build_query_as().fetch_one(&mut *tx).await?;
+            tx.commit().await?;
+            Ok(MissingTagCounts {
+                total,
+                title,
+                artist,
+                album,
+                artwork,
+                lyrics,
+            })
+        })
+    }
+
     pub async fn inventory_files(
         &self,
         root: &str,
@@ -1698,7 +1758,7 @@ impl Store {
             let mut tx = pool.begin().await?;
             let mut query = QueryBuilder::new("SELECT ");
             query.push(RECORD_COLUMNS);
-            list_scope!(query, root, None::<&str>, filter);
+            list_scope!(&self.pool, query, root, None::<&str>, filter);
             query
                 .push(" ORDER BY f.path LIMIT ")
                 .push_bind(i64::from(limit))
@@ -1726,7 +1786,7 @@ impl Store {
                 .push(", ")
                 .push(RESULT_COLUMNS)
                 .push(LIST_DETAILS);
-            list_scope!(query, root, Some(job_id), filter);
+            list_scope!(&self.pool, query, root, Some(job_id), filter);
             query
                 .push(" ORDER BY i.path, i.id LIMIT ")
                 .push_bind(i64::from(limit))
@@ -1816,7 +1876,7 @@ impl Store {
                 DiagnosticRows::Page(filter, ..) => filter,
                 DiagnosticRows::One(_) => &include_all,
             };
-            list_scope!(query, root, Some(job_id), filter);
+            list_scope!(&self.pool, query, root, Some(job_id), filter);
             match selection {
                 DiagnosticRows::Page(_, offset, limit) => {
                     query
@@ -1869,7 +1929,7 @@ impl Store {
                 .push(", ")
                 .push(RESULT_COLUMNS)
                 .push(LIST_DETAILS);
-            list_scope!(query, root, Some(job_id), &filter);
+            list_scope!(&self.pool, query, root, Some(job_id), &filter);
             query
                 .push(" AND i.file_id IN (SELECT value FROM ")
                 .push(ids_table)
@@ -1906,7 +1966,7 @@ impl Store {
                     "WITH scoped AS (SELECT i.id, i.reason, i.actual_path, i.missing",
                 );
                 if let Some((root, filter)) = scope {
-                    list_scope!(query, root, Some(id), filter);
+                    list_scope!(&self.pool, query, root, Some(id), filter);
                 } else {
                     query
                         .push(" FROM job_items i WHERE i.job_id = ")
@@ -1979,7 +2039,7 @@ impl Store {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             let mut query = QueryBuilder::new("SELECT f.id");
-            list_scope!(query, root, job_id, filter);
+            list_scope!(&self.pool, query, root, job_id, filter);
             if job_id.is_some() {
                 query.push(" AND f.").push(ACTIVE);
             }
@@ -2040,7 +2100,7 @@ impl Store {
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
             let mut query = QueryBuilder::new("WITH matched AS (SELECT f.id");
-            list_scope!(query, root, job_id, filter);
+            list_scope!(&self.pool, query, root, job_id, filter);
             if job_id.is_some() {
                 query.push(" AND f.").push(ACTIVE);
             }

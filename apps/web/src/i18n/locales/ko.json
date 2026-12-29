@@ -1540,6 +1540,15 @@
     "groupsLabel": "열 그룹"
   },
   "filters": {
+    "missing": "누락된 메타데이터",
+    "without": {
+      "title": "제목 없음",
+      "artist": "아티스트 없음",
+      "album": "앨범 없음",
+      "artwork": "내장 커버 없음",
+      "lyrics": "가사 없음"
+    },
+    "noMissing": "이 결과에서 읽을 수 있는 파일 중 이 항목이 누락된 파일이 없습니다.",
     "selectedOnly": "선택 항목만",
     "clear": "필터 지우기",
     "searchPlaceholder": "파일 이름, 경로, 제목, 아티스트 또는 앨범",

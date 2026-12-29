@@ -1540,6 +1540,15 @@
     "groupsLabel": "列のグループ"
   },
   "filters": {
+    "missing": "不足しているメタデータ",
+    "without": {
+      "title": "曲名なし",
+      "artist": "アーティストなし",
+      "album": "アルバムなし",
+      "artwork": "埋め込み画像なし",
+      "lyrics": "歌詞なし"
+    },
+    "noMissing": "この検索結果の読み取り可能なファイルに、指定した項目が欠けているものはありません。",
     "selectedOnly": "選択のみ",
     "clear": "フィルターを解除",
     "searchPlaceholder": "ファイル名、パス、タイトル、アーティスト、アルバム",

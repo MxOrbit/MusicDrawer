@@ -1540,6 +1540,15 @@
     "groupsLabel": "Spaltengruppen"
   },
   "filters": {
+    "missing": "Fehlende Metadaten",
+    "without": {
+      "title": "Ohne Titel",
+      "artist": "Ohne Interpret",
+      "album": "Ohne Album",
+      "artwork": "Ohne eingebettetes Cover",
+      "lyrics": "Ohne Liedtext"
+    },
+    "noMissing": "Bei keiner lesbaren Datei in diesen Ergebnissen fehlt dieses Feld.",
     "selectedOnly": "Nur ausgewählte",
     "clear": "Filter zurücksetzen",
     "searchPlaceholder": "Dateiname, Pfad, Titel, Interpret oder Album",

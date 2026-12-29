@@ -142,12 +142,34 @@ pub struct TagFilter {
     pub track: Option<u32>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MissingTag {
+    Title,
+    Artist,
+    Album,
+    Artwork,
+    Lyrics,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, ToSchema)]
+pub struct MissingTagCounts {
+    /// All matching inventory files, including unreadable files.
+    pub total: i64,
+    pub title: i64,
+    pub artist: i64,
+    pub album: i64,
+    pub artwork: i64,
+    pub lyrics: i64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct FileFilter {
     pub directory: Option<String>,
     pub q: Option<String>,
     pub tags: TagFilter,
+    pub missing: Option<MissingTag>,
     pub reason: Option<String>,
     pub status: Option<ItemStatus>,
     pub observation: Option<InventoryChange>,

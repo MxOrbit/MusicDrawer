@@ -1387,6 +1387,15 @@ export const en = {
     groupsLabel: 'Column groups',
   },
   filters: {
+    missing: 'Missing metadata',
+    without: {
+      title: 'No title',
+      artist: 'No artist',
+      album: 'No album',
+      artwork: 'No embedded cover',
+      lyrics: 'No lyrics',
+    },
+    noMissing: 'No missing values found for this field.',
     selectedOnly: 'Selected only',
     clear: 'Clear filters',
     searchPlaceholder: 'Filename, path, title, artist or album',

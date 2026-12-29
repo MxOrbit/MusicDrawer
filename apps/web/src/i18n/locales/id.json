@@ -1540,6 +1540,15 @@
     "groupsLabel": "Grup kolom"
   },
   "filters": {
+    "missing": "Metadata yang belum lengkap",
+    "without": {
+      "title": "Tanpa judul",
+      "artist": "Tanpa artis",
+      "album": "Tanpa album",
+      "artwork": "Tanpa sampul tertanam",
+      "lyrics": "Tanpa lirik"
+    },
+    "noMissing": "Semua file yang dapat dibaca dalam hasil ini sudah memiliki kolom tersebut.",
     "selectedOnly": "Hanya terpilih",
     "clear": "Hapus filter",
     "searchPlaceholder": "Nama file, jalur, judul, artis, atau album",

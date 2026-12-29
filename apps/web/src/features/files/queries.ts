@@ -94,29 +94,41 @@ export function useSelectedRows(source: FileSource, ids: readonly string[], enab
 }
 
 /**
- * Answers how many files the filters match, and how many of the selected files the filters hide or
- * no longer exist. The selection is sent along even when empty, so the match count is always known.
+ * The library summary counts every missing field for one search. Switching between fields reuses
+ * it. Only a nonempty selection needs a separate membership check in the library.
  */
 export function useSelectionReview(source: FileSource, query: ListQuery, selectedIds: readonly string[]) {
   const api = useApi();
   const client = useQueryClient();
   const [ids] = useDebouncedValue(selectedIds, REVIEW_DEBOUNCE_MS);
+  const { missing, ...scope } = query;
+  const counts = useQuery({
+    queryKey: [...libraryKeys.all, 'missing-counts', scope],
+    queryFn: ({ signal }) => api.getMissingTagCounts(scope, signal),
+    enabled: source.kind === 'library',
+    retry: false,
+  });
+  const countOnly = source.kind === 'library' && ids.length === 0 && !counts.isError;
   const reviewKey = (selection: readonly string[]) => [...sourceKey(source), 'review', query, selectionKey(selection)];
   const review = useQuery({
     queryKey: reviewKey(ids),
+    enabled: !countOnly,
     queryFn: ({ signal }) =>
       source.kind === 'library' ? api.selectLibraryFiles(query, ids, signal) : api.selectJobFiles(source.jobId, query, ids, signal),
     select: (snapshot) => snapshot.review,
     placeholderData: keepPreviousData,
     retry: false,
   });
-  const current = ids === selectedIds && review.data != null && !review.isPlaceholderData;
+  const data = countOnly || review.isPlaceholderData ? undefined : review.data;
+  const current = ids === selectedIds && data != null;
+  const libraryCounts = source.kind === 'library' ? counts.data : undefined;
+  const matching = data?.matching ?? libraryCounts?.[missing ?? 'total'] ?? null;
 
   function rememberDeselection(remaining: readonly string[], matching: number) {
     // Clearing matches leaves only hidden and unavailable files. Their counts
     // are known unless the previous selection was still awaiting review.
     if (remaining.length > 0 && !current) return;
-    const unavailable = remaining.length ? review.data?.unavailable_ids ?? [] : [];
+    const unavailable = remaining.length ? data?.unavailable_ids ?? [] : [];
     client.setQueryData<SelectionResult>(reviewKey(remaining), {
       ids: [],
       review: {
@@ -129,7 +141,7 @@ export function useSelectionReview(source: FileSource, query: ListQuery, selecte
     });
   }
 
-  return { ...review, current, rememberDeselection };
+  return { data, current, matching, counts: libraryCounts, rememberDeselection };
 }
 
 /** Refreshes the file lists when the library changes on the server. */

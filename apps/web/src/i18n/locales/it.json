@@ -1574,6 +1574,15 @@
     "groupsLabel": "Gruppi di colonne"
   },
   "filters": {
+    "missing": "Metadati mancanti",
+    "without": {
+      "title": "Senza titolo",
+      "artist": "Senza artista",
+      "album": "Senza album",
+      "artwork": "Senza copertina incorporata",
+      "lyrics": "Senza testo"
+    },
+    "noMissing": "Questo campo è presente in tutti i file leggibili tra i risultati.",
     "selectedOnly": "Solo selezionati",
     "clear": "Cancella filtri",
     "searchPlaceholder": "Nome file, percorso, titolo, artista o album",

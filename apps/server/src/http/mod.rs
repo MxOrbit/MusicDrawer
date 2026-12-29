@@ -841,6 +841,7 @@ async fn resume(
     paths(
         directories,
         library::files,
+        library::missing_counts,
         library::selection,
         library::records,
         library::scan_file,

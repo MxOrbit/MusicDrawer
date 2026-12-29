@@ -1540,6 +1540,15 @@
     "groupsLabel": "列分组"
   },
   "filters": {
+    "missing": "缺失信息",
+    "without": {
+      "title": "缺曲名",
+      "artist": "缺艺人",
+      "album": "缺专辑",
+      "artwork": "缺内嵌封面",
+      "lyrics": "缺歌词"
+    },
+    "noMissing": "未发现缺少这项信息的歌曲。",
     "selectedOnly": "仅已选择",
     "clear": "清除筛选",
     "searchPlaceholder": "文件名、路径、标题、艺术家或专辑",

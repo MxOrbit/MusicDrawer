@@ -643,6 +643,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/library/missing-counts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Count missing tags in the current directory, search and exact tag filters.
+         *     Ignores missing, limit and offset. Total includes unreadable files. Only available
+         *     files contribute to tag counts, and unverified lyrics do not count as missing.
+         */
+        get: operations["missing_counts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/library/records": {
         parameters: {
             query?: never;
@@ -1247,6 +1268,7 @@ export interface components {
             include_unchanged?: boolean | null;
             /** Format: int32 */
             limit?: number | null;
+            missing?: null | components["schemas"]["MissingTag"];
             observation?: null | components["schemas"]["InventoryChange"];
             /** Format: int32 */
             offset?: number | null;
@@ -2079,6 +2101,25 @@ export interface components {
         };
         /** @enum {string} */
         MetadataPreference: "target" | "source" | "online";
+        /** @enum {string} */
+        MissingTag: "title" | "artist" | "album" | "artwork" | "lyrics";
+        MissingTagCounts: {
+            /** Format: int64 */
+            album: number;
+            /** Format: int64 */
+            artist: number;
+            /** Format: int64 */
+            artwork: number;
+            /** Format: int64 */
+            lyrics: number;
+            /** Format: int64 */
+            title: number;
+            /**
+             * Format: int64
+             * @description All matching inventory files, including unreadable files.
+             */
+            total: number;
+        };
         ModeOverride: {
             mode: components["schemas"]["StepMode"];
             step_id: string;
@@ -3490,6 +3531,8 @@ export interface operations {
                 directory?: string;
                 /** @description Case-insensitive substring of the path, title, artist, album or album artist. Jobs also search paths recorded during the run. */
                 q?: string;
+                /** @description Only available files missing this current tag. Unknown lyrics are excluded. */
+                missing?: components["schemas"]["MissingTag"];
                 title?: string;
                 artist?: string;
                 album?: string;
@@ -3781,6 +3824,8 @@ export interface operations {
                 directory?: string;
                 /** @description Case-insensitive substring of the path, title, artist, album or album artist. Jobs also search paths recorded during the run. */
                 q?: string;
+                /** @description Only available files missing this current tag. Unknown lyrics are excluded. */
+                missing?: components["schemas"]["MissingTag"];
                 title?: string;
                 artist?: string;
                 album?: string;
@@ -3985,6 +4030,8 @@ export interface operations {
                 directory?: string;
                 /** @description Case-insensitive substring of the path, title, artist, album or album artist. Jobs also search paths recorded during the run. */
                 q?: string;
+                /** @description Only available files missing this current tag. Unknown lyrics are excluded. */
+                missing?: components["schemas"]["MissingTag"];
                 title?: string;
                 artist?: string;
                 album?: string;
@@ -4457,6 +4504,8 @@ export interface operations {
                 directory?: string;
                 /** @description Case-insensitive substring of the path, title, artist, album or album artist. Jobs also search paths recorded during the run. */
                 q?: string;
+                /** @description Only available files missing this current tag. Unknown lyrics are excluded. */
+                missing?: components["schemas"]["MissingTag"];
                 title?: string;
                 artist?: string;
                 album?: string;
@@ -4489,6 +4538,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FileRecord"][];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    missing_counts: {
+        parameters: {
+            query?: {
+                /** @description Directory relative to the music root. Empty selects the root. */
+                directory?: string;
+                /** @description Case-insensitive substring of the path, title, artist, album or album artist. Jobs also search paths recorded during the run. */
+                q?: string;
+                /** @description Only available files missing this current tag. Unknown lyrics are excluded. */
+                missing?: components["schemas"]["MissingTag"];
+                title?: string;
+                artist?: string;
+                album?: string;
+                album_artist?: string;
+                date?: string;
+                disc?: number;
+                track?: number;
+                /** @description Restrict job results by the reason recorded during the run. */
+                reason?: string;
+                /** @description Restrict job results by their status during the run. */
+                status?: components["schemas"]["ItemStatus"];
+                /** @description Restrict library-scan results by their observed change. */
+                observation?: components["schemas"]["InventoryChange"];
+                /** @description Comma-separated job outcomes. A row can match any selected outcome. An empty value matches none. */
+                outcomes?: string;
+                /** @description Include normally hidden no-op job results. */
+                include_unchanged?: boolean;
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MissingTagCounts"];
                 };
             };
             400: {

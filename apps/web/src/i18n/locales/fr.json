@@ -1574,6 +1574,15 @@
     "groupsLabel": "Groupes de colonnes"
   },
   "filters": {
+    "missing": "Métadonnées manquantes",
+    "without": {
+      "title": "Sans titre",
+      "artist": "Sans artiste",
+      "album": "Sans album",
+      "artwork": "Sans pochette intégrée",
+      "lyrics": "Sans paroles"
+    },
+    "noMissing": "Ce champ ne manque dans aucun fichier lisible de ces résultats.",
     "selectedOnly": "Sélection uniquement",
     "clear": "Effacer les filtres",
     "searchPlaceholder": "Nom de fichier, chemin, titre, artiste ou album",

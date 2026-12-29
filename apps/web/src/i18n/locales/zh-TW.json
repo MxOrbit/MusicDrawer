@@ -1540,6 +1540,15 @@
     "groupsLabel": "欄位群組"
   },
   "filters": {
+    "missing": "缺少的資訊",
+    "without": {
+      "title": "缺曲名",
+      "artist": "缺演出者",
+      "album": "缺專輯",
+      "artwork": "缺內嵌封面",
+      "lyrics": "缺歌詞"
+    },
+    "noMissing": "未找到缺少這項資訊的歌曲。",
     "selectedOnly": "僅已選取",
     "clear": "清除篩選",
     "searchPlaceholder": "檔名、路徑、標題、演出者或專輯",

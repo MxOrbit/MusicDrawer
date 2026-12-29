@@ -15,7 +15,7 @@ use musicdrawer::{
         },
         inventory::{
             FileAvailability, FileFilter, InventoryChange, InventoryObservation, JobOutcome,
-            ObservationChange, Publish, TagFilter,
+            MissingTag, MissingTagCounts, ObservationChange, Publish, TagFilter,
         },
         jobs::{
             ItemStatus, Job, JobItem, JobKind, JobStatus, JobTrigger, ManualJobConfig, TagSelection,
@@ -629,6 +629,94 @@ fn published_id(receipt: Publish) -> String {
         } => id,
         invalid => panic!("missing inventory ID: {invalid:?}"),
     }
+}
+
+async fn missing_tags_contract(store: &Store) -> Result<()> {
+    let root = "missing-tags-root";
+    let scan = Job {
+        kind: JobKind::Scan,
+        ..job("missing-tags-scan", 80)
+    };
+    store.create_scoped(&scan, root).await?;
+    let mut ids = Vec::new();
+    for (path, media) in [
+        (
+            "a.wav",
+            Media {
+                title: Some("  ".into()),
+                lyrics_bytes: Some(0),
+                ..Media::default()
+            },
+        ),
+        (
+            "b.wav",
+            Media {
+                artist: Some("Artist".into()),
+                lyrics_unknown: true,
+                has_cover: true,
+                ..Media::default()
+            },
+        ),
+        (
+            "c.wav",
+            Media {
+                title: Some("Song".into()),
+                album: Some("Album".into()),
+                lyrics_bytes: Some(12),
+                ..Media::default()
+            },
+        ),
+        ("d.wav", Media::default()),
+    ] {
+        let observation = read_observation(path, None, path, "one", media);
+        ids.push(published_id(
+            store
+                .record_scan_observation(root, &scan.id, &observation, &item(path))
+                .await?,
+        ));
+    }
+    let last = store.inventory_path(root, "d.wav").await?.unwrap();
+    store
+        .observe_file(
+            root,
+            &InventoryObservation {
+                path: "d.wav".into(),
+                change: ObservationChange::Unreadable {
+                    identity: Some(last.identity.clone()),
+                },
+                expected: Some(last),
+            },
+        )
+        .await?;
+    let expected = MissingTagCounts {
+        total: 4,
+        title: 2,
+        artist: 2,
+        album: 2,
+        artwork: 2,
+        lyrics: 1,
+    };
+    for (missing, matches) in [
+        (MissingTag::Title, vec![ids[0].clone(), ids[1].clone()]),
+        (MissingTag::Artist, vec![ids[0].clone(), ids[2].clone()]),
+        (MissingTag::Album, vec![ids[0].clone(), ids[1].clone()]),
+        (MissingTag::Artwork, vec![ids[0].clone(), ids[2].clone()]),
+        (MissingTag::Lyrics, vec![ids[0].clone()]),
+    ] {
+        let filter = FileFilter {
+            missing: Some(missing),
+            include_normal: true,
+            ..FileFilter::default()
+        };
+        assert_eq!(store.missing_tag_counts(root, &filter).await?, expected);
+        for job in [None, Some(scan.id.as_str())] {
+            assert_eq!(store.matching_file_ids(root, job, &filter).await?, matches);
+            let review = store.selection_review(root, job, &filter, &ids).await?;
+            assert_eq!(review.matching, matches.len() as i64);
+            assert_eq!(review.hidden, 4 - review.matching);
+        }
+    }
+    Ok(())
 }
 
 // This runs unchanged through SQLite, PostgreSQL and both PgBouncer modes.
@@ -4473,6 +4561,7 @@ async fn storage_contract() -> Result<()> {
         Box::pin(manual_job_configuration_contract(url, &store, &mut fixture)).await?;
     }
     Box::pin(parked_task_slots_contract(&store, &mut fixture, tmp.path())).await?;
+    missing_tags_contract(&store).await?;
     Ok(())
 }
 

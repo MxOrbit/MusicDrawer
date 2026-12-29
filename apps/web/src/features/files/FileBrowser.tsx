@@ -26,6 +26,7 @@ import { useCopyPaths } from './copy';
 import { DiagnosticExport } from './DiagnosticExport';
 import { FileList, type MatchingCheckbox } from './FileList';
 import { FilterBar } from './FilterBar';
+import { MissingTagFilters } from './MissingTagFilters';
 import classes from './FileBrowser.module.css';
 import { isSelectable, isTombstone, jobListQuery, jobRow, listQuery, rowPath, type ListRow } from './model';
 import { jobFileKeys, libraryKeys, useListRows, useSelectedRows, useSelectionReview, type FileSource } from './queries';
@@ -123,7 +124,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
     }
   }, [confirmed, selection.ids, scopeKey, review.current]);
 
-  const matching = review.isPlaceholderData ? null : review.data?.matching ?? null;
+  const matching = review.matching;
   const hidden = selectedOnly || !review.current ? 0 : review.data?.hidden ?? 0;
   const unavailableIds = review.data?.unavailable_ids ?? [];
   const unavailable = review.data?.unavailable ?? 0;
@@ -134,7 +135,8 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   const allMatching = confirmedMatches !== null
     ? confirmedMatches.length > 0
     : review.current && matching !== null && matching > 0 && selectedMatching === matching;
-  const filtersActive = state.search.trim() !== '' || state.conditions.length > 0;
+  const filtersActive = state.search.trim() !== '' || state.conditions.length > 0 || !!state.missing;
+  const clearFilters = () => update({ search: '', conditions: [], missing: undefined, selectedOnly: false });
   const mountedAt = useRef(location.key);
   const scroll = useMemo(() => ({
     initial: store.readScroll(view),
@@ -441,15 +443,18 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
           || searchPending
           || outcomePending
           || stale
-          || (review.current && matching === 0),
+          || matching === 0,
       };
   const active = job !== undefined && isJobActive(job);
+  const showMissingFilters = source.kind === 'library' && !selectedOnly && (!!state.missing || (review.counts?.total ?? 0) > 0);
+  const showMatchCount = !showMissingFilters || !!state.missing;
+  const noMissing = state.missing && review.counts && review.counts.total > 0 && review.counts[state.missing] === 0;
 
   const backLabel = t('selection.backToMatches', {
     search: state.search || t('fileList.label'),
     value: matching ?? '…',
   });
-  const statusLine = (
+  const statusLine = showMatchCount || hasSelection || selecting || message ? (
     <div className={classes.loadLine}>
       {selecting ? (
         <>
@@ -459,11 +464,11 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
             : t('selection.loadingMatching')}</Text>
           <Button size="compact-sm" variant="subtle" onClick={abortMatching}>{t('selection.cancel')}</Button>
         </>
-      ) : (
+      ) : showMatchCount ? (
         <Text size="sm" c="dimmed" role="status">
           {initialLoad ? t('files.loadingMore') : selectedOnly ? null : matching === null ? '' : t(variant === 'job' ? 'fileList.selectableMatching' : 'fileList.matching', { count: matching })}
         </Text>
-      )}
+      ) : null}
       {files > 0 ? (
         <Button size="compact-sm" variant="subtle" color="gray" leftSection={<IconX size={14} aria-hidden />} onClick={clearSelection}>
           {t('selection.clear')}
@@ -472,7 +477,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
       {!selecting && message ? <MotionFade><Text size="sm" c="dimmed" role="status" aria-live="polite">{message}</Text></MotionFade> : null}
       {active ? <Text size="sm" c="dimmed">{t('fileList.updatingLive')}</Text> : null}
     </div>
-  );
+  ) : null;
 
   if (source.kind === 'library' && emptyList && !filtersActive && !hasSelection && !searchPending) {
     return (
@@ -504,7 +509,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
             conditionSource={variant === 'job' ? t('fileList.current') : undefined}
             trailing={outcomeControl}
             searchLabel={searchLabel}
-            onClear={() => update({ search: '', conditions: [], selectedOnly: false })}
+            onClear={clearFilters}
             onSearchPending={setSearchPending}
             saveSearchOnLeave={source.kind === 'library'}
             extraChips={files > 0 ? (
@@ -513,6 +518,9 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
               </Chip>
             ) : null}
           />
+        )}
+        {showMissingFilters && (
+          <MissingTagFilters counts={review.counts} value={state.missing} onChange={(missing) => update({ missing })} />
         )}
       </div>
       <div className={classes.body}>
@@ -543,9 +551,15 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
         {emptyList ? (
           selectedOnly || (filtersActive && !emptyStateFirst) ? (
             <MotionFade className={classes.empty}>
-              <Text fw={500}>{selectedOnly ? t('fileList.noSelected') : t('fileList.noMatches')}</Text>
+              <Text fw={500}>{selectedOnly ? t('fileList.noSelected') : noMissing ? t('filters.noMissing') : t('fileList.noMatches')}</Text>
               <div className={classes.emptyActions}>
-                <Button variant="default" onClick={() => update(selectedOnly ? { selectedOnly: false } : { search: '', conditions: [] })}>{selectedOnly ? backLabel : t('filters.clear')}</Button>
+                {selectedOnly ? (
+                  <Button variant="default" onClick={() => update({ selectedOnly: false })}>{backLabel}</Button>
+                ) : state.missing && review.counts?.total ? (
+                  <Button variant="default" onClick={() => update({ missing: undefined })}>{t('outcome.showAll')}</Button>
+                ) : (
+                  <Button variant="default" onClick={clearFilters}>{t('filters.clear')}</Button>
+                )}
               </div>
             </MotionFade>
           ) : (

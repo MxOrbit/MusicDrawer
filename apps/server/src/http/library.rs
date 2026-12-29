@@ -19,8 +19,8 @@ use crate::{
     application::{Application, FileScanError, library_album::LibraryAlbum},
     domain::{
         inventory::{
-            FileFilter, FileRecord, FileScanResult, InventoryChange, JobOutcome, SelectionReview,
-            TagFilter,
+            FileFilter, FileRecord, FileScanResult, InventoryChange, JobOutcome, MissingTag,
+            MissingTagCounts, SelectionReview, TagFilter,
         },
         jobs::ItemStatus,
     },
@@ -31,6 +31,7 @@ use super::{ApiError, ErrorBody, SELECTION_BODY_LIMIT, internal};
 pub(super) fn routes() -> Router<Application> {
     Router::new()
         .route("/library/files", get(files))
+        .route("/library/missing-counts", get(missing_counts))
         .route("/library/albums/{track_id}", get(album))
         .route(
             "/library/records",
@@ -82,6 +83,8 @@ pub(super) struct BrowseQuery {
     pub(super) directory: Option<String>,
     /// Case-insensitive substring of the path, title, artist, album or album artist. Jobs also search paths recorded during the run.
     pub(super) q: Option<String>,
+    /// Only available files missing this current tag. Unknown lyrics are excluded.
+    pub(super) missing: Option<MissingTag>,
     pub(super) title: Option<String>,
     pub(super) artist: Option<String>,
     pub(super) album: Option<String>,
@@ -142,6 +145,7 @@ impl BrowseQuery {
                 disc: self.disc,
                 track: self.track,
             },
+            missing: self.missing,
             reason: self.reason,
             status: self.status,
             observation: self.observation,
@@ -231,6 +235,25 @@ pub(super) async fn select(
         )
     };
     Ok(Json(SelectionSnapshot { ids, review }))
+}
+
+/// Count missing tags in the current directory, search and exact tag filters.
+/// Ignores missing, limit and offset. Total includes unreadable files. Only available
+/// files contribute to tag counts, and unverified lyrics do not count as missing.
+#[utoipa::path(get, path="/api/library/missing-counts", params(BrowseQuery), responses(
+    (status=200, body=MissingTagCounts), (status=400, body=ErrorBody)))]
+pub(super) async fn missing_counts(
+    State(app): State<Application>,
+    query: Result<Query<BrowseQuery>, QueryRejection>,
+) -> Result<Json<MissingTagCounts>, ApiError> {
+    let Query(query) = query.map_err(query_error)?;
+    let filter = query.filter()?;
+    let key = app.inventory_root_key().map_err(internal)?;
+    app.store
+        .missing_tag_counts(key, &filter)
+        .await
+        .map(Json)
+        .map_err(internal)
 }
 
 /// Browse the current inventory, including files verified by direct folder jobs.

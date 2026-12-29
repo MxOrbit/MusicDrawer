@@ -1574,6 +1574,15 @@
     "groupsLabel": "Grupos de columnas"
   },
   "filters": {
+    "missing": "Metadatos ausentes",
+    "without": {
+      "title": "Sin título",
+      "artist": "Sin artista",
+      "album": "Sin álbum",
+      "artwork": "Sin portada incrustada",
+      "lyrics": "Sin letra"
+    },
+    "noMissing": "A ningún archivo legible de estos resultados le falta este campo.",
     "selectedOnly": "Solo seleccionados",
     "clear": "Borrar filtros",
     "searchPlaceholder": "Nombre de archivo, ruta, título, artista o álbum",

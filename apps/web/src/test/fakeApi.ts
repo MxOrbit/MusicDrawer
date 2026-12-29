@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import type { Api, ViewerFile } from '../api/client';
-import { NUMERIC_FILTER_FIELDS, type ListQuery } from '../api/query';
+import { NUMERIC_FILTER_FIELDS, type ListQuery, type MissingTag } from '../api/query';
 import { ApiError } from '../api/errors';
 import {
   normalizeDetail,
@@ -286,7 +286,15 @@ function mediaText(record: FileRecord | null | undefined, field: string): string
   return value === null || value === undefined ? '' : String(value);
 }
 
+function isMissing(record: FileRecord | null, field: MissingTag): boolean {
+  if (record?.availability !== 'available' || !record.media) return false;
+  if (field === 'artwork') return !record.media.has_cover;
+  if (field === 'lyrics') return !record.media.lyrics_unknown && !record.media.lyrics_bytes;
+  return !record.media[field]?.trim();
+}
+
 function matchesQuery(query: ListQuery, record: FileRecord | null, extra: readonly string[]): boolean {
+  if (query.missing && !isMissing(record, query.missing)) return false;
   const needle = query.q.trim().toLowerCase();
   if (needle !== '') {
     const haystack = [record?.path, ...extra, ...['title', 'artist', 'album', 'album_artist'].map((field) => mediaText(record, field))];
@@ -639,6 +647,18 @@ export function createFakeApi(state: FakeApiState) {
       libraryRequests.push({ jobId: null, query, offset, limit, ...(query.q === '' ? {} : { q: query.q }) });
       if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new ApiError(400, 'invalid_page_size', 'Invalid page size');
       return libraryMatches(query).slice(offset, offset + limit);
+    },
+    async getMissingTagCounts(query) {
+      const files = libraryMatches({ ...query, missing: undefined });
+      const count = (field: MissingTag) => files.filter((record) => isMissing(record, field)).length;
+      return {
+        total: files.length,
+        title: count('title'),
+        artist: count('artist'),
+        album: count('album'),
+        artwork: count('artwork'),
+        lyrics: count('lyrics'),
+      };
     },
     async scanFile(path, signal) {
       scanned.push(path);

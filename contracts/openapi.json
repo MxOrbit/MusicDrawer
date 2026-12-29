@@ -1258,6 +1258,15 @@
             }
           },
           {
+            "name": "missing",
+            "in": "query",
+            "description": "Only available files missing this current tag. Unknown lyrics are excluded.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/MissingTag"
+            }
+          },
+          {
             "name": "title",
             "in": "query",
             "required": false,
@@ -1831,6 +1840,15 @@
             }
           },
           {
+            "name": "missing",
+            "in": "query",
+            "description": "Only available files missing this current tag. Unknown lyrics are excluded.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/MissingTag"
+            }
+          },
+          {
             "name": "title",
             "in": "query",
             "required": false,
@@ -2229,6 +2247,15 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "missing",
+            "in": "query",
+            "description": "Only available files missing this current tag. Unknown lyrics are excluded.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/MissingTag"
             }
           },
           {
@@ -2994,6 +3021,15 @@
             }
           },
           {
+            "name": "missing",
+            "in": "query",
+            "description": "Only available files missing this current tag. Unknown lyrics are excluded.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/MissingTag"
+            }
+          },
+          {
             "name": "title",
             "in": "query",
             "required": false,
@@ -3129,6 +3165,191 @@
                   "items": {
                     "$ref": "#/components/schemas/FileRecord"
                   }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/library/missing-counts": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Count missing tags in the current directory, search and exact tag filters.\nIgnores missing, limit and offset. Total includes unreadable files. Only available\nfiles contribute to tag counts, and unverified lyrics do not count as missing.",
+        "operationId": "missing_counts",
+        "parameters": [
+          {
+            "name": "directory",
+            "in": "query",
+            "description": "Directory relative to the music root. Empty selects the root.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Case-insensitive substring of the path, title, artist, album or album artist. Jobs also search paths recorded during the run.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "missing",
+            "in": "query",
+            "description": "Only available files missing this current tag. Unknown lyrics are excluded.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/MissingTag"
+            }
+          },
+          {
+            "name": "title",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "artist",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "album",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "album_artist",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "disc",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "track",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "description": "Restrict job results by the reason recorded during the run.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Restrict job results by their status during the run.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ItemStatus"
+            }
+          },
+          {
+            "name": "observation",
+            "in": "query",
+            "description": "Restrict library-scan results by their observed change.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/InventoryChange"
+            }
+          },
+          {
+            "name": "outcomes",
+            "in": "query",
+            "description": "Comma-separated job outcomes. A row can match any selected outcome. An empty value matches none.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "include_unchanged",
+            "in": "query",
+            "description": "Include normally hidden no-op job results.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissingTagCounts"
                 }
               }
             }
@@ -5856,6 +6077,17 @@
             ],
             "format": "int32",
             "minimum": 0
+          },
+          "missing": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MissingTag",
+                "description": "Only available files missing this current tag. Unknown lyrics are excluded."
+              }
+            ]
           },
           "observation": {
             "oneOf": [
@@ -9340,6 +9572,54 @@
           "source",
           "online"
         ]
+      },
+      "MissingTag": {
+        "type": "string",
+        "enum": [
+          "title",
+          "artist",
+          "album",
+          "artwork",
+          "lyrics"
+        ]
+      },
+      "MissingTagCounts": {
+        "type": "object",
+        "required": [
+          "total",
+          "title",
+          "artist",
+          "album",
+          "artwork",
+          "lyrics"
+        ],
+        "properties": {
+          "album": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "artist": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "artwork": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "lyrics": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "title": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "All matching inventory files, including unreadable files."
+          }
+        }
       },
       "ModeOverride": {
         "type": "object",

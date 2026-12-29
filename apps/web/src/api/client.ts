@@ -374,6 +374,10 @@ export function createApi(baseUrl: string = globalThis.location.origin) {
       return unwrap(await client.GET('/api/library/files', { params: { query: { ...queryFields(query), offset, limit } }, signal }));
     },
 
+    async getMissingTagCounts(query: ListQuery, signal?: AbortSignal) {
+      return unwrap(await client.GET('/api/library/missing-counts', { params: { query: queryFields(query) }, signal }));
+    },
+
     /**
      * Scans one file right away and answers what changed. No job is created. Errors are
      * `invalid_query` (400), `viewer_file_unavailable` (404, no known entry or the file is absent or

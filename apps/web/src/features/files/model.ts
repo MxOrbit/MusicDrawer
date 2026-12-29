@@ -47,16 +47,17 @@ export function rowPath(row: ListRow): string {
   return row.result?.actual_path || row.result?.path || row.current?.path || '';
 }
 
-export function listQuery(state: Pick<ViewState, 'search' | 'conditions'>, directory?: string): ListQuery {
+export function listQuery(state: Pick<ViewState, 'search' | 'conditions' | 'missing'>, directory?: string): ListQuery {
   return {
     ...(directory === undefined ? {} : { directory }),
+    ...(state.missing && { missing: state.missing }),
     q: state.search,
     conditions: state.conditions,
   };
 }
 
 /** What a job's list, selection and counts ask for. The chosen result types always go along, even when none is chosen. */
-export function jobListQuery(state: Pick<ViewState, 'search' | 'conditions' | 'outcomes' | 'reason'>, kind?: JobKind): ListQuery {
+export function jobListQuery(state: Pick<ViewState, 'search' | 'conditions' | 'missing' | 'outcomes' | 'reason'>, kind?: JobKind): ListQuery {
   return {
     ...listQuery(state),
     outcomes: state.outcomes === null && kind ? defaultOutcomes(kind) : resolveOutcomes(state.outcomes),
