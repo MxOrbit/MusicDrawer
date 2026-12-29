@@ -15,3 +15,11 @@
   min-height: 32px;
   text-overflow: ellipsis;
 }
+
+@container main (max-width: 40rem) {
+  .reason {
+    flex: 1 1 10rem;
+    min-width: 0;
+    max-width: 100%;
+  }
+}

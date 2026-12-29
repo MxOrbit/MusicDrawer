@@ -638,6 +638,7 @@ describe('job results', () => {
     await screen.findByRole('button', { name: 'View track-0001.flac' });
     const reason = screen.getByRole('combobox', { name: 'Filter by reason' });
     expect(within(reason).getByRole('option', { name: 'Destination exists (2)' })).toBeInTheDocument();
+    expect(within(reason).getAllByRole('option')).toHaveLength(3);
     await user.selectOptions(reason, 'destination_exists');
     await waitFor(() => expect(screen.queryByRole('button', { name: 'View track-0001.flac' })).not.toBeInTheDocument());
     expect(screen.getByRole('button', { name: 'View track-0002.flac' })).toBeInTheDocument();

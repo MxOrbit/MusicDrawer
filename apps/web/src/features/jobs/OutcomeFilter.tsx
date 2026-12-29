@@ -46,6 +46,7 @@ export interface OutcomeFilterProps {
   counts: readonly JobOutcomeCount[] | undefined;
   reason: string;
   reasonCounts?: ReasonCounts;
+  loadingReasons: boolean;
   reasonRef?: Ref<HTMLSelectElement>;
   hasBusyTimeouts?: boolean;
   onOutcomes: (outcomes: JobOutcome[]) => void;
@@ -56,7 +57,7 @@ export interface OutcomeFilterProps {
 }
 
 /** Which result types of a job the list shows. Every type is its own checkbox, so any mix can be chosen. */
-export function OutcomeFilter({ job, outcomes, counts, reason, reasonCounts, reasonRef, hasBusyTimeouts, onOutcomes, onPendingChange, onShowAll, onReason }: OutcomeFilterProps) {
+export function OutcomeFilter({ job, outcomes, counts, reason, reasonCounts, loadingReasons, reasonRef, hasBusyTimeouts, onOutcomes, onPendingChange, onShowAll, onReason }: OutcomeFilterProps) {
   const { t } = useTranslation();
   const format = useFormatters();
   const perOutcome = new Map(counts?.map(({ outcome, count }) => [outcome, count]));
@@ -90,8 +91,9 @@ export function OutcomeFilter({ job, outcomes, counts, reason, reasonCounts, rea
   const offeredReasons = job.kind === 'scan'
     ? hasBusyTimeouts ? ['file_busy_timeout'] : []
     : filterReasonsFor(job.kind);
-  // Counts arrive separately. Keep the existing options at the same positions when they do.
-  const reasons = [...new Set([...offeredReasons, ...recorded, ...(reason ? [reason] : [])])];
+  // A reason that occurs elsewhere in the run stays reachable even if the current filters give it zero matches.
+  const reasons = loadingReasons ? [] : [...new Set([...offeredReasons, ...recorded, ...(reason ? [reason] : [])])]
+    .filter((code) => reasonCounts === undefined || isJobActive(job) || code === reason || (reasonCounts[code] ?? 0) > 0);
 
   const hasFilters = state.search !== '' || state.conditions.length > 0 || !!state.missing;
   const excludesRows = counts?.some(({ outcome, count }) => count > 0 && !checked.includes(outcome)) ?? restricted;
@@ -233,7 +235,7 @@ export function OutcomeFilter({ job, outcomes, counts, reason, reasonCounts, rea
           {hasFilters ? t('outcome.removeRestriction') : t('outcome.expandReason', { value: format.number(totalForReason) })}
         </Button>
       ) : null}
-      <Text size="xs" c="dimmed">{t('outcome.wholeJob')}</Text>
+      {(scoped || reason) && <Text size="xs" c="dimmed">{t('outcome.wholeJob')}</Text>}
     </div>
   );
 }

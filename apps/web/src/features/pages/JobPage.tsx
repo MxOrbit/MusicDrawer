@@ -177,7 +177,7 @@ function JobResults({ job }: { job: Job }) {
   const [filterReset, setFilterReset] = useState(0);
   const reasonRef = useRef<HTMLSelectElement>(null);
   const outcomeCounts = useOutcomeCounts(job).data;
-  const reasonCounts = useReasonCounts(job, true).data;
+  const { data: reasonCounts, isLoading: loadingReasons } = useReasonCounts(job, true);
   const defaults = defaultOutcomes(job.kind);
   const outcomes = state.outcomes ?? defaults;
   const noneSelected = Array.isArray(state.outcomes) && state.outcomes.length === 0;
@@ -266,6 +266,7 @@ function JobResults({ job }: { job: Job }) {
               counts={outcomeCounts}
               reason={state.reason}
               reasonCounts={reasonCounts}
+              loadingReasons={loadingReasons}
               reasonRef={reasonRef}
               hasBusyTimeouts={busyTimeouts > 0}
               onOutcomes={chooseOutcomes}
