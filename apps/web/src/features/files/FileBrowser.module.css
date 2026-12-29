@@ -27,6 +27,19 @@
   max-width: 100%;
 }
 
+.fill {
+  max-width: 100%;
+  height: auto;
+  min-height: var(--button-height);
+  padding-block: 4px;
+}
+
+.fillLabel {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+
 .backLabel {
   overflow: hidden;
   white-space: nowrap;

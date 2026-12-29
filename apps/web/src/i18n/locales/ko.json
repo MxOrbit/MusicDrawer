@@ -995,6 +995,9 @@
     "validatingRetry": "선택한 파일 확인 중…"
   },
   "tagging": {
+    "fillOnly": "{{field}} 채우기",
+    "fillOnlyHint": "이 항목만 온라인에서 검색하여 빈 값만 채웁니다. 평소 사용하는 태그 설정은 유지됩니다.",
+    "matchesChanged": "일치하는 파일이 변경되었습니다. 목록을 확인하고 다시 시도하세요.",
     "matchMode": "일치 기준",
     "matchModes": {
       "strict": "정확히 일치",

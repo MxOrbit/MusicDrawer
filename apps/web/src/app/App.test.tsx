@@ -1092,6 +1092,48 @@ describe('jobs started from the inspector', () => {
     expect(await api.getJobConfiguration({ kind: 'tag', directory: 'B' })).toEqual({ source_directory: 'B', config: { kind: 'tag', tagging: submitted } });
   });
 
+  it('keeps hidden selections out of a focused fill and honors a checked subset', async () => {
+    const user = userEvent.setup();
+    const { created, store } = renderApp('/', { files: [
+      makeFile(1),
+      makeFile(2, { media: { title: 'Second', has_cover: false } }),
+      makeFile(3, { media: { title: 'Third', has_cover: false } }),
+    ] });
+    await user.click(await screen.findByRole('checkbox', { name: 'Select track-0001.flac' }));
+    await user.click(screen.getByRole('button', { name: 'No album 2' }));
+    await screen.findByText('1 hidden by filters');
+    expect(screen.queryByRole('button', { name: /Fill Album/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Clear selection' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Select track-0003.flac' }));
+    await user.click(await screen.findByRole('button', { name: 'Fill Album · 1 file selected' }));
+    const submit = within(inspector()).getByRole('button', { name: 'Fill Album' });
+    await waitFor(() => expect(submit).toBeEnabled());
+    await user.click(submit);
+    await waitFor(() => expect(created).toMatchObject([{
+      selection: { mode: 'files', ids: ['file-3'] }, tagging: { fields: ['album'], overwrite: false },
+    }]));
+    expect(store.read('console').selected).toEqual(['file-3']);
+  });
+
+  it('asks for another look if the missing-field count changes while capturing IDs', async () => {
+    const user = userEvent.setup();
+    const files = library(2);
+    const { api, created } = renderApp('/', { files });
+    await user.click(await screen.findByRole('button', { name: 'No lyrics 2' }));
+    const capture = api.selectLibraryFiles;
+    api.selectLibraryFiles = (query, selected, signal) => {
+      files.pop();
+      return capture(query, selected, signal);
+    };
+    const fill = await screen.findByRole('button', { name: 'Fill Lyrics' });
+    await waitFor(() => expect(fill).toBeEnabled());
+    await user.click(fill);
+    expect(await screen.findByText(appI18n.t('tagging.matchesChanged'))).toBeVisible();
+    expect(await screen.findByRole('button', { name: 'No lyrics 1' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByRole('complementary', { name: 'Inspector' })).not.toBeInTheDocument();
+    expect(created).toHaveLength(0);
+  });
+
   it('tags the selected files by ID, keeps them selected and links to the new job', async () => {
     const user = userEvent.setup();
     const { created } = renderApp('/', { files: library(3), refinement: { catalogs: ['musicbrainz', 'netease'] }, jobConfigurations: [{ directory: 'Inbox', config: { kind: 'tag', tagging: { ...defaultTaggingOptions(), catalogs: ['netease', 'musicbrainz'] } } }] });

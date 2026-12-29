@@ -10,7 +10,7 @@ import { cleanupOptions, isCleanupValid, newCleanupForm, type CleanupForm } from
 import { DuplicateFields } from '../duplicates/DuplicateFields';
 import { FILES_JOB_DIRECTORY, RetryScopeSummary, ScopeSummary } from '../files/ScopeSummary';
 import { useJobConfiguration } from '../jobs/jobConfiguration';
-import { errorLabel } from '../jobs/labels';
+import { errorLabel, selectedTagFieldLabel } from '../jobs/labels';
 import { useCreateJob } from '../jobs/queries';
 import { DirectoryPicker } from '../library/DirectoryPicker';
 import { MusicArchiveFields } from '../musicArchive/MusicArchiveFields';
@@ -50,7 +50,7 @@ function openingScope(action: ConsoleJobKind, target: ActionTarget): { target: A
     case 'files': {
       const files = { ...target.scope, ids: [...target.scope.ids] };
       return {
-        target: { kind: 'files', scope: files },
+        target: { ...target, scope: files },
         scope: { kind: action, selection: { mode: 'files', ids: files.ids } },
       };
     }
@@ -117,6 +117,7 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
   const [usingRule, setUsingRule] = useState(false);
   const createJob = useCreateJob(onCreated);
   const archiving = action === 'archive_music';
+  const fill = action === 'tag' && target.kind === 'files' ? target.fill : undefined;
   const folder = target.kind === 'folder';
   const sourceDirectory = folder ? directory : undefined;
   if (!initialForm && !preferences.pending && (!(archiving || action === 'tag') || !catalogs.isPending)) {
@@ -125,7 +126,11 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
 
   const form = draft ?? initialForm;
   const archive = form?.kind === 'archive_music' ? form.value : undefined;
-  const tagging = form?.kind === 'tag' ? form.value : undefined;
+  const tagOptions = form?.kind === 'tag' ? form.value : undefined;
+  const tagging: TaggingOptions | undefined = fill && tagOptions
+    ? { ...tagOptions, fields: [fill.field], overwrite: false }
+    : tagOptions;
+  const fillLabel = fill && t('tagging.fillOnly', { field: selectedTagFieldLabel(t, fill.field) });
   const cleanup = form?.kind === 'cleanup_scan' ? form.value : undefined;
   const automaticCleanup = cleanup !== undefined && cleanup.autoClean.length > 0;
   const canScanOnly = automaticCleanup && folder && cleanup.categories.length > 0;
@@ -138,6 +143,10 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
   const selectedCount = target.kind === 'files' ? target.scope.ids.length
     : target.kind === 'retry_items' ? target.files.length
     : target.kind === 'missing_tags' ? target.count : undefined;
+  const allMatches = fill && target.kind === 'files' && !target.selection?.length;
+  const scopeLabel = selectedCount === undefined
+    ? folderLabel(directory)
+    : t(allMatches ? 'fileList.matching' : 'selection.summary', { count: selectedCount });
   const singleDuplicate = action === 'find_duplicates' && selectedCount === 1;
   const parent = preferences.selectionDirectory;
   const config: RuleConfig | undefined = archiveSettings
@@ -149,7 +158,7 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
   const taggingValid = !tagging || (catalogs.isSuccess && isTaggingValid(tagging, catalogs.data));
   const blocked = !form || loadingRule || selectedCount === 0 || singleDuplicate || extrasUnavailable || noRule
     || !archiveReady || !taggingValid;
-  const explicitStart = archiving || automaticCleanup;
+  const explicitStart = archiving || automaticCleanup || !!fill;
   const canRemember = target.kind !== 'retry_items';
 
   function editForm(next: JobForm) {
@@ -183,7 +192,7 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
       kind: action,
       directory,
       selection: scope.selection,
-      ...(canRemember ? { remember_configuration: !scanOnly && preferences.remember } : {}),
+      ...(canRemember ? { remember_configuration: !fill && !scanOnly && preferences.remember } : {}),
       tagging,
       duplicates: form?.kind === 'find_duplicates' ? { include_weak: form.includeWeak } : undefined,
       archive_music: archiveSettings && (folder ? archiveSettings : { ...archiveSettings, mode: 'scan', include_target_extras: false }),
@@ -202,7 +211,14 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
     >
       <div className={classes.body}>
         <Stack gap={archiving ? 'xs' : 'md'}>
-          {archiving ? (
+          {fill ? (
+            <Stack gap={4}>
+              <Text size="sm" fw={600} className={classes.configSource}>
+                {folderLabel(fill.directory)} · {scopeLabel}
+              </Text>
+              <Text size="sm" c="dimmed">{t('tagging.fillOnlyHint')}</Text>
+            </Stack>
+          ) : archiving ? (
             <Text size="sm" fw={600}>{t(target.kind === 'folder' ? 'musicArchive.folderScope' : 'musicArchive.selectedScope')}</Text>
           ) : folder ? (
             <Text size="sm" c="dimmed">{t(automaticCleanup ? 'cleanup.scanAndCleanDescription' : `newJob.kindDescription.${action}`)}</Text>
@@ -210,7 +226,7 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
             <Text size="sm" c="dimmed">{t(action === 'find_duplicates' ? 'newJob.compareSelected' : 'newJob.tagSelected')}</Text>
           )}
 
-          {target.kind === 'files' ? <ScopeSummary scope={target.scope} /> : null}
+          {target.kind === 'files' && !fill ? <ScopeSummary scope={target.scope} /> : null}
           {target.kind === 'retry_items' ? <RetryScopeSummary files={target.files} /> : null}
           {archiving && (target.kind === 'files' || target.kind === 'retry_items')
             ? <Text size="xs" c="dimmed">{t('musicArchive.selectedHint')}</Text> : null}
@@ -253,10 +269,10 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
               {t('newJob.loadedFrom', { folder: folderLabel(preferences.sourceDirectory) })}
             </Text>
           )}
-          {config && <RuleCopy config={config} valid={archiveReady && archiveValid && taggingValid && !invalidCleanup} dirty={dirty} disabled={createJob.isPending}
+          {config && !fill && <RuleCopy config={config} valid={archiveReady && archiveValid && taggingValid && !invalidCleanup} dirty={dirty} disabled={createJob.isPending}
             onLoad={loadRule} onLoading={setLoadingRule} />}
           <Stack gap="xs" inert={loadingRule || createJob.isPending}>
-            {tagging && <TaggingFields value={tagging} onChange={(value) => editForm({ kind: 'tag', value })} />}
+            {tagging && <TaggingFields value={tagging} onChange={(value) => editForm({ kind: 'tag', value })} lookupOnly={!!fill} />}
             {form?.kind === 'find_duplicates' && !singleDuplicate && (
               <DuplicateFields includeWeak={form.includeWeak} onChange={(includeWeak) => editForm({ kind: form.kind, includeWeak })} />
             )}
@@ -279,7 +295,7 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
       <div className={`${classes.footer} ${classes.actionFooter}`}>
         {archive && <AutomaticDecisionNotice {...archiveDecisionRisks(archive)} />}
         {automaticCleanup && <AutomaticCleanupNotice categories={cleanup.autoClean} />}
-        {canRemember && !singleDuplicate && (
+        {canRemember && !singleDuplicate && !fill && (
           <Switch className={classes.rememberConfiguration} size="sm" label={t('newJob.rememberConfiguration')}
             checked={preferences.remember} disabled={createJob.isPending}
             onChange={(event) => preferences.setRemember(event.currentTarget.checked)} />
@@ -301,9 +317,9 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
           aria-labelledby={submitLabel}
           aria-describedby={submitScope}
         >
-          <span id={submitLabel}>{t(archiving ? 'musicArchive.submit' : automaticCleanup ? 'cleanup.scanAndClean' : `newJob.submit.${action}`)}</span>
+          <span id={submitLabel}>{fillLabel ?? t(archiving ? 'musicArchive.submit' : automaticCleanup ? 'cleanup.scanAndClean' : `newJob.submit.${action}`)}</span>
           <span id={submitScope} className={classes.actionScope}>
-            {selectedCount === undefined ? folderLabel(directory) : t('selection.summary', { count: selectedCount })}
+            {scopeLabel}
             {automaticCleanup && ` · ${t('newJob.cleanCategories', { count: cleanup.autoClean.length })}`}
           </span>
         </Button>}

@@ -9,7 +9,7 @@ import { uiTransition, useReducedUiMotion } from '../../app/motion';
 import type { EditorRequest } from '../console/editorContract';
 import { EditorInspector, type SelectionScope } from '../console/editor';
 import { useJob } from '../jobs/queries';
-import { jobScopeLabel } from '../jobs/labels';
+import { jobScopeLabel, selectedTagFieldLabel } from '../jobs/labels';
 import { ActionPanel } from './ActionPanel';
 import { FilePanel, filePanelTitle, RecordPanel } from './FilePanel';
 import { isWide, type InspectorRequest } from './inspectorRequest';
@@ -40,6 +40,9 @@ function useHeading(request: InspectorRequest): Heading {
     case 'action': {
       const target = request.target;
       if (request.kind === 'archive_music') return { title: t('musicArchive.title') };
+      if (request.kind === 'tag' && target.kind === 'files' && target.fill) {
+        return { title: t('tagging.fillOnly', { field: selectedTagFieldLabel(t, target.fill.field) }) };
+      }
       return {
         title: t(`actionTitle.${request.kind}`),
         subtitle: target.kind === 'missing_tags' ? t('inspector.targetMissing', { count: target.count }) : undefined,
@@ -112,7 +115,8 @@ function InspectorContent({ request, overlay, snapshot }: { request: InspectorRe
   const [footer, setFooter] = useState<HTMLElement | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const focusForm = request.mode === 'action'
-    && (request.kind === 'archive_music' || request.kind === 'cleanup_scan' || request.target.kind === 'retry_items');
+    && (request.kind === 'archive_music' || request.kind === 'cleanup_scan' || request.target.kind === 'retry_items'
+      || (request.target.kind === 'files' && request.target.fill));
   const focusFile = request.mode === 'file' && request.focusOnOpen ? request.fileId : null;
 
   useLayoutEffect(() => { snapshot.current = { title, subtitle }; }, [snapshot, title, subtitle]);

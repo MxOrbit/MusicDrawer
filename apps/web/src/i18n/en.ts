@@ -841,6 +841,9 @@ export const en = {
     validatingRetry: 'Checking the selected files…',
   },
   tagging: {
+    fillOnly: 'Fill {{field}}',
+    fillOnlyHint: 'Look up this field online and fill only empty values. Your usual tagging settings are kept.',
+    matchesChanged: 'The matching files changed. Check the list and try again.',
     matchMode: 'Match mode',
     matchModes: {
       strict: 'Strict',

@@ -20,6 +20,7 @@ import { ApiError } from '../../api/errors';
 import { isJobActive, type FileJobKind, type Job, type JobKind } from '../../api/types';
 import { MotionFade } from '../../app/MotionFade';
 import { useViewState, useViewStore } from '../console/viewStore';
+import { selectedTagFieldLabel } from '../jobs/labels';
 import type { InspectorRequest, ActionTarget } from '../shell/inspectorRequest';
 import { useShell } from '../shell/ShellContext';
 import { useCopyPaths } from './copy';
@@ -115,8 +116,10 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   useLayoutEffect(() => {
     if (request?.mode !== 'action' || request.target.kind !== 'files') return;
     const captured = request.target.selection;
-    if (captured && (captured !== selection.ids || selecting === 'matching')) close();
-  }, [request, selection.ids, selecting, close]);
+    const fill = request.target.fill;
+    if ((captured && (captured !== selection.ids || selecting === 'matching'))
+      || (fill && (fill.scopeKey !== scopeKey || searchPending))) close();
+  }, [request, selection.ids, selecting, scopeKey, searchPending, close]);
 
   useEffect(() => {
     if (confirmed && (confirmed.selected !== selection.ids || confirmed.scope !== scopeKey || review.current)) {
@@ -240,7 +243,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
     }
   }
 
-  async function toggleMatching() {
+  function toggleMatching() {
     if (selectedOnly) {
       clearSelection();
       return;
@@ -264,6 +267,15 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
       setMessage({ scope: scopeKey, text: t('selection.deselected', { count }) });
       return;
     }
+    void loadMatches((ids) => {
+      if (ids.length === 0) return;
+      selection.add(ids);
+      setConfirmed({ selected: store.read(view).selected, scope: scopeKey, matches: ids });
+    });
+  }
+
+  async function loadMatches(onReady: (ids: string[]) => void) {
+    if (controller.current !== null) return;
     const own = new AbortController();
     const before = store.read(view).selected;
     controller.current = own;
@@ -273,9 +285,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
       const snapshot = source.kind === 'library'
         ? await api.selectLibraryFiles(query, undefined, own.signal)
         : await api.selectJobFiles(source.jobId, query, undefined, own.signal);
-      if (own.signal.aborted || store.read(view).selected !== before || snapshot.ids.length === 0) return;
-      selection.add(snapshot.ids);
-      setConfirmed({ selected: store.read(view).selected, scope: scopeKey, matches: snapshot.ids });
+      if (!own.signal.aborted && store.read(view).selected === before) onReady(snapshot.ids);
     } catch {
       if (!own.signal.aborted) setMessage(t('selection.failed'));
     } finally {
@@ -283,6 +293,32 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
         controller.current = null;
         setSelecting(null);
       }
+    }
+  }
+
+  function fillMissing(trigger: HTMLElement) {
+    const field = query.missing;
+    if (!field || source.kind !== 'library' || searchPending || stale || selecting) return;
+    const showForm = (ids: string[]) => {
+      if (latestRequest.current !== request) return;
+      if (!ids.length || ids.length !== (selection.ids.length || matching)) {
+        setMessage({ scope: scopeKey, text: t('tagging.matchesChanged') });
+        refresh();
+        return;
+      }
+      open({
+        mode: 'action', kind: 'tag',
+        target: {
+          kind: 'files', selection: selection.ids, scope: { ids, hidden: 0, unavailable: 0 },
+          fill: { field, directory: directory ?? '', scopeKey },
+        },
+      }, trigger);
+    };
+    // A checked subset always takes precedence. A filter alone never changes the saved selection.
+    if (hasSelection) {
+      if (review.current && !hidden && !unavailable) showForm([...selection.ids]);
+    } else {
+      void loadMatches(showForm);
     }
   }
 
@@ -448,6 +484,8 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   const active = job !== undefined && isJobActive(job);
   const showMissingFilters = source.kind === 'library' && !selectedOnly && (!!state.missing || (review.counts?.total ?? 0) > 0);
   const showMatchCount = !showMissingFilters || !!state.missing;
+  const fillField = showMissingFilters && review.counts && matching && !failed && !emptyList
+    && (!hasSelection || (review.current && !hidden && !unavailable)) ? state.missing : undefined;
   const noMissing = state.missing && review.counts && review.counts.total > 0 && review.counts[state.missing] === 0;
 
   const backLabel = t('selection.backToMatches', {
@@ -469,6 +507,15 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
           {initialLoad ? t('files.loadingMore') : selectedOnly ? null : matching === null ? '' : t(variant === 'job' ? 'fileList.selectableMatching' : 'fileList.matching', { count: matching })}
         </Text>
       ) : null}
+      {fillField && (
+        <Button size="compact-sm" variant="light" leftSection={<IconTag size={15} aria-hidden />}
+          classNames={{ root: classes.fill, label: classes.fillLabel }}
+          disabled={busy || searchPending || initialLoad || stale}
+          onClick={(event) => fillMissing(event.currentTarget)}>
+          {t('tagging.fillOnly', { field: selectedTagFieldLabel(t, fillField) })}
+          {hasSelection && ` · ${t('selection.summary', { count: files })}`}
+        </Button>
+      )}
       {files > 0 ? (
         <Button size="compact-sm" variant="subtle" color="gray" leftSection={<IconX size={14} aria-hidden />} onClick={clearSelection}>
           {t('selection.clear')}
@@ -573,7 +620,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
             rows={rows}
             selected={selection.selected}
             matching={matchingCheckbox}
-            onToggleMatching={() => void toggleMatching()}
+            onToggleMatching={toggleMatching}
             onToggle={toggle}
             onExtend={extend}
             onActivate={follow}

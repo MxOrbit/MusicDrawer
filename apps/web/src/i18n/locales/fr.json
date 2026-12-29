@@ -1009,6 +1009,9 @@
     "validatingRetry": "Vérification des fichiers sélectionnés…"
   },
   "tagging": {
+    "fillOnly": "Compléter le champ « {{field}} »",
+    "fillOnlyHint": "Recherche en ligne limitée à ce champ. Seules les valeurs manquantes seront ajoutées. Vos réglages habituels sont conservés.",
+    "matchesChanged": "Les fichiers correspondants ont changé. Vérifiez la liste et réessayez.",
     "matchMode": "Mode de recherche",
     "matchModes": {
       "strict": "Strict",

@@ -12,8 +12,8 @@ import {
   selectionBar,
   submitAction,
 } from './support/console.ts';
-import { wavFile } from './support/fixture.ts';
-import { expectIdSelection, musicPath, scanFolder, waitForCompletion, type ApiJob } from './support/jobs.ts';
+import { FIXTURE_ALBUM, FIXTURE_ARTIST, wavFile } from './support/fixture.ts';
+import { allItems, createJob, expectIdSelection, musicPath, scanFolder, waitForCompletion, type ApiJob } from './support/jobs.ts';
 import { text } from './support/text.ts';
 import { labelIsWhole } from './support/ui.ts';
 
@@ -163,6 +163,70 @@ test('counts missing tags across pages and selects only matches in the current a
   await expect(browser.getByText(text('fileList.matching', { count: 102 }), { exact: true })).toBeVisible();
   await expect(search).toHaveValue('FADÓ');
   await expect(selectionBar(page).getByText(text('actions.scope', { count: 101 }))).toBeVisible();
+});
+
+test('fills just the missing album and refreshes the remaining files without replacing saved options', async ({ page, request }) => {
+  const directory = 'Fill one field';
+  mkdirSync(musicPath(directory));
+  const saved = await createJob(request, {
+    directory, kind: 'tag', remember_configuration: true,
+    tagging: { catalogs: ['musicbrainz'], fields: ['title', 'track'], overwrite: true, match_mode: 'strict', prefer_cache: false },
+  });
+  await waitForCompletion(request, saved.id);
+  const preferences = async () => {
+    const response = await request.post('/api/jobs/preferences', { data: { kind: 'tag', directory } });
+    expect(response.ok()).toBe(true);
+    return response.json();
+  };
+  const before = await preferences();
+  expect(before.config.tagging.overwrite).toBe(true);
+
+  for (const title of ['Alpha', 'Beta', 'Gamma', 'Unlisted']) {
+    const album = title === 'Gamma' ? 'My album' : undefined;
+    writeFileSync(musicPath(`${directory}/${title}.wav`), wavFile({ artist: FIXTURE_ARTIST, title, album }, TRACK_DURATION_MS));
+  }
+  const existing = readFileSync(musicPath(`${directory}/Gamma.wav`));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openLibrary(page, directory);
+  const browser = fileBrowser(page);
+  await browser.getByRole('button', { name: text('library.scanFolder') }).click();
+  const noAlbum = text('filters.without.album');
+  await browser.getByRole('button', { name: `${noAlbum} 3`, exact: true }).click();
+  const fill = text('tagging.fillOnly', { field: text('refinement.fields.album') });
+  await browser.getByRole('button', { name: fill, exact: true }).click();
+  const panel = inspector(page);
+  const submit = panel.getByRole('button', { name: fill, exact: true });
+  await expect(submit).toBeEnabled();
+  await expect(submit).toHaveAccessibleDescription(text('fileList.matching', { count: 3 }));
+  await expect(panel.getByRole('checkbox', { name: text('tagging.overwrite') })).toHaveCount(0);
+  await expect(panel.getByRole('switch', { name: text('newJob.rememberConfiguration') })).toHaveCount(0);
+  await expect(panel.getByRole('checkbox', { name: text('tagging.selectAllFields') })).toHaveCount(0);
+  await expect(panel.getByRole('checkbox', { name: text('sourceCache.prefer') })).not.toBeChecked();
+  const [response] = await Promise.all([
+    page.waitForResponse((res) => new URL(res.url()).pathname === '/api/jobs' && res.request().method() === 'POST'),
+    submit.click(),
+  ]);
+  const body = response.request().postDataJSON();
+  expectIdSelection(body);
+  expect(body).toMatchObject({
+    kind: 'tag', remember_configuration: false,
+    tagging: { fields: ['album'], overwrite: false, prefer_cache: false },
+  });
+  const job: ApiJob = await response.json();
+  await waitForCompletion(request, job.id);
+  const items = await allItems(request, job.id);
+  expect(items.map((item) => item.path)).toEqual(['Alpha', 'Beta', 'Unlisted'].map((name) => `${directory}/${name}.wav`));
+  for (const item of items.slice(0, 2)) {
+    expect(item.updated_fields).toEqual(['album']);
+    expect(item.media?.album).toBe(FIXTURE_ALBUM);
+    expect(item.media?.track).toBeNull();
+  }
+  expect(readFileSync(musicPath(`${directory}/Gamma.wav`)).equals(existing)).toBe(true);
+  expect(await preferences()).toEqual(before);
+  await expect(browser.getByRole('button', { name: `${noAlbum} 1`, exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(browser.getByRole('listitem')).toHaveCount(1);
+  await expect(browser.getByRole('listitem')).toContainText('Unlisted.wav');
+  await expect(selectionBar(page)).toBeHidden();
 });
 
 test('finds two-disc albums by tags, preserves the library search, and keeps selection scopes exact', async ({ page, request }) => {

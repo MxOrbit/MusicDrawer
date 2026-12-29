@@ -1,3 +1,4 @@
+import type { MissingTag } from '../../api/query';
 import type { ConsoleJobKind, FileJobKind, Job, JobKind } from '../../api/types';
 import type { SelectionScope } from '../console/editor';
 import type { EditorRequest } from '../console/editorContract';
@@ -7,7 +8,13 @@ import type { ListRow } from '../files/model';
 /** What a job started from the inspector works on. */
 export type ActionTarget =
   | { kind: 'folder'; directory: string }
-  | { kind: 'files'; scope: ActionScope; selection?: readonly string[] }
+  | {
+      kind: 'files';
+      scope: ActionScope;
+      selection?: readonly string[];
+      /** A one-off lookup from the library's missing-field filter. */
+      fill?: { field: MissingTag; directory: string; scopeKey: string };
+    }
   | { kind: 'retry_items'; jobId: string; files: readonly { id: string; path: string }[] }
   /** The files a finished job could not complete. They stay in the folder of that job. */
   | { kind: 'missing_tags'; job: Job; count: number };

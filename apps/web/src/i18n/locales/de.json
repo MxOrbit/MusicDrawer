@@ -995,6 +995,9 @@
     "validatingRetry": "Ausgewählte Dateien werden geprüft…"
   },
   "tagging": {
+    "fillOnly": "{{field}} ergänzen",
+    "fillOnlyHint": "Nur dieses Feld wird online gesucht und bei leerem Wert ergänzt. Deine üblichen Tag-Einstellungen bleiben erhalten.",
+    "matchesChanged": "Die Treffer haben sich geändert. Prüfe die Liste und versuche es erneut.",
     "matchMode": "Abgleichmodus",
     "matchModes": {
       "strict": "Streng",

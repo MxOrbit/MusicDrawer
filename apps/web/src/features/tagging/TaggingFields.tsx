@@ -12,9 +12,11 @@ interface TaggingFieldsProps {
   value: TaggingOptions;
   onChange: (value: TaggingOptions) => void;
   showDecisionNotice?: boolean;
+  /** A dedicated fill action already fixes the target field and the write policy. */
+  lookupOnly?: boolean;
 }
 
-export function TaggingFields({ value, onChange, showDecisionNotice = true }: TaggingFieldsProps) {
+export function TaggingFields({ value, onChange, showDecisionNotice = true, lookupOnly = false }: TaggingFieldsProps) {
   const { t } = useTranslation();
 
   return (
@@ -24,7 +26,7 @@ export function TaggingFields({ value, onChange, showDecisionNotice = true }: Ta
         onChange={(catalogs) => onChange({ ...value, catalogs })}
       />
       <PreferSourceCache checked={value.prefer_cache ?? true} onChange={(prefer_cache) => onChange({ ...value, prefer_cache })} />
-      <Fieldset legend={t('tagging.fields')} variant="unstyled">
+      {!lookupOnly && <Fieldset legend={t('tagging.fields')} variant="unstyled">
         <Checkbox
           label={t('tagging.selectAllFields')}
           checked={value.fields.length === TAG_FIELDS.length}
@@ -49,16 +51,16 @@ export function TaggingFields({ value, onChange, showDecisionNotice = true }: Ta
         <MotionDisclosure open={value.fields.length === 0}>
           <Text size="xs" c="red" pt="xs" role="alert">{t('tagging.selectField')}</Text>
         </MotionDisclosure>
-      </Fieldset>
-      <MatchModeField context="tagging" value={value.match_mode}
+      </Fieldset>}
+      <MatchModeField context="tagging" value={value.match_mode} showPolicy={!lookupOnly}
         onChange={(match_mode) => onChange({ ...value, match_mode })} />
-      <Checkbox
+      {!lookupOnly && <Checkbox
         label={t('tagging.overwrite')}
         description={t('tagging.overwriteDescription')}
         checked={value.overwrite}
         onChange={(event) => onChange({ ...value, overwrite: event.currentTarget.checked })}
-      />
-      {showDecisionNotice ? <AutomaticDecisionNotice tags={value.overwrite} /> : null}
+      />}
+      {showDecisionNotice && !lookupOnly ? <AutomaticDecisionNotice tags={value.overwrite} /> : null}
     </Stack>
   );
 }

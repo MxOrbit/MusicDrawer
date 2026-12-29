@@ -8,9 +8,10 @@ interface MatchModeFieldProps {
   value: MatchMode;
   onChange: (mode: MatchMode) => void;
   context: 'tagging' | 'archiveAlbums';
+  showPolicy?: boolean;
 }
 
-export function MatchModeField({ value, onChange, context }: MatchModeFieldProps) {
+export function MatchModeField({ value, onChange, context, showPolicy = true }: MatchModeFieldProps) {
   const { t } = useTranslation();
   const labelId = useId();
   const descriptionId = useId();
@@ -28,7 +29,7 @@ export function MatchModeField({ value, onChange, context }: MatchModeFieldProps
       />
       <Stack id={descriptionId} gap={4}>
         <Text size="xs" c="dimmed">{t(`${context}.matchModeDescription.${value}`)}</Text>
-        <Text size="xs" c="dimmed">{t('tagging.matchingPolicy')}</Text>
+        {showPolicy && <Text size="xs" c="dimmed">{t('tagging.matchingPolicy')}</Text>}
       </Stack>
     </Stack>
   );

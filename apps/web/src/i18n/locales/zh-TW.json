@@ -995,6 +995,9 @@
     "validatingRetry": "正在檢查所選檔案…"
   },
   "tagging": {
+    "fillOnly": "只補{{field}}",
+    "fillOnlyHint": "在線上搜尋此欄位，只填入缺少的值。平常的標籤設定會保留。",
+    "matchesChanged": "符合條件的檔案已變更，請確認清單後再試一次。",
     "matchMode": "比對模式",
     "matchModes": {
       "strict": "嚴格",
