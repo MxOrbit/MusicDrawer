@@ -115,9 +115,12 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
   const [dirty, setDirty] = useState(false);
   const [loadingRule, setLoadingRule] = useState(false);
   const [usingRule, setUsingRule] = useState(false);
-  const createJob = useCreateJob(onCreated);
   const archiving = action === 'archive_music';
   const fill = action === 'tag' && target.kind === 'files' ? target.fill : undefined;
+  const createJob = useCreateJob((job) => {
+    fill?.onStarted(job);
+    onCreated(job);
+  });
   const folder = target.kind === 'folder';
   const sourceDirectory = folder ? directory : undefined;
   if (!initialForm && !preferences.pending && (!(archiving || action === 'tag') || !catalogs.isPending)) {

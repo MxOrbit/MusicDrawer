@@ -996,6 +996,7 @@
     "validatingRetry": "選択したファイルを確認中…"
   },
   "tagging": {
+    "viewResults": "結果を見る",
     "fillOnly": "{{field}}を補完",
     "fillOnlyHint": "この項目のみオンラインで検索し、空欄を埋めます。通常のタグ付け設定は保持されます。",
     "matchesChanged": "対象のファイルが変更されました。一覧を確認してからもう一度お試しください。",

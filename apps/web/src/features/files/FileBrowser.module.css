@@ -40,6 +40,16 @@
   line-height: 1.35;
 }
 
+.fillResult {
+  background: var(--md-hover);
+  border-radius: var(--mantine-radius-md);
+  overflow-wrap: anywhere;
+}
+
+.fillResult a {
+  max-width: 35%;
+}
+
 .backLabel {
   overflow: hidden;
   white-space: nowrap;

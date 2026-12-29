@@ -229,11 +229,16 @@ test('fills just the missing album and refreshes the remaining files without rep
   await expect(selectionBar(page)).toBeHidden();
 
   const summary = text('runSummary.tagged', { updated: 2, total: 3 });
-  await page.setViewportSize({ width: 1366, height: 800 });
+  const notice = browser.getByRole('status').filter({ hasText: summary });
+  await expect(notice).toContainText(text('reasons.no_match'));
   const href = `/jobs/${job.id}`;
+  const results = browser.getByRole('link', { name: text('tagging.viewResults') });
+  await expect(results).toHaveAttribute('href', href);
+  await expect(results).toBeInViewport();
+  await page.setViewportSize({ width: 1366, height: 800 });
   const queued = page.getByRole('listitem').filter({ has: page.locator(`a[href="${href}"]`) });
   await expect(queued.getByText(summary)).toBeVisible();
-  await queued.getByRole('link').click();
+  await results.click();
   const main = page.getByRole('main');
   await expect(main.getByText(summary)).toBeVisible();
   await expect(main.getByText(text('jobResult.noErrors'), { exact: true })).toBeVisible();

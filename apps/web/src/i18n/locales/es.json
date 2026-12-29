@@ -1010,6 +1010,7 @@
     "validatingRetry": "Comprobando los archivos seleccionados…"
   },
   "tagging": {
+    "viewResults": "Ver resultados",
     "fillOnly": "Completar {{field}}",
     "fillOnlyHint": "Busca este campo en línea y rellena solo los valores vacíos. Se conservan tus ajustes habituales de etiquetado.",
     "matchesChanged": "Han cambiado los archivos coincidentes. Revisa la lista e inténtalo de nuevo.",

@@ -21,12 +21,14 @@ import { isJobActive, type FileJobKind, type Job, type JobKind } from '../../api
 import { MotionFade } from '../../app/MotionFade';
 import { useViewState, useViewStore } from '../console/viewStore';
 import { selectedTagFieldLabel } from '../jobs/labels';
+import { useJob } from '../jobs/queries';
 import type { InspectorRequest, ActionTarget } from '../shell/inspectorRequest';
 import { useShell } from '../shell/ShellContext';
 import { useCopyPaths } from './copy';
 import { DiagnosticExport } from './DiagnosticExport';
 import { FileList, type MatchingCheckbox } from './FileList';
 import { FilterBar } from './FilterBar';
+import { FillResultNotice } from './FillResultNotice';
 import { MissingTagFilters } from './MissingTagFilters';
 import classes from './FileBrowser.module.css';
 import { isSelectable, isTombstone, jobListQuery, jobRow, listQuery, rowPath, type ListRow } from './model';
@@ -106,6 +108,8 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   }, []);
 
   const scopeKey = JSON.stringify([view, source, query, selectedOnly]);
+  const [lastFill, setLastFill] = useState<{ scope: string; jobId: string }>();
+  const fillJob = useJob(lastFill?.scope === scopeKey ? lastFill.jobId : '').data;
   const message = typeof notice === 'string' ? notice : notice.scope === scopeKey ? notice.text : '';
   useLayoutEffect(() => abortMatching, [scopeKey, selection.ids, outcomePending, searchPending, abortMatching]);
   useLayoutEffect(() => () => controller.current?.abort(), []);
@@ -310,7 +314,10 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
         mode: 'action', kind: 'tag',
         target: {
           kind: 'files', selection: selection.ids, scope: { ids, hidden: 0, unavailable: 0 },
-          fill: { field, directory: directory ?? '', scopeKey },
+          fill: {
+            field, directory: directory ?? '', scopeKey,
+            onStarted: (job) => setLastFill({ scope: scopeKey, jobId: job.id }),
+          },
         },
       }, trigger);
     };
@@ -507,7 +514,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
           {initialLoad ? t('files.loadingMore') : selectedOnly ? null : matching === null ? '' : t(variant === 'job' ? 'fileList.selectableMatching' : 'fileList.matching', { count: matching })}
         </Text>
       ) : null}
-      {fillField && (
+      {fillField && !(fillJob && isJobActive(fillJob)) && (
         <Button size="compact-sm" variant="light" leftSection={<IconTag size={15} aria-hidden />}
           classNames={{ root: classes.fill, label: classes.fillLabel }}
           disabled={busy || searchPending || initialLoad || stale}
@@ -569,6 +576,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
         {showMissingFilters && (
           <MissingTagFilters counts={review.counts} value={state.missing} onChange={(missing) => update({ missing })} />
         )}
+        {fillJob && <FillResultNotice job={fillJob} onDismiss={() => setLastFill(undefined)} />}
       </div>
       <div className={classes.body}>
         {source.kind === 'job' || (!selectedOnly && summary) ? (

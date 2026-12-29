@@ -1010,6 +1010,7 @@
     "validatingRetry": "Verificando os arquivos selecionados…"
   },
   "tagging": {
+    "viewResults": "Ver resultados",
     "fillOnly": "Preencher {{field}}",
     "fillOnlyHint": "Busca apenas este campo online e preenche os valores vazios. As configurações habituais de marcação são preservadas.",
     "matchesChanged": "Os arquivos correspondentes mudaram. Confira a lista e tente novamente.",

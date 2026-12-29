@@ -996,6 +996,7 @@
     "validatingRetry": "Memeriksa berkas yang dipilih…"
   },
   "tagging": {
+    "viewResults": "Lihat hasil",
     "fillOnly": "Lengkapi {{field}}",
     "fillOnlyHint": "Cari nilai kolom ini secara daring dan isi hanya yang kosong. Pengaturan tag biasa tetap tersimpan.",
     "matchesChanged": "File yang cocok telah berubah. Periksa daftar dan coba lagi.",

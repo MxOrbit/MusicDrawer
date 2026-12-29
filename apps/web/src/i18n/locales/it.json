@@ -1010,6 +1010,7 @@
     "validatingRetry": "Verifica dei file selezionati…"
   },
   "tagging": {
+    "viewResults": "Vedi risultati",
     "fillOnly": "Completa {{field}}",
     "fillOnlyHint": "Cerca online solo questo campo e inserisci i valori mancanti. Le tue impostazioni abituali per i tag verranno conservate.",
     "matchesChanged": "I file corrispondenti sono cambiati. Controlla l’elenco e riprova.",
