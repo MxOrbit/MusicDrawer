@@ -643,7 +643,8 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
     let media = Media {
         title: Some(" First ".into()),
         album: Some("世界 Ä".into()),
-        artist: Some("A".into()),
+        artist: Some("Åsa & Company".into()),
+        album_artist: Some("Ensemble 100%_!".into()),
         track: Some(2),
         has_cover: true,
         ..Media::default()
@@ -684,6 +685,29 @@ async fn inventory_contract(store: &Store, fixture: &mut Fixture) -> Result<()> 
             .await?,
     );
     let before = store.inventory_path(root, path).await?.unwrap();
+    for search in ["ÅSA", "ensemble 100%_!"] {
+        let query = FileFilter {
+            q: Some(search.into()),
+            ..FileFilter::default()
+        };
+        assert_eq!(
+            store.inventory_files(root, &query, 0, 1).await?[0].id,
+            file_id
+        );
+        for job in [None, Some(scan.id.as_str())] {
+            assert_eq!(
+                store.matching_file_ids(root, job, &query).await?,
+                std::slice::from_ref(&file_id)
+            );
+            assert_eq!(
+                store
+                    .selection_review(root, job, &query, &[])
+                    .await?
+                    .matching,
+                1
+            );
+        }
+    }
     let mut filters = FileFilter {
         directory: Some("Album".into()),
         q: Some("50%_!".into()),

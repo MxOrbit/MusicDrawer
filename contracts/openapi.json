@@ -1251,7 +1251,7 @@
           {
             "name": "q",
             "in": "query",
-            "description": "Case-insensitive substring of the filename or path. Library searches also match track titles and album names.",
+            "description": "Case-insensitive substring of the path, title, artist, album or album artist. Jobs also search paths recorded during the run.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1824,7 +1824,7 @@
           {
             "name": "q",
             "in": "query",
-            "description": "Case-insensitive substring of the filename or path. Library searches also match track titles and album names.",
+            "description": "Case-insensitive substring of the path, title, artist, album or album artist. Jobs also search paths recorded during the run.",
             "required": false,
             "schema": {
               "type": "string"
@@ -2225,7 +2225,7 @@
           {
             "name": "q",
             "in": "query",
-            "description": "Case-insensitive substring of the filename or path. Library searches also match track titles and album names.",
+            "description": "Case-insensitive substring of the path, title, artist, album or album artist. Jobs also search paths recorded during the run.",
             "required": false,
             "schema": {
               "type": "string"
@@ -2987,7 +2987,7 @@
           {
             "name": "q",
             "in": "query",
-            "description": "Case-insensitive substring of the filename or path. Library searches also match track titles and album names.",
+            "description": "Case-insensitive substring of the path, title, artist, album or album artist. Jobs also search paths recorded during the run.",
             "required": false,
             "schema": {
               "type": "string"
@@ -5888,7 +5888,7 @@
               "string",
               "null"
             ],
-            "description": "Case-insensitive substring of the filename or path. Library searches also match track titles and album names."
+            "description": "Case-insensitive substring of the path, title, artist, album or album artist. Jobs also search paths recorded during the run."
           },
           "reason": {
             "type": [

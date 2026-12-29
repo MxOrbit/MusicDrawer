@@ -1376,7 +1376,7 @@
     "albumCountUnavailable": "앨범 수가 기록되지 않았습니다."
   },
   "libraryFiles": {
-    "search": "파일 이름 또는 경로 검색"
+    "search": "라이브러리 검색"
   },
   "shell": {
     "menu": "탐색 열기",

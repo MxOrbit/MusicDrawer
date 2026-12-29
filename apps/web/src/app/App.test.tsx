@@ -205,7 +205,7 @@ describe('library', () => {
     renderApp('/', { files: library(2) });
     await screen.findByText('2 files');
 
-    await user.type(screen.getByRole('searchbox', { name: 'Search filenames or paths' }), 'zzz');
+    await user.type(screen.getByRole('searchbox', { name: 'Search the library' }), 'zzz');
     expect(await screen.findByText('No files match these filters.')).toBeInTheDocument();
     expect(screen.queryByText(/No files are recorded/)).not.toBeInTheDocument();
     await user.click(screen.getAllByRole('button', { name: 'Clear filters' })[0]!);
@@ -217,7 +217,7 @@ describe('library', () => {
     const { libraryRequests } = renderApp('/', { files: [makeFile(1, { path: 'Inbox/live & 50%.flac' }), makeFile(2)] });
     await screen.findByText('2 files');
 
-    await user.type(screen.getByRole('searchbox', { name: 'Search filenames or paths' }), '  live & 50%  ');
+    await user.type(screen.getByRole('searchbox', { name: 'Search the library' }), '  live & 50%  ');
     expect(await screen.findByText('1 file')).toBeInTheDocument();
     expect(libraryRequests.at(-1)?.query.q).toBe('live & 50%');
     expect(screen.queryByRole('button', { name: 'View track-0002.flac' })).not.toBeInTheDocument();
@@ -726,7 +726,7 @@ describe('selection', () => {
     await user.click(all);
     await waitFor(() => expect(store.read('console').selected).toHaveLength(12));
 
-    await user.type(screen.getByRole('searchbox', { name: 'Search filenames or paths' }), 'track-001');
+    await user.type(screen.getByRole('searchbox', { name: 'Search the library' }), 'track-001');
     expect(await screen.findByRole('button', { name: '9 hidden by filters' })).toBeInTheDocument();
     await waitFor(() => expect(all).toBeEnabled());
     await waitFor(() => expect(all).toBeChecked());
@@ -777,7 +777,7 @@ describe('selection', () => {
     await screen.findByText('5 files');
     await user.click(screen.getByRole('checkbox', { name: 'Select all matching files' }));
     await waitFor(() => expect(selectionSignal?.aborted).toBe(false));
-    await user.type(screen.getByRole('searchbox', { name: 'Search filenames or paths' }), '0002');
+    await user.type(screen.getByRole('searchbox', { name: 'Search the library' }), '0002');
     await waitFor(() => expect(selectionSignal?.aborted).toBe(true));
     await act(async () => { release(); });
     expect(store.read('console').selected).toEqual([]);
@@ -826,7 +826,7 @@ describe('selection', () => {
 
     await user.click(await screen.findByRole('checkbox', { name: 'Select alpha.flac' }));
     await user.click(screen.getByRole('checkbox', { name: 'Select beta.flac' }));
-    await user.type(screen.getByRole('searchbox', { name: 'Search filenames or paths' }), 'gamma');
+    await user.type(screen.getByRole('searchbox', { name: 'Search the library' }), 'gamma');
 
     expect(await screen.findByRole('button', { name: '2 hidden by filters' })).toBeInTheDocument();
     expect(screen.getByText('2 selected files')).toBeInTheDocument();
@@ -836,11 +836,11 @@ describe('selection', () => {
     expect(await screen.findByRole('button', { name: 'View alpha.flac' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'View gamma.flac' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '2 hidden by filters' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('searchbox', { name: 'Search filenames or paths' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('searchbox', { name: 'Search the library' })).not.toBeInTheDocument();
     expect(within(screen.getByRole('region', { name: 'Actions for selected files' })).getByText('2 selected files')).toBeVisible();
     await user.click(screen.getByRole('button', { name: 'Back to results · gamma (1)' }));
     expect(await screen.findByRole('button', { name: 'View gamma.flac' })).toBeInTheDocument();
-    expect(screen.getByRole('searchbox', { name: 'Search filenames or paths' })).toHaveValue('gamma');
+    expect(screen.getByRole('searchbox', { name: 'Search the library' })).toHaveValue('gamma');
     await user.click(await screen.findByRole('button', { name: '2 hidden by filters' }));
     const clear = screen.getByRole('checkbox', { name: 'Clear selection' });
     expect(clear).toBeChecked();
@@ -869,7 +869,7 @@ describe('selection', () => {
       items: { 'job-1': [makeItem(1, { status: 'updated', reason: null, missing: [] })] },
     });
 
-    await user.type(await screen.findByRole('searchbox', { name: 'Search filenames or paths' }), 'track');
+    await user.type(await screen.findByRole('searchbox', { name: 'Search the library' }), 'track');
     await waitFor(() => expect(store.read('console').search).toBe('track'));
     await user.click(await screen.findByRole('checkbox', { name: 'Select track-0002.flac' }));
     const queue = await screen.findByRole('region', { name: 'Job queue' });
@@ -878,7 +878,7 @@ describe('selection', () => {
 
     await user.click(within(document.getElementById('main')!).getByRole('link', { name: 'Back to the library' }));
     expect(await screen.findByText('1 selected file')).toBeInTheDocument();
-    expect(screen.getByRole('searchbox', { name: 'Search filenames or paths' })).toHaveValue('track');
+    expect(screen.getByRole('searchbox', { name: 'Search the library' })).toHaveValue('track');
     expect(screen.getByRole('checkbox', { name: 'Select track-0002.flac' })).toBeChecked();
   });
 

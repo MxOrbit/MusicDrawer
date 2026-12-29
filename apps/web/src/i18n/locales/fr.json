@@ -1398,7 +1398,7 @@
     "albumCountUnavailable": "Le nombre d’albums n’a pas été enregistré."
   },
   "libraryFiles": {
-    "search": "Rechercher par nom de fichier ou chemin"
+    "search": "Rechercher dans la bibliothèque"
   },
   "shell": {
     "menu": "Ouvrir la navigation",

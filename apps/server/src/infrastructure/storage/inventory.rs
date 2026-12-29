@@ -1109,15 +1109,12 @@ macro_rules! list_scope {
                     .push(" OR lower(i.actual_path) LIKE lower(")
                     .push_bind(pattern)
                     .push(") ESCAPE '!'");
-            } else {
-                // The inventory tag columns are already lowercased in Rust.
-                let pattern = super::like_pattern(&normalized(search));
-                $query
-                    .push(" OR f.title LIKE ")
-                    .push_bind(pattern.clone())
-                    .push(" ESCAPE '!' OR f.album LIKE ")
-                    .push_bind(pattern)
-                    .push(" ESCAPE '!'");
+            }
+            // Current tags are normalized in Rust for both library and job rows.
+            let pattern = super::like_pattern(&normalized(search));
+            for column in ["f.title", "f.artist", "f.album", "f.album_artist"] {
+                $query.push(" OR ").push(column).push(" LIKE ")
+                    .push_bind(pattern.clone()).push(" ESCAPE '!'");
             }
             $query.push(")");
         }

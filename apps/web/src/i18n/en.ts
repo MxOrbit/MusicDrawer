@@ -1223,7 +1223,7 @@ export const en = {
     albumCountUnavailable: 'Album count was not recorded.',
   },
   libraryFiles: {
-    search: 'Search filenames or paths',
+    search: 'Search the library',
   },
   shell: {
     menu: 'Open navigation',

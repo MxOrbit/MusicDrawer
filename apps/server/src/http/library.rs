@@ -80,7 +80,7 @@ pub(super) async fn scan_file(
 pub(super) struct BrowseQuery {
     /// Directory relative to the music root. Empty selects the root.
     pub(super) directory: Option<String>,
-    /// Case-insensitive substring of the filename or path. Library searches also match track titles and album names.
+    /// Case-insensitive substring of the path, title, artist, album or album artist. Jobs also search paths recorded during the run.
     pub(super) q: Option<String>,
     pub(super) title: Option<String>,
     pub(super) artist: Option<String>,

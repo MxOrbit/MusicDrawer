@@ -1252,7 +1252,7 @@ export interface components {
             offset?: number | null;
             /** @description Comma-separated job outcomes. A row can match any selected outcome. An empty value matches none. */
             outcomes?: string | null;
-            /** @description Case-insensitive substring of the filename or path. Library searches also match track titles and album names. */
+            /** @description Case-insensitive substring of the path, title, artist, album or album artist. Jobs also search paths recorded during the run. */
             q?: string | null;
             /** @description Restrict job results by the reason recorded during the run. */
             reason?: string | null;
@@ -3488,7 +3488,7 @@ export interface operations {
             query?: {
                 /** @description Directory relative to the music root. Empty selects the root. */
                 directory?: string;
-                /** @description Case-insensitive substring of the filename or path. Library searches also match track titles and album names. */
+                /** @description Case-insensitive substring of the path, title, artist, album or album artist. Jobs also search paths recorded during the run. */
                 q?: string;
                 title?: string;
                 artist?: string;
@@ -3779,7 +3779,7 @@ export interface operations {
             query?: {
                 /** @description Directory relative to the music root. Empty selects the root. */
                 directory?: string;
-                /** @description Case-insensitive substring of the filename or path. Library searches also match track titles and album names. */
+                /** @description Case-insensitive substring of the path, title, artist, album or album artist. Jobs also search paths recorded during the run. */
                 q?: string;
                 title?: string;
                 artist?: string;
@@ -3983,7 +3983,7 @@ export interface operations {
             query?: {
                 /** @description Directory relative to the music root. Empty selects the root. */
                 directory?: string;
-                /** @description Case-insensitive substring of the filename or path. Library searches also match track titles and album names. */
+                /** @description Case-insensitive substring of the path, title, artist, album or album artist. Jobs also search paths recorded during the run. */
                 q?: string;
                 title?: string;
                 artist?: string;
@@ -4455,7 +4455,7 @@ export interface operations {
             query?: {
                 /** @description Directory relative to the music root. Empty selects the root. */
                 directory?: string;
-                /** @description Case-insensitive substring of the filename or path. Library searches also match track titles and album names. */
+                /** @description Case-insensitive substring of the path, title, artist, album or album artist. Jobs also search paths recorded during the run. */
                 q?: string;
                 title?: string;
                 artist?: string;
