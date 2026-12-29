@@ -1,4 +1,4 @@
-import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient, type QueryClient, type QueryFilters } from '@tanstack/react-query';
 import { useDebouncedValue } from '@mantine/hooks';
 import { useEffect, useMemo } from 'react';
 import { useApi } from '../../api/ApiProvider';
@@ -148,12 +148,13 @@ export function useSelectionReview(source: FileSource, query: ListQuery, selecte
 }
 
 /** Job rows join the current inventory. Their recorded outcomes and attempts are historical. */
-export function refreshCurrentFiles(client: QueryClient) {
-  void client.invalidateQueries({ queryKey: libraryKeys.all });
-  void client.invalidateQueries({
-    queryKey: jobFileKeys.everyJob,
-    predicate: (query) => query.meta?.currentFiles === true,
-  });
+export async function refreshCurrentFiles(client: QueryClient) {
+  const currentFiles: QueryFilters = {
+    predicate: ({ queryKey, meta }) => queryKey[0] === libraryKeys.all[0] || meta?.currentFiles === true,
+  };
+  // Invalidation alone reuses the very first in-flight request, which may predate this change.
+  await client.cancelQueries(currentFiles);
+  await client.invalidateQueries(currentFiles);
 }
 
 /** Refreshes the file lists when the library changes on the server. */
@@ -167,16 +168,16 @@ export function useLibraryEvents(enabled = true) {
     let revision: number | null = null;
     let hasOpened = false;
     events.addEventListener('open', () => {
-      if (hasOpened) refreshCurrentFiles(queryClient);
+      if (hasOpened) void refreshCurrentFiles(queryClient);
       hasOpened = true;
     });
     events.addEventListener('library', (event) => {
       try {
         const next = (JSON.parse((event as MessageEvent<string>).data) as { revision: number }).revision;
-        if (revision !== null && next !== revision) refreshCurrentFiles(queryClient);
+        if (revision !== null && next !== revision) void refreshCurrentFiles(queryClient);
         revision = next;
       } catch {
-        refreshCurrentFiles(queryClient);
+        void refreshCurrentFiles(queryClient);
       }
     });
     return () => events.close();

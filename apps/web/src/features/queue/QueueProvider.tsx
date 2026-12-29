@@ -80,7 +80,7 @@ export function QueueProvider({ children }: { children: ReactNode }) {
     if (terminalChanges.length > 0) void client.invalidateQueries({ queryKey: jobKeys.history });
     // Also cover a short edit that finishes before this tab receives its first inventory event.
     if (terminalChanges.some((job) => job.kind === 'library_delete' || job.kind === 'refine' || job.kind === 'tag')) {
-      refreshCurrentFiles(client);
+      void refreshCurrentFiles(client);
       void client.invalidateQueries({ queryKey: ['viewer'] });
     }
   }, [client, jobMap, jobs.data]);
