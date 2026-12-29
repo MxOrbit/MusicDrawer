@@ -23,17 +23,20 @@ export function MissingTagFilters({ counts, value, onChange }: MissingTagFilters
       </button>
       {MISSING_TAGS.map((tag) => {
         const active = value === tag;
+        const label = t(`filters.without.${tag}`);
+        const count = counts && format.number(counts[tag]);
         return (
           <button
             key={tag}
             type="button"
             className={classes.filter}
+            aria-label={count ? `${label} ${count}` : label}
             aria-pressed={active}
             disabled={!active && counts?.[tag] === 0}
             onClick={() => onChange(active ? undefined : tag)}
           >
-            {t(`filters.without.${tag}`)}
-            {counts && <span className={classes.count}>{format.number(counts[tag])}</span>}
+            {label}
+            {count && <span className={classes.count}>{count}</span>}
             {active && <IconX size={13} aria-hidden />}
           </button>
         );
