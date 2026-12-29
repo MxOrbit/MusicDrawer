@@ -26,7 +26,7 @@ docker run -d --name musicdrawer \
   ghcr.io/mxorbit/musicdrawer:v0.0.28
 ```
 
-Open [MusicDrawer](http://127.0.0.1:3000) and select **Scan files** to index your music. Scanning leaves the files untouched. Tag edits, renames, moves, and deletions apply directly to the files in your mounted folder.
+Open [MusicDrawer](http://127.0.0.1:3000), choose a folder, and select **Scan this folder**. MusicDrawer reads tags, artwork, and lyrics in that folder and its subfolders. The scan leaves the files untouched. Tag edits, renames, moves, and deletions apply directly to the files in your mounted folder.
 
 The container runs as your current user in this example. That user needs write access to the data directory and any music files or folders you want to modify.
 

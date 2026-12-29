@@ -1713,10 +1713,10 @@
     "run": "현재 폴더에서 실행",
     "scanRunning": "라이브러리 스캔 중 · 파일을 확인하는 대로 목록이 갱신됩니다",
     "viewScan": "스캔 보기",
-    "neverScanned": "{{folder}}에 기록된 파일이 아직 없습니다.",
+    "neverScanned": "{{folder}}에서 음악 찾기",
     "scanFolder": "이 폴더 스캔",
-    "runAnother": "다른 작업 실행…",
-    "runDirectly": "다른 작업도 이 폴더에서 바로 실행할 수 있습니다.",
+    "emptyAfterScan": "{{folder}}에 색인된 음악이 없습니다",
+    "checkFolder": "이 폴더에 지원되는 오디오 파일이 있고 MusicDrawer에서 읽을 수 있는지 확인하세요.",
     "backLabel": "라이브러리로 돌아가기"
   },
   "inspector": {

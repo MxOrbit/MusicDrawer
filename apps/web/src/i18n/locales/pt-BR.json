@@ -1751,10 +1751,10 @@
     "run": "Executar nesta pasta",
     "scanRunning": "Verificação da biblioteca em andamento · a lista é atualizada conforme os arquivos são verificados",
     "viewScan": "Ver verificação",
-    "neverScanned": "Ainda não há arquivos registrados para {{folder}}.",
+    "neverScanned": "Buscar músicas em {{folder}}",
     "scanFolder": "Verificar esta pasta",
-    "runAnother": "Executar outra tarefa…",
-    "runDirectly": "Outras tarefas também podem ser executadas diretamente nesta pasta.",
+    "emptyAfterScan": "Nenhuma música indexada em {{folder}}",
+    "checkFolder": "Verifique se a pasta contém arquivos de áudio compatíveis e se o MusicDrawer tem permissão para lê-los.",
     "backLabel": "Voltar à biblioteca"
   },
   "inspector": {

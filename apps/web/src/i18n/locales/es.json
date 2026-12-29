@@ -1751,10 +1751,10 @@
     "run": "Ejecutar en esta carpeta",
     "scanRunning": "Escaneo de la biblioteca en curso · la lista se actualiza al revisar los archivos",
     "viewScan": "Ver escaneo",
-    "neverScanned": "Todavía no hay archivos registrados para {{folder}}.",
+    "neverScanned": "Buscar música en {{folder}}",
     "scanFolder": "Escanear esta carpeta",
-    "runAnother": "Ejecutar otra tarea…",
-    "runDirectly": "Otras tareas también pueden ejecutarse directamente en esta carpeta.",
+    "emptyAfterScan": "No hay música indexada en {{folder}}",
+    "checkFolder": "Comprueba que la carpeta contenga archivos de audio compatibles y que MusicDrawer pueda leerlos.",
     "backLabel": "Volver a la biblioteca"
   },
   "inspector": {

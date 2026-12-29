@@ -1751,10 +1751,10 @@
     "run": "Esegui su questa cartella",
     "scanRunning": "Scansione della libreria in corso · l’elenco si aggiorna man mano che i file vengono controllati",
     "viewScan": "Mostra scansione",
-    "neverScanned": "Non ci sono ancora file registrati per {{folder}}.",
+    "neverScanned": "Cerca musica in {{folder}}",
     "scanFolder": "Scansiona questa cartella",
-    "runAnother": "Avvia un altro lavoro…",
-    "runDirectly": "Anche altri lavori possono essere eseguiti direttamente su questa cartella.",
+    "emptyAfterScan": "Nessun brano indicizzato in {{folder}}",
+    "checkFolder": "Verifica che la cartella contenga file audio supportati e che MusicDrawer possa leggerli.",
     "backLabel": "Torna alla libreria"
   },
   "inspector": {

@@ -1713,10 +1713,10 @@
     "run": "对当前目录运行",
     "scanRunning": "正在扫描音乐库 · 列表会随文件检查实时更新",
     "viewScan": "查看扫描",
-    "neverScanned": "尚未记录 {{folder}} 中的文件。",
+    "neverScanned": "在「{{folder}}」中查找音乐",
     "scanFolder": "扫描此文件夹",
-    "runAnother": "运行其他任务…",
-    "runDirectly": "其他任务也可以直接在此文件夹上运行。",
+    "emptyAfterScan": "音乐库里还没有「{{folder}}」中的歌曲",
+    "checkFolder": "请检查此目录下是否有支持的音频文件，以及 MusicDrawer 是否有读取权限。",
     "backLabel": "返回音乐库"
   },
   "inspector": {

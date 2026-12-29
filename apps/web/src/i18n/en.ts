@@ -1560,10 +1560,10 @@ export const en = {
     run: 'Run on folder',
     scanRunning: 'Library scan running · the list updates as files are checked',
     viewScan: 'View scan',
-    neverScanned: 'No files are recorded for {{folder}} yet.',
+    neverScanned: 'Find music in {{folder}}',
     scanFolder: 'Scan this folder',
-    runAnother: 'Run another job…',
-    runDirectly: 'Other jobs can also run on this folder directly.',
+    emptyAfterScan: 'No music is indexed in {{folder}}',
+    checkFolder: 'Check that this folder contains supported audio files and that MusicDrawer can read them.',
     backLabel: 'Back to the library',
   },
   inspector: {

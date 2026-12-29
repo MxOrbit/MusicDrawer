@@ -474,6 +474,14 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
     </div>
   );
 
+  if (source.kind === 'library' && emptyList && !filtersActive && !hasSelection && !searchPending) {
+    return (
+      <section className={classes.panel} aria-label={t('fileList.label')}>
+        {emptyState && <MotionFade>{emptyState}</MotionFade>}
+      </section>
+    );
+  }
+
   return (
     <section className={classes.panel} aria-label={t('fileList.label')}>
       <div className={classes.toolbar}>

@@ -191,13 +191,23 @@ describe('library', () => {
     const user = userEvent.setup();
     const { created } = renderApp('/?dir=Jazz', { directories: { '': ['Jazz'] } });
 
-    expect(await screen.findByText('No files are recorded for /Jazz yet.')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Find music in /Jazz' })).toBeVisible();
+    expect(screen.getByText(appI18n.t('newJob.kindDescription.scan'))).toBeVisible();
+    expect(screen.queryByRole('searchbox')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Scan this folder' }));
 
     await waitFor(() => expect(created).toEqual([{ kind: 'scan', directory: 'Jazz' }]));
     const scan = await screen.findByRole('link', { name: appI18n.t('library.viewScan') });
     expect(scan).toHaveAttribute('href', '/jobs/job-1');
     expect(scan.closest('[role="status"]')).toHaveTextContent(`${appI18n.t('jobKind.scan')} · ${appI18n.t('jobStatus.queued')}`);
+    expect(screen.queryByRole('button', { name: 'Scan this folder' })).not.toBeInTheDocument();
+  });
+
+  it('links an empty folder to its own previous scan', async () => {
+    renderApp('/?dir=Jazz', { jobs: [makeJob({ id: 'other' }), makeJob({ id: 'jazz', directory: 'Jazz' })] });
+    expect(await screen.findByRole('heading', { name: 'No music is indexed in /Jazz' })).toBeVisible();
+    expect(screen.getByRole('link', { name: 'View scan' })).toHaveAttribute('href', '/jobs/jazz');
+    expect(screen.getByRole('button', { name: 'Scan this folder' })).toBeEnabled();
   });
 
   it('shows a different message when filters match nothing', async () => {
@@ -207,7 +217,7 @@ describe('library', () => {
 
     await user.type(screen.getByRole('searchbox', { name: 'Search the library' }), 'zzz');
     expect(await screen.findByText('No files match these filters.')).toBeInTheDocument();
-    expect(screen.queryByText(/No files are recorded/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Scan this folder' })).not.toBeInTheDocument();
     await user.click(screen.getAllByRole('button', { name: 'Clear filters' })[0]!);
     expect(await screen.findByText('2 files')).toBeInTheDocument();
   });

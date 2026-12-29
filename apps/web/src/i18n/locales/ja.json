@@ -1713,10 +1713,10 @@
     "run": "このフォルダーで実行",
     "scanRunning": "ライブラリをスキャン中 · ファイルの確認に合わせて一覧が更新されます",
     "viewScan": "スキャンを表示",
-    "neverScanned": "{{folder}} にはまだ記録されたファイルがありません。",
+    "neverScanned": "{{folder}} から音楽を探す",
     "scanFolder": "このフォルダーをスキャン",
-    "runAnother": "別のジョブを実行…",
-    "runDirectly": "ほかのジョブもこのフォルダーで直接実行できます。",
+    "emptyAfterScan": "{{folder}} に登録済みの曲はありません",
+    "checkFolder": "対応する音声ファイルがこのフォルダーにあり、MusicDrawer に読み取り権限があるか確認してください。",
     "backLabel": "ライブラリに戻る"
   },
   "inspector": {

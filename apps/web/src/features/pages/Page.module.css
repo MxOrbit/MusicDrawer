@@ -127,6 +127,21 @@
   text-align: center;
 }
 
+.startScan {
+  display: grid;
+  justify-items: center;
+  gap: var(--mantine-spacing-xs);
+  max-width: 30rem;
+  margin: clamp(2rem, 16vh, 10rem) auto 0;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.folderIcon {
+  margin-bottom: var(--mantine-spacing-xs);
+  color: var(--md-accent);
+}
+
 .emptyActions {
   display: flex;
   flex-wrap: wrap;

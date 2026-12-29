@@ -1713,10 +1713,10 @@
     "run": "Auf Ordner anwenden",
     "scanRunning": "Bibliotheksscan läuft · die Liste aktualisiert sich während der Prüfung",
     "viewScan": "Scan ansehen",
-    "neverScanned": "Für {{folder}} sind noch keine Dateien erfasst.",
+    "neverScanned": "Musik in {{folder}} finden",
     "scanFolder": "Diesen Ordner scannen",
-    "runAnother": "Anderen Auftrag starten …",
-    "runDirectly": "Andere Aufträge lassen sich auch direkt für diesen Ordner starten.",
+    "emptyAfterScan": "Keine Musik aus {{folder}} in der Bibliothek",
+    "checkFolder": "Prüfe, ob der Ordner unterstützte Audiodateien enthält und MusicDrawer sie lesen kann.",
     "backLabel": "Zurück zur Bibliothek"
   },
   "inspector": {

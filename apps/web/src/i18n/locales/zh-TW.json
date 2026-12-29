@@ -1713,10 +1713,10 @@
     "run": "對目前資料夾執行",
     "scanRunning": "正在掃描音樂庫 · 清單會隨檔案檢查即時更新",
     "viewScan": "檢視掃描",
-    "neverScanned": "尚未記錄 {{folder}} 中的檔案。",
+    "neverScanned": "在「{{folder}}」中尋找音樂",
     "scanFolder": "掃描此資料夾",
-    "runAnother": "執行其他工作…",
-    "runDirectly": "其他工作也可以直接在此資料夾上執行。",
+    "emptyAfterScan": "音樂庫中還沒有來自「{{folder}}」的歌曲",
+    "checkFolder": "請確認此資料夾有支援的音訊檔案，且 MusicDrawer 有權限讀取。",
     "backLabel": "返回音樂庫"
   },
   "inspector": {

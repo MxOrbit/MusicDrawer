@@ -1,5 +1,5 @@
-import { Alert, Button, Menu, Text } from '@mantine/core';
-import { IconChevronDown, IconPlayerPlay } from '@tabler/icons-react';
+import { Alert, Button, Loader, Menu, Text } from '@mantine/core';
+import { IconChevronDown, IconFolder, IconFolderSearch } from '@tabler/icons-react';
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate, useSearchParams } from 'react-router';
@@ -10,6 +10,7 @@ import { runStatusLabel } from '../jobs/labels';
 import { useCreateJob, useJobs } from '../jobs/queries';
 import { pathSegments } from '../library/paths';
 import { libraryHref } from '../shell/FolderTree';
+import { useFolderLabel } from '../shell/labels';
 import { useShell } from '../shell/ShellContext';
 import classes from './Page.module.css';
 
@@ -20,6 +21,7 @@ const covers = (jobDirectory: string, directory: string) => jobDirectory === '' 
 /** The files of the library, one folder at a time. */
 export function LibraryPage() {
   const { t } = useTranslation();
+  const folderLabel = useFolderLabel();
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const [state, update, ] = useViewState(CONSOLE_VIEW);
@@ -57,7 +59,11 @@ export function LibraryPage() {
     announce(t('inspector.started', { kind: t('jobKind.scan') }));
     jobStarted(job);
   });
-  const scanning = (jobs.data ?? []).find((job) => job.kind === 'scan' && isJobActive(job) && covers(job.directory, directory));
+  const scans = jobs.data?.filter((job) => job.kind === 'scan' && job.selected_count == null);
+  const scanning = scans?.find((job) => isJobActive(job) && covers(job.directory, directory));
+  const lastScan = scans?.find((job) => !isJobActive(job) && job.directory === directory);
+  const scanNotice = scanning ?? (lastScan && lastScan.id === scan.data?.id
+    && (lastScan.result !== 'succeeded' || lastScan.skipped > 0) ? lastScan : undefined);
   const segments = pathSegments(directory);
 
   return (
@@ -80,7 +86,7 @@ export function LibraryPage() {
         <div className={classes.actions}>
           <Menu position="bottom-end" withinPortal>
             <Menu.Target>
-              <Button leftSection={<IconPlayerPlay size={16} aria-hidden />} rightSection={<IconChevronDown size={14} aria-hidden />}>
+              <Button variant="default" leftSection={<IconFolder size={16} aria-hidden />} rightSection={<IconChevronDown size={14} aria-hidden />}>
                 {t('library.run')}
               </Button>
             </Menu.Target>
@@ -95,12 +101,13 @@ export function LibraryPage() {
         </div>
       </div>
 
-      {scanning ? (
+      {scanNotice ? (
         <div className={classes.notice} role="status">
+          {scanning && <Loader size="xs" />}
           <Text size="sm">
-            {scanning.state === 'running' ? t('library.scanRunning') : `${t('jobKind.scan')} · ${runStatusLabel(t, scanning)}`}
+            {scanNotice.state === 'running' ? t('library.scanRunning') : `${t('jobKind.scan')} · ${runStatusLabel(t, scanNotice)}`}
           </Text>
-          <Button component={Link} to={`/jobs/${encodeURIComponent(scanning.id)}`} size="compact-sm" variant="subtle">{t('library.viewScan')}</Button>
+          <Button component={Link} to={`/jobs/${encodeURIComponent(scanNotice.id)}`} size="compact-sm" variant="subtle">{t('library.viewScan')}</Button>
         </div>
       ) : null}
       {scan.isError ? <Alert color="red" role="alert">{t('newJob.failed')}</Alert> : null}
@@ -110,16 +117,21 @@ export function LibraryPage() {
         source={{ kind: 'library' }}
         directory={directory}
         searchLabel={t('libraryFiles.search')}
-        emptyState={
-          <div className={classes.empty}>
-            <Text fw={500}>{t('library.neverScanned', { folder: directory === '' ? t('directoryPicker.root') : `/${directory}` })}</Text>
+        emptyState={scanning ? null : (
+          <div className={classes.startScan}>
+            <IconFolderSearch className={classes.folderIcon} size={40} stroke={1.5} aria-hidden />
+            <h2 className={classes.title}>
+              {t(lastScan ? 'library.emptyAfterScan' : 'library.neverScanned', { folder: folderLabel(directory) })}
+            </h2>
+            <Text size="sm" c="dimmed">{t(lastScan ? 'library.checkFolder' : 'newJob.kindDescription.scan')}</Text>
             <div className={classes.emptyActions}>
               <Button loading={scan.isPending} onClick={() => scan.mutate({ kind: 'scan', directory })}>{t('library.scanFolder')}</Button>
-              <Button variant="default" onClick={() => open({ mode: 'action', kind: 'tag', target: { kind: 'folder', directory } })}>{t('library.runAnother')}</Button>
+              {lastScan && !scanNotice && (
+                <Button component={Link} variant="default" to={`/jobs/${encodeURIComponent(lastScan.id)}`}>{t('library.viewScan')}</Button>
+              )}
             </div>
-            <Text size="sm" c="dimmed" mt="xs">{t('library.runDirectly')}</Text>
           </div>
-        }
+        )}
       />
     </div>
   );

@@ -1713,10 +1713,10 @@
     "run": "Jalankan di folder ini",
     "scanRunning": "Pemindaian pustaka berjalan · daftar diperbarui saat file diperiksa",
     "viewScan": "Lihat pemindaian",
-    "neverScanned": "Belum ada file tercatat untuk {{folder}}.",
+    "neverScanned": "Cari musik di {{folder}}",
     "scanFolder": "Pindai folder ini",
-    "runAnother": "Jalankan tugas lain…",
-    "runDirectly": "Tugas lain juga dapat langsung dijalankan pada folder ini.",
+    "emptyAfterScan": "Belum ada musik yang terindeks di {{folder}}",
+    "checkFolder": "Pastikan folder ini berisi file audio yang didukung dan MusicDrawer dapat membacanya.",
     "backLabel": "Kembali ke pustaka"
   },
   "inspector": {
