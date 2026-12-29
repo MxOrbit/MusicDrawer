@@ -664,6 +664,138 @@ async fn single_file_scan_follows_a_move_when_the_source_path_is_reused() -> Res
     Ok(())
 }
 
+async fn missing_artist_request(library: &Library) -> Result<Value> {
+    let (status, counts) = library
+        .get("/api/library/missing-counts?missing=artist")
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{counts}");
+    let (status, selection) = library
+        .send(
+            Method::POST,
+            "/api/library/selection",
+            Some(json!({"missing":"artist"})),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{selection}");
+    Ok(json!({
+        "kind":"archive_music",
+        "archive_music":{"mode":"full","tracks":{"filename_template":"{artist} - {title}"}},
+        "selection":{"mode":"files","ids":selection["ids"],"max_revision":counts["max_revision"]}
+    }))
+}
+
+#[tokio::test]
+async fn missing_selection_rejects_a_moved_member_without_saving_preferences() -> Result<()> {
+    let library = Library::new().await?;
+    assert_eq!(
+        library.get("/api/library/missing-counts").await?.1["max_revision"],
+        0
+    );
+    for path in ["one.wav", "two.wav"] {
+        library.wav(path, None)?;
+        library.scan_file(path).await?;
+    }
+    let mut request = missing_artist_request(&library).await?;
+    request["remember_configuration"] = true.into();
+    let selection = &request["selection"];
+    assert_eq!(selection["ids"].as_array().unwrap().len(), 2);
+    let jobs = library.get("/api/jobs").await?;
+    let preferences = json!({"kind":"archive_music"});
+    let before = library
+        .send(
+            Method::POST,
+            "/api/jobs/preferences",
+            Some(preferences.clone()),
+        )
+        .await?;
+    assert_eq!(before.0, StatusCode::OK);
+    fs::rename(library.root.join("two.wav"), library.root.join("moved.wav"))?;
+    let moved = library
+        .scan_file("moved.wav")
+        .await?
+        .file
+        .context("missing moved file")?;
+    assert!(
+        selection["ids"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(moved.id))
+    );
+    assert_eq!(
+        library
+            .send(Method::POST, "/api/jobs", Some(request.clone()))
+            .await?,
+        (StatusCode::CONFLICT, json!({"code":"selection_changed"}))
+    );
+    assert_eq!(library.get("/api/jobs").await?, jobs);
+    assert_eq!(
+        library
+            .send(Method::POST, "/api/jobs/preferences", Some(preferences))
+            .await?,
+        before
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_selection_rejects_unreadable_files_only_with_a_revision_limit() -> Result<()> {
+    let library = Library::new().await?;
+    library.wav("one.wav", None)?;
+    library.scan_file("one.wav").await?;
+    let mut request = missing_artist_request(&library).await?;
+    fs::write(library.root.join("one.wav"), "unreadable WAV")?;
+    let result = library.scan_file("one.wav").await?;
+    assert_eq!(result.change, InventoryChange::Unreadable);
+    let (_, counts) = library.get("/api/library/missing-counts").await?;
+    request["selection"]["max_revision"] = counts["max_revision"].clone();
+    assert_eq!(
+        library
+            .send(Method::POST, "/api/jobs", Some(request.clone()))
+            .await?,
+        (StatusCode::CONFLICT, json!({"code":"selection_changed"}))
+    );
+    request["selection"]
+        .as_object_mut()
+        .unwrap()
+        .remove("max_revision");
+    let (status, job) = library
+        .send(Method::POST, "/api/jobs", Some(request))
+        .await?;
+    assert_eq!(status, StatusCode::ACCEPTED, "{job}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn missing_selection_accepts_unchanged_files_even_after_unrelated_edits() -> Result<()> {
+    for edit_other in [false, true] {
+        let library = Library::new().await?;
+        library.wav("one.wav", None)?;
+        library.scan_file("one.wav").await?;
+        library.wav("other.wav", Some("Other"))?;
+        library.scan_file("other.wav").await?;
+        let request = missing_artist_request(&library).await?;
+        assert_eq!(request["selection"]["ids"].as_array().unwrap().len(), 1);
+        if edit_other {
+            fs::rename(
+                library.root.join("other.wav"),
+                library.root.join("renamed.wav"),
+            )?;
+            let other = library
+                .scan_file("renamed.wav")
+                .await?
+                .file
+                .context("missing other file")?;
+            assert!(other.revision > request["selection"]["max_revision"].as_i64().unwrap());
+        }
+        let (status, job) = library
+            .send(Method::POST, "/api/jobs", Some(request))
+            .await?;
+        assert_eq!(status, StatusCode::ACCEPTED, "{job}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn missing_counts_and_selection_use_current_inventory() -> Result<()> {
     let library = Library::new().await?;
@@ -688,13 +820,19 @@ async fn missing_counts_and_selection_use_current_inventory() -> Result<()> {
     assert_eq!(status, StatusCode::OK, "{counts}");
     assert_eq!(
         counts,
-        json!({"total":2,"title":1,"artist":1,"album":1,"artwork":2,"lyrics":1})
+        json!({
+            "max_revision": files[0].revision.max(files[1].revision),
+            "total":2,"title":1,"artist":1,"album":1,"artwork":2,"lyrics":1
+        })
     );
     let (status, counts) = library.get("/api/library/missing-counts?directory=A&q=second&artist=fixture%20artist&album=live&track=3").await?;
     assert_eq!(status, StatusCode::OK, "{counts}");
     assert_eq!(
         counts,
-        json!({"total":1,"title":0,"artist":0,"album":0,"artwork":1,"lyrics":0})
+        json!({
+            "max_revision": files[1].revision,
+            "total":1,"title":0,"artist":0,"album":0,"artwork":1,"lyrics":0
+        })
     );
     for path in [
         "/api/library/selection".to_owned(),

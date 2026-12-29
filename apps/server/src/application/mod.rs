@@ -142,6 +142,7 @@ impl Application {
         job: Job,
         ids: Option<&[String]>,
         retry_source: Option<&str>,
+        max_revision: Option<i64>,
         remember_configuration: bool,
     ) -> Result<Job> {
         let root = self.verified_inventory_root().await?;
@@ -154,7 +155,7 @@ impl Application {
                     None
                 };
                 self.store
-                    .create_selected_job(&job, root, ids, retry_source, memory)
+                    .create_selected_job(&job, root, ids, retry_source, max_revision, memory)
                     .await?
             }
             None => {

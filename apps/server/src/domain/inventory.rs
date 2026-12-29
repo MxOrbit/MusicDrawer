@@ -154,6 +154,8 @@ pub enum MissingTag {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, ToSchema)]
 pub struct MissingTagCounts {
+    /// Highest file revision in the counted scope, or zero for an empty scope.
+    pub max_revision: i64,
     /// All matching inventory files, including unreadable files.
     pub total: i64,
     pub title: i64,

@@ -662,7 +662,7 @@ async fn ambiguous_cleanup_target_retains_its_checkpoint_and_allows_disjoint_wor
     app.store.recover_queue(key, SystemClock.now()).await?;
     let mut pending = queued(JobKind::CleanupScan, scope.into())?;
     pending.cleanup_scan = Some(CleanupOptions::default());
-    let pending = app.submit_manual(pending, None, None, false).await?;
+    let pending = app.submit_manual(pending, None, None, None, false).await?;
     let queue = app.queue_snapshot().await?;
     let old = queue
         .iter()
@@ -697,7 +697,7 @@ async fn ambiguous_cleanup_target_retains_its_checkpoint_and_allows_disjoint_wor
 
     let mut archive = queued(JobKind::ArchiveMusic, scope.into())?;
     archive.archive_music = Some(crate::domain::organization::MusicArchiveOptions::default());
-    let archive = app.submit_manual(archive, None, None, false).await?;
+    let archive = app.submit_manual(archive, None, None, None, false).await?;
     let queue = app.queue_snapshot().await?;
     let archive_node = queue.iter().find(|node| node.id == archive.id).unwrap();
     assert!(archive_node.blockers.is_empty());
@@ -910,7 +910,7 @@ async fn manual_review_releases_a_restored_directory_after_container_replacement
     );
     let mut next = queued(JobKind::CleanupScan, String::new())?;
     next.cleanup_scan = Some(CleanupOptions::default());
-    let next = app.submit_manual(next, None, None, false).await?;
+    let next = app.submit_manual(next, None, None, None, false).await?;
     let queue = app.queue_snapshot().await?;
     let scan = queue.iter().find(|node| node.id == next.id).unwrap();
     assert!(scan.recovery_conflicts.is_empty());

@@ -689,6 +689,7 @@ async fn missing_tags_contract(store: &Store) -> Result<()> {
         )
         .await?;
     let expected = MissingTagCounts {
+        max_revision: store.inventory_revision(root).await?,
         total: 4,
         title: 2,
         artist: 2,

@@ -15,6 +15,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { useTranslation } from 'react-i18next';
 import { useLocation, useSearchParams } from 'react-router';
 import { useApi } from '../../api/ApiProvider';
+import type { SelectionResult } from '../../api/client';
 import type { ListQuery } from '../../api/query';
 import { ApiError } from '../../api/errors';
 import { isJobActive, type FileJobKind, type Job, type JobKind } from '../../api/types';
@@ -32,7 +33,7 @@ import { FillResultNotice } from './FillResultNotice';
 import { MissingTagFilters } from './MissingTagFilters';
 import classes from './FileBrowser.module.css';
 import { isSelectable, isTombstone, jobListQuery, jobRow, listQuery, rowPath, type ListRow } from './model';
-import { jobFileKeys, libraryKeys, useListRows, useSelectedRows, useSelectionReview, type FileSource } from './queries';
+import { jobFileKeys, refreshCurrentFiles, useListRows, useSelectedRows, useSelectionReview, type FileSource } from './queries';
 import { useSelection } from './selection';
 import { SelectionBar, type BarAction } from './SelectionBar';
 import type { ActionScope } from './ScopeSummary';
@@ -117,13 +118,19 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
     latestRequest.current = request;
   }, [request]);
 
+  const selectionOutsideFilter = review.current && !!(review.data?.hidden || review.data?.unavailable);
   useLayoutEffect(() => {
     if (request?.mode !== 'action' || request.target.kind !== 'files') return;
     const captured = request.target.selection;
     const fill = request.target.fill;
     if ((captured && (captured !== selection.ids || selecting === 'matching'))
-      || (fill && (fill.scopeKey !== scopeKey || searchPending))) close();
-  }, [request, selection.ids, selecting, scopeKey, searchPending, close]);
+      || (fill && (fill.scopeKey !== scopeKey || searchPending))) {
+      close();
+    } else if (fill && selectionOutsideFilter) {
+      close();
+      fill.onChanged();
+    }
+  }, [request, selection.ids, selecting, scopeKey, searchPending, selectionOutsideFilter, close]);
 
   useEffect(() => {
     if (confirmed && (confirmed.selected !== selection.ids || confirmed.scope !== scopeKey || review.current)) {
@@ -152,7 +159,8 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   }), [store, view, source.kind]);
 
   const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: source.kind === 'library' ? libraryKeys.all : jobFileKeys.all(source.jobId) });
+    if (source.kind === 'library') void refreshCurrentFiles(queryClient);
+    else void queryClient.invalidateQueries({ queryKey: jobFileKeys.all(source.jobId) });
   };
 
   const openRow = (row: ListRow) => {
@@ -271,14 +279,14 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
       setMessage({ scope: scopeKey, text: t('selection.deselected', { count }) });
       return;
     }
-    void loadMatches((ids) => {
+    void loadMatches(({ ids }) => {
       if (ids.length === 0) return;
       selection.add(ids);
       setConfirmed({ selected: store.read(view).selected, scope: scopeKey, matches: ids });
     });
   }
 
-  async function loadMatches(onReady: (ids: string[]) => void) {
+  async function loadMatches(onReady: (snapshot: SelectionResult) => void, checked?: readonly string[]) {
     if (controller.current !== null) return;
     const own = new AbortController();
     const before = store.read(view).selected;
@@ -287,9 +295,9 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
     setMessage('');
     try {
       const snapshot = source.kind === 'library'
-        ? await api.selectLibraryFiles(query, undefined, own.signal)
-        : await api.selectJobFiles(source.jobId, query, undefined, own.signal);
-      if (!own.signal.aborted && store.read(view).selected === before) onReady(snapshot.ids);
+        ? await api.selectLibraryFiles(query, checked, own.signal)
+        : await api.selectJobFiles(source.jobId, query, checked, own.signal);
+      if (!own.signal.aborted && store.read(view).selected === before) onReady(snapshot);
     } catch {
       if (!own.signal.aborted) setMessage(t('selection.failed'));
     } finally {
@@ -302,31 +310,33 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
 
   function fillMissing(trigger: HTMLElement) {
     const field = query.missing;
-    if (!field || source.kind !== 'library' || searchPending || stale || selecting) return;
-    const showForm = (ids: string[]) => {
+    const maxRevision = review.counts?.max_revision;
+    if (!field || maxRevision == null || source.kind !== 'library' || searchPending || stale || selecting) return;
+    const onChanged = () => {
+      setMessage({ scope: scopeKey, text: t('tagging.matchesChanged') });
+      refresh();
+    };
+    const checked = hasSelection ? selection.ids : undefined;
+    void loadMatches((snapshot) => {
       if (latestRequest.current !== request) return;
-      if (!ids.length || ids.length !== (selection.ids.length || matching)) {
-        setMessage({ scope: scopeKey, text: t('tagging.matchesChanged') });
-        refresh();
-        return;
-      }
+      // The inventory and its complete ID snapshot share path order. A same-size swap can
+      // otherwise replace a visible file while the user is opening the confirmation.
+      const changed = checked
+        ? snapshot.review?.total !== checked.length || snapshot.review.hidden || snapshot.review.unavailable
+        : snapshot.ids.length !== matching || rows.some((row, index) => row.fileId !== snapshot.ids[index]);
+      if (changed) return onChanged();
+      const ids = checked ? [...checked] : snapshot.ids;
       open({
         mode: 'action', kind: 'tag',
         target: {
           kind: 'files', selection: selection.ids, scope: { ids, hidden: 0, unavailable: 0 },
           fill: {
-            field, directory: directory ?? '', scopeKey,
+            field, directory: directory ?? '', scopeKey, maxRevision, onChanged,
             onStarted: (job) => setLastFill({ scope: scopeKey, jobId: job.id }),
           },
         },
       }, trigger);
-    };
-    // A checked subset always takes precedence. A filter alone never changes the saved selection.
-    if (hasSelection) {
-      if (review.current && !hidden && !unavailable) showForm([...selection.ids]);
-    } else {
-      void loadMatches(showForm);
-    }
+    }, checked);
   }
 
   function clearSelection() {
@@ -491,8 +501,8 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   const active = job !== undefined && isJobActive(job);
   const showMissingFilters = source.kind === 'library' && !selectedOnly && (!!state.missing || (review.counts?.total ?? 0) > 0);
   const showMatchCount = !showMissingFilters || !!state.missing;
-  const fillField = showMissingFilters && review.counts && matching && !failed && !emptyList
-    && (!hasSelection || (review.current && !hidden && !unavailable)) ? state.missing : undefined;
+  const fillField = showMissingFilters && review.counts?.max_revision != null && matching && !failed && !emptyList
+    && (!hasSelection || (review.current && !selectionOutsideFilter)) ? state.missing : undefined;
   const noMissing = state.missing && review.counts && review.counts.total > 0 && review.counts[state.missing] === 0;
 
   const backLabel = t('selection.backToMatches', {

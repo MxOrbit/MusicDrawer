@@ -1,5 +1,5 @@
 import { test } from './support/test.ts';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
 import {
@@ -263,6 +263,41 @@ test('fills just the missing album and refreshes the remaining files without rep
   const history = main.getByRole('row').filter({ has: page.locator(`a[href="${href}"]`) });
   await expect(history.getByText(summary)).toBeVisible();
   await expect(history.getByText(text('jobResult.noErrors'))).toBeVisible();
+});
+
+test('a moved file cannot be tagged from an outdated missing-field confirmation', async ({ page, request }) => {
+  const directory = 'Recheck fill';
+  mkdirSync(musicPath(directory));
+  const original = `${directory}/one.wav`;
+  const renamed = `${directory}/renamed.wav`;
+  const audio = wavFile({ artist: FIXTURE_ARTIST, title: 'Alpha' }, TRACK_DURATION_MS);
+  writeFileSync(musicPath(original), audio);
+  await scanFolder(request, directory);
+  const before = await knownJobIds(request);
+  await openLibrary(page, directory);
+  const browser = fileBrowser(page);
+  await browser.getByRole('button', { name: `${text('filters.without.album')} 1` }).click();
+  const label = text('tagging.fillOnly', { field: text('refinement.fields.album') });
+  await browser.getByRole('button', { name: label, exact: true }).click();
+  const submit = inspector(page).getByRole('button', { name: label, exact: true });
+  await expect(submit).toBeEnabled();
+  renameSync(musicPath(original), musicPath(renamed));
+  const scan = await request.post('/api/library/scan-file', { data: { path: renamed } });
+  const moved = await scan.json();
+  expect(moved.change).toBe('moved');
+  const [response] = await Promise.all([
+    page.waitForResponse((res) => new URL(res.url()).pathname === '/api/jobs' && res.request().method() === 'POST'),
+    submit.click(),
+  ]);
+  const selection = response.request().postDataJSON().selection;
+  expect(selection.ids).toEqual([moved.file.id]);
+  expect(selection.max_revision).toBeLessThan(moved.file.revision);
+  expect(response.status()).toBe(409);
+  await expect(inspector(page)).toBeHidden();
+  await expect(browser.getByText(text('tagging.matchesChanged'))).toBeVisible();
+  await expect(browser.getByRole('listitem')).toContainText(renamed);
+  expect(await knownJobIds(request)).toEqual(before);
+  expect(readFileSync(musicPath(renamed)).equals(audio)).toBe(true);
 });
 
 test('finds two-disc albums by tags, preserves the library search, and keeps selection scopes exact', async ({ page, request }) => {

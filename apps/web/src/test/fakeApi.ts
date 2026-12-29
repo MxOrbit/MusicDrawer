@@ -652,6 +652,7 @@ export function createFakeApi(state: FakeApiState) {
       const files = libraryMatches({ ...query, missing: undefined });
       const count = (field: MissingTag) => files.filter((record) => isMissing(record, field)).length;
       return {
+        max_revision: files.reduce((max, file) => Math.max(max, file.revision), 0),
         total: files.length,
         title: count('title'),
         artist: count('artist'),

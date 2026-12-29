@@ -215,7 +215,7 @@ impl Store {
                             .map(|(input, _)| &input.file.id)
                             .collect::<Vec<_>>();
                         let ids = serde_json::to_string(&ids)?;
-                        let current = active_selected_inputs!(&mut *tx, pg, root_key, &ids);
+                        let current = active_selected_inputs!(&mut *tx, pg, root_key, &ids, None);
                         // A concurrent inventory change invalidates the preference scope.
                         // The accepted task still reconciles each reviewed ID when it runs.
                         if same_selected_inputs(&memory.inputs, &current) {

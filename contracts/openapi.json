@@ -8668,6 +8668,14 @@
                   "type": "string"
                 }
               },
+              "max_revision": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "On submission, require every selected file to be available at or below this revision."
+              },
               "mode": {
                 "type": "string",
                 "enum": [
@@ -9586,6 +9594,7 @@
       "MissingTagCounts": {
         "type": "object",
         "required": [
+          "max_revision",
           "total",
           "title",
           "artist",
@@ -9609,6 +9618,11 @@
           "lyrics": {
             "type": "integer",
             "format": "int64"
+          },
+          "max_revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Highest file revision in the counted scope, or zero for an empty scope."
           },
           "title": {
             "type": "integer",

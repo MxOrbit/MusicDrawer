@@ -92,21 +92,24 @@ macro_rules! selected_inventory_ids {
 }
 
 macro_rules! active_selected_inputs {
-    ($conn:expr, $postgres:expr, $root:expr, $ids:expr) => {{
+    ($conn:expr, $postgres:expr, $root:expr, $ids:expr, $max_revision:expr) => {{
         let mut query = sqlx::QueryBuilder::new(
             "SELECT f.path, f.id, f.revision, f.identity, f.version FROM inventory_files f JOIN (",
         );
         query
             .push($crate::infrastructure::storage::inventory::selected_inventory_ids!($postgres))
             .push(") s ON s.id = f.id WHERE f.root_key = $1 AND f.")
-            .push($crate::infrastructure::storage::inventory::ACTIVE)
-            .push(" ORDER BY f.path, f.id");
-        let rows = query
-            .build()
-            .bind($root)
-            .bind($ids)
-            .fetch_all($conn)
-            .await?;
+            .push($crate::infrastructure::storage::inventory::ACTIVE);
+        let max_revision: Option<i64> = $max_revision;
+        if max_revision.is_some() {
+            query.push(" AND f.availability = 'available' AND f.revision <= $3");
+        }
+        query.push(" ORDER BY f.path, f.id");
+        let mut selected = query.build().bind($root).bind($ids);
+        if let Some(limit) = max_revision {
+            selected = selected.bind(limit);
+        }
+        let rows = selected.fetch_all($conn).await?;
         rows.iter()
             .map($crate::infrastructure::storage::inventory::decode_input)
             .collect::<anyhow::Result<Vec<_>>>()?
@@ -114,12 +117,16 @@ macro_rules! active_selected_inputs {
 }
 
 macro_rules! resolve_selected_job {
-    ($conn:expr, $postgres:expr, $root:expr, $job:expr, $ids:expr) => {{
+    ($conn:expr, $postgres:expr, $root:expr, $job:expr, $ids:expr, $max_revision:expr) => {{
         let job = $job;
         let count = $ids.iter().collect::<std::collections::HashSet<_>>().len();
         let ids = serde_json::to_string($ids)?;
         let current = $crate::infrastructure::storage::inventory::active_selected_inputs!(
-            $conn, $postgres, $root, &ids
+            $conn,
+            $postgres,
+            $root,
+            &ids,
+            $max_revision
         );
         if count == 0
             || current.len() != count
@@ -1719,7 +1726,7 @@ impl Store {
         scope.missing = None;
         with_pool!(&self.pool, pool, {
             let mut tx = pool.begin().await?;
-            let mut query = QueryBuilder::new("SELECT COUNT(*)");
+            let mut query = QueryBuilder::new("SELECT COALESCE(MAX(f.revision), 0), COUNT(*)");
             for tag in [
                 MissingTag::Title,
                 MissingTag::Artist,
@@ -1733,10 +1740,13 @@ impl Store {
                     .push(")");
             }
             list_scope!(&self.pool, query, root, None::<&str>, &scope);
-            let (total, title, artist, album, artwork, lyrics): (i64, i64, i64, i64, i64, i64) =
-                query.build_query_as().fetch_one(&mut *tx).await?;
+            let (max_revision, total, title, artist, album, artwork, lyrics) = query
+                .build_query_as::<(i64, i64, i64, i64, i64, i64, i64)>()
+                .fetch_one(&mut *tx)
+                .await?;
             tx.commit().await?;
             Ok(MissingTagCounts {
+                max_revision,
                 total,
                 title,
                 artist,
@@ -2161,7 +2171,8 @@ impl Store {
         root: &str,
         ids: &[String],
     ) -> Result<()> {
-        self.create_selected_job(job, root, ids, None, None).await
+        self.create_selected_job(job, root, ids, None, None, None)
+            .await
     }
 
     /// Freeze the ID and its current path before the job is visible to a worker.
@@ -2179,7 +2190,8 @@ impl Store {
         } else {
             None
         };
-        self.create_selected_job(job, root, ids, None, memory).await
+        self.create_selected_job(job, root, ids, None, None, memory)
+            .await
     }
 
     pub(crate) async fn active_selection(
@@ -2191,7 +2203,7 @@ impl Store {
         with_pool!(&self.pool, pool, {
             let pg = matches!(self.pool, Pool::Postgres(_));
             let mut tx = pool.begin().await?;
-            let inputs = active_selected_inputs!(&mut *tx, pg, root, &ids);
+            let inputs = active_selected_inputs!(&mut *tx, pg, root, &ids, None);
             tx.commit().await?;
             Ok(inputs)
         })
@@ -2203,6 +2215,7 @@ impl Store {
         root: &str,
         ids: &[String],
         retry_source: Option<&str>,
+        max_revision: Option<i64>,
         memory: Option<SelectionMemory>,
     ) -> Result<()> {
         with_inventory_write!(&self.pool, tx, pg, root, {
@@ -2212,7 +2225,8 @@ impl Store {
                 lock_queue!(&mut *tx);
                 review_retry_selection!(&mut *tx, pg, root, source, ids, Some(job.kind));
             }
-            let (frozen, ids, current) = resolve_selected_job!(&mut *tx, pg, root, job, ids);
+            let (frozen, ids, current) =
+                resolve_selected_job!(&mut *tx, pg, root, job, ids, max_revision);
             let position = insert_job!(&mut *tx, &frozen, root);
             save_selected_inputs!(&mut *tx, pg, root, &frozen, &ids);
             if retry_source.is_none()

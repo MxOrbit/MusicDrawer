@@ -13,7 +13,14 @@ export type ActionTarget =
       scope: ActionScope;
       selection?: readonly string[];
       /** A one-off lookup from the library's missing-field filter. */
-      fill?: { field: MissingTag; directory: string; scopeKey: string; onStarted: (job: Job) => void };
+      fill?: {
+        field: MissingTag;
+        directory: string;
+        scopeKey: string;
+        maxRevision: number;
+        onChanged: () => void;
+        onStarted: (job: Job) => void;
+      };
     }
   | { kind: 'retry_items'; jobId: string; files: readonly { id: string; path: string }[] }
   /** The files a finished job could not complete. They stay in the folder of that job. */

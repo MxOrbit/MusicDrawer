@@ -1134,26 +1134,28 @@ describe('jobs started from the inspector', () => {
     await waitFor(() => expect(submit).toBeEnabled());
     await user.click(submit);
     await waitFor(() => expect(created).toMatchObject([{
-      selection: { mode: 'files', ids: ['file-3'] }, tagging: { fields: ['album'], overwrite: false },
+      selection: { mode: 'files', ids: ['file-3'], max_revision: 1 }, tagging: { fields: ['album'], overwrite: false },
     }]));
     expect(store.read('console').selected).toEqual(['file-3']);
   });
 
-  it('asks for another look if the missing-field count changes while capturing IDs', async () => {
+  it.each(['removed', 'replaced'])('asks for another look if a visible match is %s while capturing IDs', async (change) => {
     const user = userEvent.setup();
     const files = library(2);
     const { api, created } = renderApp('/', { files });
     await user.click(await screen.findByRole('button', { name: 'No lyrics 2' }));
     const capture = api.selectLibraryFiles;
     api.selectLibraryFiles = (query, selected, signal) => {
-      files.pop();
+      if (change === 'removed') files.pop();
+      else files[1] = makeFile(3);
       return capture(query, selected, signal);
     };
     const fill = await screen.findByRole('button', { name: 'Fill Lyrics' });
     await waitFor(() => expect(fill).toBeEnabled());
     await user.click(fill);
     expect(await screen.findByText(appI18n.t('tagging.matchesChanged'))).toBeVisible();
-    expect(await screen.findByRole('button', { name: 'No lyrics 1' })).toHaveAttribute('aria-pressed', 'true');
+    expect(await screen.findByRole('button', { name: `No lyrics ${files.length}` })).toHaveAttribute('aria-pressed', 'true');
+    if (change === 'replaced') expect(await screen.findByRole('button', { name: 'View track-0003.flac' })).toBeVisible();
     expect(screen.queryByRole('complementary', { name: 'Inspector' })).not.toBeInTheDocument();
     expect(created).toHaveLength(0);
   });

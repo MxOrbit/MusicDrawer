@@ -85,6 +85,8 @@ struct CreateJob {
 enum JobSelection {
     Files {
         ids: Vec<String>,
+        /// On submission, require every selected file to be available at or below this revision.
+        max_revision: Option<i64>,
     },
     MissingTags {
         job_id: String,
@@ -248,7 +250,8 @@ async fn job_preferences(
     let selected = scope.selection.is_some();
     let directory = match scope.selection {
         Some(selection) => {
-            let (ids, _) = resolve_selection(&app, kind, &mut scope.directory, selection).await?;
+            let (ids, _, _) =
+                resolve_selection(&app, kind, &mut scope.directory, selection).await?;
             app.selected_configuration_directory(root, &scope.directory, &ids)
                 .await
                 .map_err(preference_scope_error)?
@@ -317,13 +320,13 @@ async fn create_job(
     }
     let remember_configuration = input.remember_configuration.unwrap_or(false)
         && !matches!(input.selection, Some(JobSelection::RetryItems { .. }));
-    let (selected, retry_source) = match input.selection {
+    let (selected, retry_source, max_revision) = match input.selection {
         Some(selection) => {
-            let (ids, source) =
+            let (ids, source, max_revision) =
                 resolve_selection(&app, input.kind, &mut input.directory, selection).await?;
-            (Some(ids), source)
+            (Some(ids), source, max_revision)
         }
-        None => (None, None),
+        None => (None, None, None),
     };
     if input.kind == JobKind::Tag && input.tagging.is_none() {
         input.tagging = Some(TaggingOptions::defaults_for(&app.catalogs()));
@@ -358,6 +361,7 @@ async fn create_job(
             job,
             selected.as_deref(),
             retry_source.as_deref(),
+            max_revision,
             remember_configuration,
         )
         .await
@@ -447,16 +451,16 @@ async fn resolve_selection(
     kind: JobKind,
     directory: &mut String,
     selection: JobSelection,
-) -> Result<(Vec<String>, Option<String>), ApiError> {
+) -> Result<(Vec<String>, Option<String>, Option<i64>), ApiError> {
     let invalid = || ApiError(StatusCode::BAD_REQUEST, "invalid_selection");
     match selection {
-        JobSelection::Files { ids } => {
+        JobSelection::Files { ids, max_revision } => {
             job_diagnostics::validate_ids(&ids)?;
-            Ok((ids, None))
+            Ok((ids, None, max_revision))
         }
         JobSelection::RetryItems { job_id, ids } => {
             job_diagnostics::validate_ids(&ids)?;
-            Ok((ids, Some(job_id)))
+            Ok((ids, Some(job_id), None))
         }
         JobSelection::MissingTags { job_id } => {
             if kind != JobKind::Tag {
@@ -511,7 +515,7 @@ async fn resolve_selection(
                     *directory = source.directory;
                 }
             }
-            Ok((files, None))
+            Ok((files, None, None))
         }
     }
 }

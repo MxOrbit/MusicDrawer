@@ -1873,6 +1873,11 @@ export interface components {
         JobRecovery: "resume" | "restart" | "unavailable";
         JobSelection: {
             ids: string[];
+            /**
+             * Format: int64
+             * @description On submission, require every selected file to be available at or below this revision.
+             */
+            max_revision?: number | null;
             /** @enum {string} */
             mode: "files";
         } | {
@@ -2112,6 +2117,11 @@ export interface components {
             artwork: number;
             /** Format: int64 */
             lyrics: number;
+            /**
+             * Format: int64
+             * @description Highest file revision in the counted scope, or zero for an empty scope.
+             */
+            max_revision: number;
             /** Format: int64 */
             title: number;
             /**

@@ -1,6 +1,6 @@
 import { Alert, Button, Group, Stack, Switch, Text, TextInput } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '../../api/errors';
 import type { Catalog } from '../../api/refinement';
@@ -121,6 +121,15 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
     fill?.onStarted(job);
     onCreated(job);
   });
+  useEffect(() => {
+    const changed = [preferences.error, createJob.error].some(
+      (error) => error instanceof ApiError && error.code === 'selection_changed',
+    );
+    if (fill && changed) {
+      onCancel();
+      fill.onChanged();
+    }
+  }, [fill, preferences.error, createJob.error, onCancel]);
   const folder = target.kind === 'folder';
   const sourceDirectory = folder ? directory : undefined;
   if (!initialForm && !preferences.pending && (!(archiving || action === 'tag') || !catalogs.isPending)) {
@@ -194,7 +203,9 @@ export function ActionPanel({ action: initialAction, target: initialTarget, onCa
     createJob.mutate({
       kind: action,
       directory,
-      selection: scope.selection,
+      selection: fill && scope.selection?.mode === 'files'
+        ? { ...scope.selection, max_revision: fill.maxRevision }
+        : scope.selection,
       ...(canRemember ? { remember_configuration: !fill && !scanOnly && preferences.remember } : {}),
       tagging,
       duplicates: form?.kind === 'find_duplicates' ? { include_weak: form.includeWeak } : undefined,
