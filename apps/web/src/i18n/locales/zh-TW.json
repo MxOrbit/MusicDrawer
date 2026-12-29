@@ -1545,6 +1545,8 @@
     "groupsLabel": "欄位群組"
   },
   "filters": {
+    "currentMissing": "依目前缺少的欄位篩選",
+    "clearMissing": "清除缺少欄位的篩選",
     "missing": "缺少的資訊",
     "without": {
       "title": "缺曲名",

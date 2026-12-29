@@ -194,7 +194,7 @@ function JobResults({ job }: { job: Job }) {
     && !state.reason && state.outcomes === null;
   const busyTimeouts = reasonCounts?.file_busy_timeout ?? 0;
   const showingBusy = state.reason === 'file_busy_timeout' && sameOutcomes(resolveOutcomes(outcomes), ['skipped'])
-    && !state.search && state.conditions.length === 0 && !state.selectedOnly
+    && !state.search && state.conditions.length === 0 && !state.missing && !state.selectedOnly
     && (job.kind !== 'find_duplicates' || duplicatesView === 'files');
 
   // New results arrive with the job's revision, even when no count changes.
@@ -233,7 +233,7 @@ function JobResults({ job }: { job: Job }) {
           <Button size="compact-sm" variant="light" onClick={() => {
             setDuplicatesView('files');
             setFilterReset((previous) => previous + 1);
-            update({ outcomes: ['skipped'], reason: 'file_busy_timeout', search: '', conditions: [], selectedOnly: false });
+            update({ outcomes: ['skipped'], reason: 'file_busy_timeout', search: '', conditions: [], missing: undefined, selectedOnly: false });
           }}>
             {t('queue.showBusySkipped', { count: busyTimeouts })}
           </Button>

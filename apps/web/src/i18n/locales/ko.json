@@ -1545,6 +1545,8 @@
     "groupsLabel": "열 그룹"
   },
   "filters": {
+    "currentMissing": "현재 누락된 항목으로 필터링",
+    "clearMissing": "누락 항목 필터 해제",
     "missing": "누락된 메타데이터",
     "without": {
       "title": "제목 없음",

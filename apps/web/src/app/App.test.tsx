@@ -451,6 +451,29 @@ describe('job results', () => {
     expect(all).toHaveFocus();
   });
 
+  it('finds partially tagged files by current metadata even when the run already wrote other fields', async () => {
+    const user = userEvent.setup();
+    const { itemRequests } = renderApp('/jobs/job-1', {
+      jobs: [makeJob({ kind: 'tag', updated: 2, skipped: 1 })],
+      items: { 'job-1': [
+        makeJobFile(1, { current: makeFile(1, { media: { title: 'One', has_cover: false } }) },
+          { status: 'updated', outcome: 'updated', updated_fields: ['title'], missing: ['album'] }),
+        makeJobFile(2, {}, { status: 'updated', outcome: 'updated', updated_fields: ['title'], missing: ['album'] }),
+        makeJobFile(3, { current: makeFile(3, { media: { title: 'Three', has_cover: false } }) },
+          { outcome: 'no_data', missing: ['album'], reason: 'no_match' }),
+      ] },
+    });
+    await screen.findByRole('button', { name: 'View track-0002.flac' });
+    await user.selectOptions(screen.getByRole('combobox', { name: appI18n.t('filters.currentMissing') }), 'album');
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'View track-0002.flac' })).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'View track-0001.flac' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'View track-0003.flac' })).toBeInTheDocument();
+    expect(itemRequests.at(-1)?.query.missing).toBe('album');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Filter by reason' }), 'no_match');
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'View track-0001.flac' })).not.toBeInTheDocument());
+    expect(itemRequests.at(-1)?.query).toMatchObject({ missing: 'album', reason: 'no_match' });
+  });
+
   it('combines any mix of result types and keeps a type reselectable at zero results', async () => {
     const user = userEvent.setup();
     const { itemRequests } = renderApp('/jobs/job-1', {

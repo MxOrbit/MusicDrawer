@@ -1579,6 +1579,8 @@
     "groupsLabel": "Grupos de colunas"
   },
   "filters": {
+    "currentMissing": "Filtrar pelos dados que ainda faltam",
+    "clearMissing": "Remover filtro de dados ausentes",
     "missing": "Metadados ausentes",
     "without": {
       "title": "Sem título",

@@ -4,6 +4,7 @@ import { useDebouncedCallback } from '@mantine/hooks';
 import { useEffect, useRef, useState, type MouseEvent, type PointerEvent, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../../api/ApiProvider';
+import { MISSING_TAGS } from '../../api/query';
 import { isJobActive, type Job, type JobOutcome, type JobOutcomeCount, type ReasonCounts } from '../../api/types';
 import { jobView, useViewState } from '../console/viewStore';
 import { jobListQuery } from '../files/model';
@@ -92,7 +93,7 @@ export function OutcomeFilter({ job, outcomes, counts, reason, reasonCounts, rea
   // Counts arrive separately. Keep the existing options at the same positions when they do.
   const reasons = [...new Set([...offeredReasons, ...recorded, ...(reason ? [reason] : [])])];
 
-  const hasFilters = state.search !== '' || state.conditions.length > 0;
+  const hasFilters = state.search !== '' || state.conditions.length > 0 || !!state.missing;
   const excludesRows = counts?.some(({ outcome, count }) => count > 0 && !checked.includes(outcome)) ?? restricted;
   const scoped = excludesRows || hasFilters;
   const api = useApi();
@@ -211,6 +212,22 @@ export function OutcomeFilter({ job, outcomes, counts, reason, reasonCounts, rea
           ]}
         />
       ) : null}
+      {job.kind === 'tag' && (
+        <NativeSelect
+          size="xs"
+          classNames={{ root: chipClasses.reason, input: chipClasses.reasonInput }}
+          aria-label={t('filters.currentMissing')}
+          value={state.missing ?? ''}
+          onChange={(event) => update({ missing: MISSING_TAGS.find((field) => field === event.currentTarget.value) })}
+          data={[
+            { value: '', label: state.missing ? t('filters.clearMissing') : t('filters.currentMissing') },
+            ...MISSING_TAGS.map((field) => ({
+              value: field,
+              label: `${t('fileList.current')} · ${t(`filters.without.${field}`)}`,
+            })),
+          ]}
+        />
+      )}
       {conflict ? (
         <Button size="compact-sm" variant="light" onClick={() => update({ outcomes: 'all' })}>
           {hasFilters ? t('outcome.removeRestriction') : t('outcome.expandReason', { value: format.number(totalForReason) })}

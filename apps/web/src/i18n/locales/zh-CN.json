@@ -1545,6 +1545,8 @@
     "groupsLabel": "列分组"
   },
   "filters": {
+    "currentMissing": "按当前缺项筛选",
+    "clearMissing": "清除缺项筛选",
     "missing": "缺失信息",
     "without": {
       "title": "缺曲名",

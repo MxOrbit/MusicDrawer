@@ -1545,6 +1545,8 @@
     "groupsLabel": "列のグループ"
   },
   "filters": {
+    "currentMissing": "現在も不足している項目で絞り込む",
+    "clearMissing": "未設定項目の絞り込みを解除",
     "missing": "不足しているメタデータ",
     "without": {
       "title": "曲名なし",

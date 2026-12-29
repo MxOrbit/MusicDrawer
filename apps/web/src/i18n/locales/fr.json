@@ -1579,6 +1579,8 @@
     "groupsLabel": "Groupes de colonnes"
   },
   "filters": {
+    "currentMissing": "Filtrer les champs encore manquants",
+    "clearMissing": "Retirer le filtre de champ manquant",
     "missing": "Métadonnées manquantes",
     "without": {
       "title": "Sans titre",

@@ -1579,6 +1579,8 @@
     "groupsLabel": "Gruppi di colonne"
   },
   "filters": {
+    "currentMissing": "Filtra per campi ancora mancanti",
+    "clearMissing": "Rimuovi filtro dei campi mancanti",
     "missing": "Metadati mancanti",
     "without": {
       "title": "Senza titolo",

@@ -1545,6 +1545,8 @@
     "groupsLabel": "Grup kolom"
   },
   "filters": {
+    "currentMissing": "Filter kolom yang masih kosong",
+    "clearMissing": "Hapus filter kolom kosong",
     "missing": "Metadata yang belum lengkap",
     "without": {
       "title": "Tanpa judul",

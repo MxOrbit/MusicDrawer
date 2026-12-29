@@ -610,8 +610,8 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
               <div className={classes.emptyActions}>
                 {selectedOnly ? (
                   <Button variant="default" onClick={() => update({ selectedOnly: false })}>{backLabel}</Button>
-                ) : state.missing && review.counts?.total ? (
-                  <Button variant="default" onClick={() => update({ missing: undefined })}>{t('outcome.showAll')}</Button>
+                ) : state.missing && (source.kind === 'job' || review.counts?.total) ? (
+                  <Button variant="default" onClick={() => update({ missing: undefined })}>{t('filters.clearMissing')}</Button>
                 ) : (
                   <Button variant="default" onClick={clearFilters}>{t('filters.clear')}</Button>
                 )}

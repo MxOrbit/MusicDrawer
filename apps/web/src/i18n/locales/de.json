@@ -1545,6 +1545,8 @@
     "groupsLabel": "Spaltengruppen"
   },
   "filters": {
+    "currentMissing": "Nach noch fehlenden Feldern filtern",
+    "clearMissing": "Filter für fehlende Felder entfernen",
     "missing": "Fehlende Metadaten",
     "without": {
       "title": "Ohne Titel",

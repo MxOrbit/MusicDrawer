@@ -1393,6 +1393,8 @@ export const en = {
     groupsLabel: 'Column groups',
   },
   filters: {
+    currentMissing: 'Filter by what’s still missing',
+    clearMissing: 'Remove missing field filter',
     missing: 'Missing metadata',
     without: {
       title: 'No title',
