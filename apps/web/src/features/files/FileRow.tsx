@@ -1,12 +1,13 @@
 import { ActionIcon, Badge, Checkbox, Tooltip, UnstyledButton, VisuallyHidden } from '@mantine/core';
-import { IconAlertCircle, IconArrowBackUp, IconCopy, IconFileOff, IconFileText, IconPhoto } from '@tabler/icons-react';
+import { IconAlertCircle, IconArrowBackUp, IconCopy, IconEdit, IconFileOff, IconFileText, IconPhoto } from '@tabler/icons-react';
 import { useAnimate } from 'motion/react';
 import { memo, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { MissingTag } from '../../api/query';
 import type { FileResult, InventoryChange, JobKind } from '../../api/types';
 import { uiTransition, useReducedUiMotion } from '../../app/motion';
 import { useFormatters } from '../../i18n/format';
-import { isAttachmentRecoveryResult, reasonLabel, resultReasons, tagFieldLabel } from '../jobs/labels';
+import { isAttachmentRecoveryResult, reasonLabel, resultReasons, selectedTagFieldLabel, tagFieldLabel } from '../jobs/labels';
 import { OUTCOME_COLORS, outcomeLabel } from '../jobs/outcomes';
 import { LibraryAlbumLink } from '../library/albumLocation';
 import { splitFilePath } from '../library/paths';
@@ -30,15 +31,16 @@ export interface FileRowProps {
   row: ListRow;
   variant: 'console' | 'job';
   kind?: JobKind;
+  missing?: MissingTag;
   selected: boolean;
   /** The one row of the list that Tab reaches. Its controls are tabbable, the others are reached with the arrow keys. */
   tabbable: boolean;
   onToggle: (key: string, shiftKey: boolean) => void;
-  onView: (row: ListRow) => void;
+  onView: (row: ListRow, editField?: MissingTag) => void;
   onCopyPath: (path: string) => void;
 }
 
-export const FileRow = memo(function FileRow({ row, variant, kind, selected, tabbable, onToggle, onView, onCopyPath }: FileRowProps) {
+export const FileRow = memo(function FileRow({ row, variant, kind, missing, selected, tabbable, onToggle, onView, onCopyPath }: FileRowProps) {
   const { t } = useTranslation();
   const path = rowPath(row);
   const { name } = splitFilePath(path);
@@ -127,13 +129,20 @@ export const FileRow = memo(function FileRow({ row, variant, kind, selected, tab
   return (
     <div ref={element} className={classes.row} data-variant={variant} data-selected={selected || undefined} data-state={state}>
       {checkbox}
-      <CurrentFile row={row} path={path} name={name} tabbable={tabbable} onView={onView} copyButton={copyButton} linkAlbum={variant === 'console'} />
+      <CurrentFile row={row} path={path} name={name} missing={missing} tabbable={tabbable} onView={onView} copyButton={copyButton} linkAlbum={variant === 'console'} />
       {run}
     </div>
   );
 });
 
-function CurrentFile({ row, path, name, tabbable, onView, copyButton, linkAlbum }: { row: ListRow; path: string; name: string; tabbable: boolean; onView: (row: ListRow) => void; copyButton: ReactNode; linkAlbum: boolean }) {
+interface CurrentFileProps extends Pick<FileRowProps, 'row' | 'missing' | 'tabbable' | 'onView'> {
+  path: string;
+  name: string;
+  copyButton: ReactNode;
+  linkAlbum: boolean;
+}
+
+function CurrentFile({ row, path, name, missing, tabbable, onView, copyButton, linkAlbum }: CurrentFileProps) {
   const { t } = useTranslation();
   const format = useFormatters();
   const media = row.current?.media ?? null;
@@ -151,16 +160,25 @@ function CurrentFile({ row, path, name, tabbable, onView, copyButton, linkAlbum 
   return (
     <>
       <div className={classes.main}>
-        <UnstyledButton
-          className={classes.name}
-          data-view-key={row.key}
-          tabIndex={tabbable ? 0 : -1}
-          title={path}
-          aria-label={t('viewer.open', { name })}
-          onClick={() => onView(row)}
-        >
-          {title}
-        </UnstyledButton>
+        <div className={classes.nameLine}>
+          <UnstyledButton
+            className={classes.name}
+            data-view-key={row.key}
+            tabIndex={tabbable ? 0 : -1}
+            title={path}
+            aria-label={t('viewer.open', { name })}
+            onClick={() => onView(row)}
+          >
+            {title}
+          </UnstyledButton>
+          {missing && !unreadable && (
+            <UnstyledButton className={classes.editMissing} tabIndex={tabbable ? 0 : -1} onClick={() => onView(row, missing)}>
+              <IconEdit size={14} aria-hidden />
+              {t('tagging.editField', { field: selectedTagFieldLabel(t, missing) })}
+              <VisuallyHidden> · {name}</VisuallyHidden>
+            </UnstyledButton>
+          )}
+        </div>
         <span className={classes.pathLine}>
           <span className={classes.path}>{path}</span>
           {copyButton}

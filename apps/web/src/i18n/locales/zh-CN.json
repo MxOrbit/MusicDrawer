@@ -996,8 +996,9 @@
     "validatingRetry": "正在检查所选文件…"
   },
   "tagging": {
+    "editField": "手动补{{field}}",
     "viewResults": "查看结果",
-    "fillOnly": "只补{{field}}",
+    "fillOnly": "在线补{{field}}",
     "fillOnlyHint": "在线查找这一项，只写入空缺的值。常用的标签设置会保留。",
     "matchesChanged": "匹配的文件已变化，请核对列表后重试。",
     "matchMode": "匹配模式",

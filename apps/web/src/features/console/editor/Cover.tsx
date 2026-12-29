@@ -142,7 +142,7 @@ export function CoverEditor({ file, draft, cover, disabled, lock, onReading, onR
         <div className={classes.actions}>
           <FileButton accept="image/jpeg,image/png" onChange={(image) => void choose(image)} disabled={disabled}>
             {(props) => (
-              <Button {...props} size="compact-sm" variant="default" loading={reading} leftSection={<IconPhotoUp size={14} aria-hidden />}>
+              <Button {...props} data-edit-field="artwork" size="compact-sm" variant="default" loading={reading} leftSection={<IconPhotoUp size={14} aria-hidden />}>
                 {t('fileEdit.coverReplace')}
               </Button>
             )}

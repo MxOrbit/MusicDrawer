@@ -1,3 +1,4 @@
+import type { MissingTag } from '../../api/query';
 import type { Job } from '../../api/types';
 
 /**
@@ -7,7 +8,7 @@ import type { Job } from '../../api/types';
  * `POST /api/refinement/preview` and submits `POST /api/refinement/jobs {confirmation_id}`.
  */
 export type EditorRequest =
-  | { mode: 'single'; fileId: string }
+  | { mode: 'single'; fileId: string; editField?: MissingTag }
   | { mode: 'bulk'; fileIds: readonly string[] }
   | { mode: 'release'; fileIds: readonly string[] };
 

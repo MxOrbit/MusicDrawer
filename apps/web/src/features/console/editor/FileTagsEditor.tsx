@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApi } from '../../../api/ApiProvider';
 import { ApiError } from '../../../api/errors';
+import type { MissingTag } from '../../../api/query';
 import { isJobActive } from '../../../api/types';
 import { reasonLabel } from '../../jobs/labels';
 import { CoverEditor, LockToggle, type LockToggleProps } from './Cover';
@@ -48,6 +49,7 @@ type Phase =
 
 interface FileTagsEditorProps extends EditorCallbacks {
   fileId: string;
+  editField?: MissingTag;
 }
 
 /**
@@ -55,11 +57,21 @@ interface FileTagsEditorProps extends EditorCallbacks {
  * was opened, then queues one edit job. The fields keep the saved values while the job writes them. Locks
  * are saved at once and apart from the draft. They keep online imports and automatic tasks off a field.
  */
-export function FileTagsEditor({ fileId, onJobCreated, onViewJob, onDirtyChange, footerHost }: FileTagsEditorProps) {
+export function FileTagsEditor({ fileId, editField, onJobCreated, onViewJob, onDirtyChange, footerHost }: FileTagsEditorProps) {
   const { t } = useTranslation();
   const api = useEditorApi();
   const queryClient = useQueryClient();
   const query = useEditorFile(fileId);
+  const editor = useRef<HTMLDivElement>(null);
+  const focusedField = useRef(false);
+  useEffect(() => {
+    if (!editField || focusedField.current || !query.isSuccess || query.isFetching) return;
+    const input = editor.current?.querySelector<HTMLElement>(`[data-edit-field="${editField}"]`);
+    if (!input) return;
+    focusedField.current = true;
+    input.focus({ preventScroll: true });
+    input.scrollIntoView({ block: 'center', inline: 'nearest' });
+  }, [editField, query.isSuccess, query.isFetching]);
   const [draft, setDraft] = useState<FileDraft>({});
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
   const [readingCover, setReadingCover] = useState(false);
@@ -246,7 +258,7 @@ export function FileTagsEditor({ fileId, onJobCreated, onViewJob, onDirtyChange,
   return (
     <div className={layout.panel}>
       <div className={layout.body} data-hosted={footerHost !== undefined || undefined}>
-        <div className={classes.layout}>
+        <div ref={editor} className={classes.layout}>
           {outdatedDraft ? (
             <ErrorNote
               error={new ApiError(409, 'refinement_changed', 'changed')}
@@ -426,6 +438,7 @@ function FieldRow({ file, draft, field, disabled, error, lock, onChange }: Field
   return (
     <li className={classes.field} data-changed={edit === undefined ? undefined : true}>
       <TextInput
+        data-edit-field={field}
         label={label}
         value={shownText(file, draft, field)}
         placeholder={t('fileEdit.empty')}

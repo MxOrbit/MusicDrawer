@@ -4,7 +4,7 @@ import { motion } from 'motion/react';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { JobKind } from '../../api/types';
-import { FileRow } from './FileRow';
+import { FileRow, type FileRowProps } from './FileRow';
 import rowClasses from './FileRow.module.css';
 import classes from './FileList.module.css';
 import type { ListRow } from './model';
@@ -69,6 +69,7 @@ export interface FileListProps {
   statusLine: ReactNode;
   variant: 'console' | 'job';
   kind?: JobKind;
+  missing?: FileRowProps['missing'];
   rows: readonly ListRow[];
   selected: ReadonlySet<string>;
   matching: MatchingCheckbox;
@@ -78,7 +79,7 @@ export interface FileListProps {
   onExtend: (fromKey: string, toKey: string) => void;
   /** The row the arrow keys moved to. The inspector follows it while it is open. */
   onActivate: (row: ListRow) => void;
-  onView: (row: ListRow) => void;
+  onView: FileRowProps['onView'];
   onCopyPath: (path: string) => void;
   /** True once the first page has loaded, which is when a saved scroll position can come back. */
   ready: boolean;
@@ -101,6 +102,7 @@ export function FileList({
   statusLine,
   variant,
   kind,
+  missing,
   rows,
   selected,
   matching,
@@ -341,6 +343,7 @@ export function FileList({
                 row={row}
                 variant={variant}
                 kind={kind}
+                missing={missing}
                 selected={selected.has(row.fileId ?? '') && row.fileId !== null}
                 tabbable={row.key === tabKey}
                 onToggle={onToggle}

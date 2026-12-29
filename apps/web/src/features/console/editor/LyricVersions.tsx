@@ -316,7 +316,7 @@ function LyricVersionPanel({ file, edits, onChange, disabled }: LyricVersionsPro
     <section aria-labelledby={title} className={classes.panel}>
       <div className={classes.heading}>
         <h3 id={title}>{message('title')}</h3>
-        <Button type="button" size="compact-sm" variant="light" leftSection={<IconUpload size={14} />}
+        <Button type="button" data-edit-field="lyrics" size="compact-sm" variant="light" leftSection={<IconUpload size={14} />}
           disabled={disabled} onClick={() => setTarget({ mode: 'add' })}
         >{message('add')}</Button>
       </div>

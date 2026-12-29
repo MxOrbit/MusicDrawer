@@ -16,7 +16,7 @@ import { useTranslation } from 'react-i18next';
 import { useLocation, useSearchParams } from 'react-router';
 import { useApi } from '../../api/ApiProvider';
 import type { SelectionResult } from '../../api/client';
-import type { ListQuery } from '../../api/query';
+import type { ListQuery, MissingTag } from '../../api/query';
 import { ApiError } from '../../api/errors';
 import { isJobActive, type FileJobKind, type Job, type JobKind } from '../../api/types';
 import { MotionFade } from '../../app/MotionFade';
@@ -163,13 +163,13 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
     else void queryClient.invalidateQueries({ queryKey: jobFileKeys.all(source.jobId) });
   };
 
-  const openRow = (row: ListRow) => {
+  const openRow = (row: ListRow, editField?: MissingTag) => {
     setParams((previous) => {
       const next = new URLSearchParams(previous);
       next.set('file', row.key);
       return next;
     }, { replace: request?.mode === 'file' || request?.mode === 'record' });
-    open(requestForRow(row, source, jobKind));
+    open(requestForRow(row, source, jobKind, editField));
   };
 
   const fileParam = params.get('file');
@@ -635,6 +635,7 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
             statusLine={statusLine}
             variant={variant}
             kind={job?.kind}
+            missing={selectedOnly || stale ? undefined : query.missing}
             rows={rows}
             selected={selection.selected}
             matching={matchingCheckbox}
@@ -674,12 +675,13 @@ export function FileBrowser({ view, source, directory, job, outcomeControl, empt
   );
 }
 
-function requestForRow(row: ListRow, source: FileSource, jobKind: JobKind | null): InspectorRequest {
+function requestForRow(row: ListRow, source: FileSource, jobKind: JobKind | null, editField?: MissingTag): InspectorRequest {
   if (source.kind === 'job' && (isTombstone(row) || row.fileId === null)) {
     return { mode: 'record', rowKey: row.key, jobId: source.jobId, row, jobKind: jobKind ?? undefined };
   }
   return {
     mode: 'file',
+    editField,
     fileId: row.fileId ?? row.key,
     rowKey: row.key,
     row,

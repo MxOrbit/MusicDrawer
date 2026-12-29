@@ -1129,8 +1129,8 @@ describe('jobs started from the inspector', () => {
     expect(screen.queryByRole('button', { name: /Fill Album/ })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Clear selection' }));
     await user.click(screen.getByRole('checkbox', { name: 'Select track-0003.flac' }));
-    await user.click(await screen.findByRole('button', { name: 'Fill Album · 1 file selected' }));
-    const submit = within(inspector()).getByRole('button', { name: 'Fill Album' });
+    await user.click(await screen.findByRole('button', { name: 'Fill Album online · 1 file selected' }));
+    const submit = within(inspector()).getByRole('button', { name: 'Fill Album online' });
     await waitFor(() => expect(submit).toBeEnabled());
     await user.click(submit);
     await waitFor(() => expect(created).toMatchObject([{
@@ -1150,7 +1150,7 @@ describe('jobs started from the inspector', () => {
       else files[1] = makeFile(3);
       return capture(query, selected, signal);
     };
-    const fill = await screen.findByRole('button', { name: 'Fill Lyrics' });
+    const fill = await screen.findByRole('button', { name: 'Fill Lyrics online' });
     await waitFor(() => expect(fill).toBeEnabled());
     await user.click(fill);
     expect(await screen.findByText(appI18n.t('tagging.matchesChanged'))).toBeVisible();

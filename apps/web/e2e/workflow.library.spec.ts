@@ -244,12 +244,16 @@ test('fills just the missing album and refreshes the remaining files without rep
   await expect(main.getByText(text('jobResult.noErrors'), { exact: true })).toBeVisible();
   await expect(main.getByText(text('jobResult.succeeded'), { exact: true })).toHaveCount(0);
 
+  await page.setViewportSize({ width: 390, height: 844 });
   const stillMissing = main.getByRole('combobox', { name: text('filters.currentMissing') });
   await stillMissing.selectOption('album');
   await expect(browser.getByRole('listitem')).toHaveCount(1);
   const remaining = main.getByRole('listitem').filter({ hasText: 'Unlisted.wav' });
-  await remaining.getByRole('button', { name: text('viewer.open', { name: 'Unlisted.wav' }) }).click();
-  await panel.getByRole('textbox', { name: text('editorCommon.fields.album'), exact: true }).fill('Hand-entered album');
+  await remaining.getByRole('button', { name: text('tagging.editField', { field: text('refinement.fields.album') }) }).click();
+  const albumInput = panel.getByRole('textbox', { name: text('editorCommon.fields.album'), exact: true });
+  await expect(albumInput).toBeFocused();
+  await expect(albumInput).toBeInViewport();
+  await albumInput.fill('Hand-entered album');
   await panel.getByRole('button', { name: text('fileEdit.save'), exact: true }).click();
   await expect(panel).toBeHidden();
   await expect(remaining).toHaveCount(0);

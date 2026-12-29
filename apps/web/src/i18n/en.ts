@@ -843,8 +843,9 @@ export const en = {
     validatingRetry: 'Checking the selected files…',
   },
   tagging: {
+    editField: 'Edit {{field}}',
     viewResults: 'View results',
-    fillOnly: 'Fill {{field}}',
+    fillOnly: 'Fill {{field}} online',
     fillOnlyHint: 'Look up this field online and fill only empty values. Your usual tagging settings are kept.',
     matchesChanged: 'The matching files changed. Check the list and try again.',
     matchMode: 'Match mode',

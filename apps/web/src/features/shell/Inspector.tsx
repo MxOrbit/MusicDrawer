@@ -118,14 +118,18 @@ function InspectorContent({ request, overlay, snapshot }: { request: InspectorRe
     && (request.kind === 'archive_music' || request.kind === 'cleanup_scan' || request.target.kind === 'retry_items'
       || (request.target.kind === 'files' && request.target.fill));
   const focusFile = request.mode === 'file' && request.focusOnOpen ? request.fileId : null;
+  const editingField = request.mode === 'file' && !!request.editField;
 
   useLayoutEffect(() => { snapshot.current = { title, subtitle }; }, [snapshot, title, subtitle]);
 
   useEffect(() => {
     if (!overlay && !focusForm && !focusFile) return;
-    const frame = requestAnimationFrame(() => heading.current?.focus({ preventScroll: true }));
+    const frame = requestAnimationFrame(() => {
+      if (editingField && heading.current?.closest('aside')?.contains(document.activeElement)) return;
+      heading.current?.focus({ preventScroll: true });
+    });
     return () => cancelAnimationFrame(frame);
-  }, [overlay, focusForm, focusFile, inspectorInstance]);
+  }, [overlay, focusForm, focusFile, editingField, inspectorInstance]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -167,7 +171,7 @@ function InspectorContent({ request, overlay, snapshot }: { request: InspectorRe
           row={request.row}
           jobId={request.jobId}
           jobKind={request.jobKind ?? null}
-          editor={editor({ mode: 'single', fileId: request.fileId })}
+          editor={editor({ mode: 'single', fileId: request.fileId, editField: request.editField })}
         />
       ) : null}
       {request.mode === 'record' ? <RecordPanel jobId={request.jobId} row={request.row} jobKind={request.jobKind ?? null} onClose={close} /> : null}

@@ -23,7 +23,7 @@ export function EditorInspector({ request, onSubmitted, scope, onViewJob, onDirt
   const callbacks: EditorCallbacks = { onJobCreated: onSubmitted, onViewJob, onDirtyChange, footerHost };
   switch (request.mode) {
     case 'single':
-      return <FileTagsEditor key={request.fileId} fileId={request.fileId} {...callbacks} />;
+      return <FileTagsEditor key={request.fileId} fileId={request.fileId} editField={request.editField} {...callbacks} />;
     case 'bulk':
       return <BulkEditPanel key={request.fileIds.join('\n')} fileIds={request.fileIds} scope={scope} {...callbacks} />;
     case 'release':

@@ -996,8 +996,9 @@
     "validatingRetry": "Memeriksa berkas yang dipilih…"
   },
   "tagging": {
+    "editField": "Edit {{field}}",
     "viewResults": "Lihat hasil",
-    "fillOnly": "Lengkapi {{field}}",
+    "fillOnly": "Lengkapi {{field}} secara daring",
     "fillOnlyHint": "Cari nilai kolom ini secara daring dan isi hanya yang kosong. Pengaturan tag biasa tetap tersimpan.",
     "matchesChanged": "File yang cocok telah berubah. Periksa daftar dan coba lagi.",
     "matchMode": "Mode pencocokan",

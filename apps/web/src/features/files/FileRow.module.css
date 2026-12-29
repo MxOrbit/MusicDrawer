@@ -85,6 +85,40 @@
   min-width: 0;
 }
 
+.nameLine {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px var(--mantine-spacing-xs);
+}
+
+.editMissing {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 1.5rem;
+  color: var(--md-accent);
+  font-size: var(--mantine-font-size-xs);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+@media (pointer: coarse) {
+  .editMissing {
+    min-height: 2.25rem;
+    padding-inline: 4px;
+  }
+}
+
+.editMissing svg {
+  flex: none;
+}
+
+.editMissing:hover,
+.editMissing:focus-visible {
+  text-decoration: underline;
+}
+
 .name {
   align-self: flex-start;
   max-width: 100%;
